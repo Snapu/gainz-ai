@@ -73,9 +73,16 @@ function scrollFocusedInputIntoView(): void {
   }
 }
 
+let isCurrentlyOpen = false;
+
 function handleOpenChange(isOpen: boolean) {
+  isCurrentlyOpen = isOpen;
   if (isOpen) {
-    nextTick().then(startTracking);
+    nextTick().then(() => {
+      if (isCurrentlyOpen) {
+        startTracking();
+      }
+    });
   } else {
     stopTracking();
   }
@@ -87,12 +94,14 @@ watch(visibleHeight, (newHeight, oldHeight) => {
   }
 });
 
-// Ensure keyboard tracking starts when programmatic opens occur (v-model updates from parent)
+// Ensure keyboard tracking starts when programmatic opens occur (v-model updates from parent) or defaultOpen is set
 watch(
   () => props.open,
   (isOpen) => {
     if (isOpen !== undefined) {
       handleOpenChange(isOpen);
+    } else if (props.defaultOpen) {
+      handleOpenChange(true);
     }
   },
   { immediate: true },

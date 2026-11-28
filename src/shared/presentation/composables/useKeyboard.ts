@@ -1,4 +1,4 @@
-import type { PluginListenerHandle } from "@capacitor/core";
+import { Capacitor, type PluginListenerHandle } from "@capacitor/core";
 import { Keyboard } from "@capacitor/keyboard";
 import {
   type DeepReadonly,
@@ -9,6 +9,7 @@ import {
   readonly,
   ref,
 } from "vue";
+import { createResumeSync } from "./createResumeSync";
 
 const isKeyboardVisible = ref(false);
 let activeSubscribers = 0;
@@ -27,6 +28,54 @@ function handleViewportResize(): void {
   }
 }
 
+const resumeSync = createResumeSync(handleViewportResize);
+
+function cleanupWebListeners(): void {
+  resumeSync.stop();
+  if (typeof window !== "undefined") {
+    window.removeEventListener("resize", handleViewportResize);
+    if (window.visualViewport && visualViewportHandler) {
+      window.visualViewport.removeEventListener("resize", visualViewportHandler);
+    }
+  }
+  visualViewportHandler = null;
+}
+
+function registerWebListeners(): void {
+  if (typeof window !== "undefined") {
+    if (window.visualViewport) {
+      visualViewportHandler = handleViewportResize;
+      window.visualViewport.addEventListener("resize", visualViewportHandler);
+    }
+    window.addEventListener("resize", handleViewportResize);
+  }
+  resumeSync.start();
+}
+
+function registerNativeListeners(): void {
+  try {
+    const show = () => {
+      isKeyboardVisible.value = true;
+    };
+    const hide = () => {
+      isKeyboardVisible.value = false;
+    };
+
+    const p1 = Keyboard.addListener("keyboardWillShow", show);
+    const p2 = Keyboard.addListener("keyboardDidShow", show);
+    const p3 = Keyboard.addListener("keyboardWillHide", hide);
+    const p4 = Keyboard.addListener("keyboardDidHide", hide);
+
+    for (const promise of [p1, p2, p3, p4]) {
+      promise.catch(() => {});
+    }
+
+    listenerHandles = [p1, p2, p3, p4];
+  } catch {
+    // Keyboard plugin not supported on web
+  }
+}
+
 export function useKeyboard(): {
   isKeyboardVisible: DeepReadonly<Ref<boolean>>;
 } {
@@ -34,34 +83,10 @@ export function useKeyboard(): {
     onMounted(() => {
       activeSubscribers++;
       if (activeSubscribers === 1) {
-        // 1. Mobile Web / PWA Virtual Viewport fallback
-        if (typeof window !== "undefined" && window.visualViewport) {
-          visualViewportHandler = handleViewportResize;
-          window.visualViewport.addEventListener("resize", visualViewportHandler);
-        }
-
-        // 2. Capacitor native keyboard plugin
-        try {
-          const show = () => {
-            isKeyboardVisible.value = true;
-          };
-          const hide = () => {
-            isKeyboardVisible.value = false;
-          };
-
-          const p1 = Keyboard.addListener("keyboardWillShow", show);
-          const p2 = Keyboard.addListener("keyboardDidShow", show);
-          const p3 = Keyboard.addListener("keyboardWillHide", hide);
-          const p4 = Keyboard.addListener("keyboardDidHide", hide);
-
-          p1.catch(() => {});
-          p2.catch(() => {});
-          p3.catch(() => {});
-          p4.catch(() => {});
-
-          listenerHandles = [p1, p2, p3, p4];
-        } catch {
-          // Keyboard plugin not supported on web
+        if (Capacitor.isNativePlatform()) {
+          registerNativeListeners();
+        } else {
+          registerWebListeners();
         }
       }
     });
@@ -72,10 +97,7 @@ export function useKeyboard(): {
         activeSubscribers = 0;
         isKeyboardVisible.value = false;
 
-        if (typeof window !== "undefined" && window.visualViewport && visualViewportHandler) {
-          window.visualViewport.removeEventListener("resize", visualViewportHandler);
-          visualViewportHandler = null;
-        }
+        cleanupWebListeners();
 
         for (const promise of listenerHandles) {
           promise.then((handle) => handle.remove()).catch(() => {});
@@ -93,9 +115,6 @@ export function useKeyboard(): {
 export function _resetKeyboardStateForTesting(): void {
   activeSubscribers = 0;
   isKeyboardVisible.value = false;
-  if (typeof window !== "undefined" && window.visualViewport && visualViewportHandler) {
-    window.visualViewport.removeEventListener("resize", visualViewportHandler);
-    visualViewportHandler = null;
-  }
+  cleanupWebListeners();
   listenerHandles = [];
 }

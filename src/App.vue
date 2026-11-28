@@ -21,10 +21,12 @@ import { useAuthExpirationWatcher } from "@/shared/presentation/composables/useA
 import { useLegalConsent } from "@/shared/presentation/composables/useLegalConsent";
 import { useSheetCacheSync } from "@/shared/presentation/composables/useSheetCacheSync";
 import { useToast } from "@/shared/presentation/composables/useToast";
+import { useViewportRecovery } from "@/shared/presentation/composables/useViewportRecovery";
 import { t } from "@/shared/presentation/i18n";
 import { useLocale } from "@/shared/presentation/i18n/useLocale";
 
 const { bcp47Locale } = useLocale();
+useViewportRecovery();
 
 const router = useRouter();
 const authStore = useAuthStore();
