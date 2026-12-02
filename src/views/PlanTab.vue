@@ -27,7 +27,7 @@ const {
 
   isPlanSessionCompleted,
   regeneratePlan,
-  copyPlanJson,
+  copyPlan,
 } = usePlanTabViewModel();
 </script>
 
@@ -111,7 +111,7 @@ const {
               variant="ghost"
               size="sm"
               class="text-muted-foreground flex-1 border border-border/40 border-dashed hover:bg-muted/30"
-              @click="copyPlanJson"
+              @click="copyPlan"
             >
               <Copy class="w-3.5 h-3.5 mr-2 opacity-70" />
               {{ t("plan.copyPlan") }}

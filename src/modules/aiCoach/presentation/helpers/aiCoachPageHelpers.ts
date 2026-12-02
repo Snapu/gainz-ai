@@ -194,12 +194,13 @@ export function groupWorkout(workout: DisplayExercise[] | undefined): DisplayWor
   const standaloneCounts = new Map<string, number>();
 
   workout.forEach((ex) => {
-    if (ex.supersetId) {
-      const existing = groups.find((g) => g.isSuperset && g.id === ex.supersetId);
+    const supersetId = ex.supersetId?.trim();
+    if (supersetId) {
+      const existing = groups.find((g) => g.isSuperset && g.id === supersetId);
       if (existing) {
         existing.exercises.push(ex);
       } else {
-        groups.push({ id: ex.supersetId, isSuperset: true, exercises: [ex] });
+        groups.push({ id: supersetId, isSuperset: true, exercises: [ex] });
       }
     } else {
       const normalized = exerciseNameKey(ex.exerciseName);
@@ -284,9 +285,10 @@ export function getValidSupersetId(
   exercise: { supersetId?: string } | undefined,
   allExercises: Array<{ supersetId?: string }>,
 ): string | undefined {
-  if (!exercise?.supersetId) return undefined;
-  const count = allExercises.filter((e) => e.supersetId === exercise.supersetId).length;
-  return count > 1 ? exercise.supersetId : undefined;
+  const supersetId = exercise?.supersetId?.trim();
+  if (!supersetId) return undefined;
+  const count = allExercises.filter((e) => e.supersetId?.trim() === supersetId).length;
+  return count > 1 ? supersetId : undefined;
 }
 
 /**
@@ -327,4 +329,90 @@ export function isSupersetStart(index: number, exercises: Array<{ supersetId?: s
   if (!current) return false;
   const prev = getValidSupersetId(exercises[index - 1], exercises);
   return prev !== current;
+}
+
+// ---------------------------------------------------------------------------
+// Plan sharing / prescription formatting
+// ---------------------------------------------------------------------------
+
+/** Formats sets and target (distance, duration, reps, or set count) for display and sharing. */
+export function formatExercisePrescription(
+  ex: Pick<
+    DisplayExercise,
+    "targetSets" | "targetReps" | "targetDurationSeconds" | "targetDistanceMeters"
+  >,
+): string {
+  if (ex.targetDistanceMeters != null) {
+    return `${ex.targetSets} × ${ex.targetDistanceMeters} ${t("common.m")}`;
+  }
+  if (ex.targetDurationSeconds != null) {
+    const d = formatDurationSeconds(ex.targetDurationSeconds);
+    const unit = d.unit === "min" ? t("common.min") : t("common.s");
+    return `${ex.targetSets} × ${d.value} ${unit}`;
+  }
+  const trimmedReps = ex.targetReps?.trim();
+  if (trimmedReps) return `${ex.targetSets} × ${trimmedReps}`;
+  return t("coach.card.setsCount", { count: ex.targetSets }, ex.targetSets);
+}
+
+function sanitizeShareText(value: string, stripMarker?: "*" | "_"): string {
+  const withoutMarker = stripMarker ? value.replaceAll(stripMarker, "") : value;
+  return withoutMarker.replace(/\s+/g, " ").trim();
+}
+
+function formatShareExerciseLine(ex: DisplayExercise): string {
+  const prescription = formatExercisePrescription({
+    ...ex,
+    targetReps: ex.targetReps ? sanitizeShareText(ex.targetReps) : ex.targetReps,
+  });
+  const details = [prescription];
+  const weight = ex.targetWeight ? sanitizeShareText(ex.targetWeight) : "";
+  if (weight) {
+    details.push(weight);
+  }
+  if (ex.targetRpe != null && Number.isFinite(ex.targetRpe) && ex.targetRpe > 0) {
+    details.push(`${t("coach.card.rpe")} ${ex.targetRpe}`);
+  }
+  if (ex.restSeconds != null && Number.isFinite(ex.restSeconds) && ex.restSeconds > 0) {
+    details.push(t("plan.shareRest", { seconds: ex.restSeconds }));
+  }
+  return `${sanitizeShareText(ex.exerciseName)} — ${details.join(" · ")}`;
+}
+
+function formatShareSessionHeading(session: PlannedSession): string {
+  const label = sanitizeShareText(session.sessionLabel, "*");
+  const weekLabel = t("plan.weekLabel", { week: session.weekNumber });
+
+  if (!label) return `*${weekLabel}*`;
+  return shouldShowWeekBadge(label) ? `*${label} · ${weekLabel}*` : `*${label}*`;
+}
+
+function formatShareWorkoutGroup(group: DisplayWorkoutGroup): string[] {
+  if (group.isSuperset && group.exercises.length > 1) {
+    return [
+      `- *${t("coach.card.superset")}*`,
+      ...group.exercises.map((ex) => `  - ${formatShareExerciseLine(ex)}`),
+    ];
+  }
+  return group.exercises.map((ex) => `- ${formatShareExerciseLine(ex)}`);
+}
+
+function formatShareSessionBlock(session: PlannedSession): string {
+  const heading = formatShareSessionHeading(session);
+  const focus = session.focusDescription ? sanitizeShareText(session.focusDescription, "_") : "";
+  const headerBlock = focus ? `${heading}  \n_${focus}_` : heading;
+
+  const exerciseLines = (groupWorkout(session.exercises) ?? []).flatMap(formatShareWorkoutGroup);
+  if (exerciseLines.length === 0) return headerBlock;
+
+  return `${headerBlock}\n\n${exerciseLines.join("\n")}`;
+}
+
+/** Formats a TrainingPlan into messenger-ready plain text with bold/italic markdown markers. */
+export function formatTrainingPlanForShare(
+  plan: Pick<TrainingPlan, "cycleWeeks" | "sessions">,
+): string {
+  const header = `*${t("plan.shareTitle")} (${t("plan.cycleWeeks", { count: plan.cycleWeeks }, plan.cycleWeeks)})*`;
+  const sessionBlocks = plan.sessions.map(formatShareSessionBlock);
+  return [header, ...sessionBlocks].join("\n\n");
 }

@@ -264,8 +264,10 @@ export const en = {
     emptyDesc: "Generate a new training plan tailored to your goals and schedule.",
     regeneratedTitle: "Plan Regenerated",
     regeneratedDesc: "Your training cycle has been updated.",
-    copiedJsonDesc: "Plan JSON copied to clipboard.",
-    copyJsonFailedDesc: "Failed to copy plan JSON.",
+    shareTitle: "Training Plan",
+    shareRest: "{seconds} s rest",
+    copiedDesc: "Training plan copied to clipboard.",
+    copyFailedDesc: "Failed to copy training plan.",
     disclaimer:
       "Training plans are AI-generated and do not replace medical advice. Verify exercises and loads before training.",
   },
@@ -305,7 +307,7 @@ export const en = {
       setsReps: "Sets × Reps",
       weight: "Weight",
       rpe: "RPE",
-      setsCount: "{count} sets",
+      setsCount: "{count} set | {count} sets",
     },
   },
   insights: {

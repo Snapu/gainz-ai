@@ -27,7 +27,7 @@ const mockPlanVm = {
   isPollingCheckout: ref(false),
   isPlanSessionCompleted: vi.fn(() => false),
   regeneratePlan: vi.fn(),
-  copyPlanJson: vi.fn(),
+  copyPlan: vi.fn(),
 };
 
 vi.mock("@/modules/aiCoach/presentation", () => ({

@@ -1,6 +1,7 @@
 import { computed, getCurrentInstance, onMounted, ref } from "vue";
 import { TrainingPlan } from "@/modules/aiCoach/domain";
 import {
+  formatTrainingPlanForShare,
   getAiErrorDescription,
   useAiOrchestratorStore,
   useCoachChatStore,
@@ -72,23 +73,24 @@ export function usePlanTabViewModel() {
     }
   }
 
-  function copyPlanJson() {
+  async function copyPlan(): Promise<void> {
     if (!planStore.activePlan) return;
-    navigator.clipboard
-      .writeText(JSON.stringify(planStore.activePlan, null, 2))
-      .then(() => {
-        toast({
-          title: t("common.copied"),
-          description: t("plan.copiedJsonDesc"),
-        });
-      })
-      .catch((_err) => {
-        toast({
-          title: t("common.error"),
-          description: t("plan.copyJsonFailedDesc"),
-          variant: "destructive",
-        });
+    try {
+      if (!navigator?.clipboard?.writeText) {
+        throw new Error("clipboard-unavailable");
+      }
+      await navigator.clipboard.writeText(formatTrainingPlanForShare(planStore.activePlan));
+      toast({
+        title: t("common.copied"),
+        description: t("plan.copiedDesc"),
       });
+    } catch {
+      toast({
+        title: t("common.error"),
+        description: t("plan.copyFailedDesc"),
+        variant: "destructive",
+      });
+    }
   }
 
   if (getCurrentInstance()) {
@@ -111,6 +113,6 @@ export function usePlanTabViewModel() {
     isPlanSessionCompleted,
     isRegenerating,
     regeneratePlan,
-    copyPlanJson,
+    copyPlan,
   };
 }

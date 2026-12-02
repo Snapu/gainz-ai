@@ -1,9 +1,11 @@
 import { errAsync, okAsync } from "neverthrow";
 import { createPinia, setActivePinia } from "pinia";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useAiOrchestratorStore } from "@/modules/aiCoach/presentation";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TrainingPlan } from "@/modules/aiCoach/domain";
+import { useAiOrchestratorStore, useTrainingPlanStore } from "@/modules/aiCoach/presentation";
 import { useAuthStore } from "@/modules/auth/presentation";
 import { useBillingStore } from "@/modules/billing/presentation";
+import { getCurrentLocale, setLocale } from "@/shared/presentation/i18n";
 import { usePlanTabViewModel } from "./usePlanTabViewModel";
 
 const mockToast = vi.fn();
@@ -16,11 +18,23 @@ vi.mock("@/shared/presentation/composables/useToast", () => ({
 }));
 
 describe("usePlanTabViewModel", () => {
+  const initialLocale = getCurrentLocale();
+  const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
     setActivePinia(createPinia());
     useAuthStore().refreshToken = "test-refresh-token";
+  });
+
+  afterEach(() => {
+    setLocale(initialLocale);
+    if (originalClipboardDescriptor) {
+      Object.defineProperty(navigator, "clipboard", originalClipboardDescriptor);
+    } else {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   it("exposes starter counter during FreeAllowance and reacts cleanly to locked state", () => {
@@ -84,5 +98,124 @@ describe("usePlanTabViewModel", () => {
     await vm.regeneratePlan();
     expect(generateSpy).toHaveBeenCalledTimes(1);
     expect(vm.isRegenerating.value).toBe(false);
+  });
+
+  it("copyPlan writes formatted messenger text (not JSON) to clipboard and shows success toast", async () => {
+    setLocale("de");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const planStore = useTrainingPlanStore();
+    planStore.setPlan(
+      TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Upper A",
+          focusDescription: "Push & Pull",
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetReps: "8-10",
+              targetWeight: "80kg",
+              restSeconds: 120,
+            },
+          ],
+        },
+      ]),
+    );
+
+    const vm = usePlanTabViewModel();
+    await vm.copyPlan();
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedText = writeText.mock.calls[0]?.[0] as string;
+    expect(copiedText).not.toContain("{");
+    expect(copiedText).toContain("*Trainingsplan (2 Wochen)*");
+    expect(copiedText).toContain("*Upper A · Woche 1*  ");
+    expect(copiedText).toContain("- Bench Press — 3 × 8-10 · 80kg · 120 s Pause");
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "Kopiert!",
+      description: "Trainingsplan in die Zwischenablage kopiert.",
+    });
+  });
+
+  it("copyPlan does nothing when activePlan is null", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const vm = usePlanTabViewModel();
+    await vm.copyPlan();
+
+    expect(writeText).not.toHaveBeenCalled();
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it("copyPlan shows destructive toast when clipboard rejects, throws synchronously, or is unavailable", async () => {
+    setLocale("en");
+    const planStore = useTrainingPlanStore();
+    planStore.setPlan(
+      TrainingPlan.create("2026-11-15T00:00:00.000Z", 1, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Full Body",
+          focusDescription: "",
+          exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+        },
+      ]),
+    );
+
+    const writeText = vi.fn().mockRejectedValue(new Error("clipboard denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const vm = usePlanTabViewModel();
+    await vm.copyPlan();
+
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "Error",
+      description: "Failed to copy training plan.",
+      variant: "destructive",
+    });
+
+    mockToast.mockClear();
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn(() => {
+          throw new Error("sync permission failure");
+        }),
+      },
+    });
+
+    await vm.copyPlan();
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "Error",
+      description: "Failed to copy training plan.",
+      variant: "destructive",
+    });
+
+    mockToast.mockClear();
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: undefined,
+    });
+
+    await vm.copyPlan();
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "Error",
+      description: "Failed to copy training plan.",
+      variant: "destructive",
+    });
   });
 });

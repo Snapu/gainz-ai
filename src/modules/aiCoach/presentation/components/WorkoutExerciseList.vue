@@ -3,7 +3,7 @@ import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import { t } from "@/shared/presentation/i18n";
 import {
   type DisplayExercise,
-  formatDurationSeconds,
+  formatExercisePrescription,
   getValidSupersetId,
   isSupersetStart,
   supersetConnectorClass,
@@ -17,19 +17,6 @@ defineProps<{
   exercises: WorkoutExerciseListItem[];
   showRest?: boolean;
 }>();
-
-function formatPrescription(ex: WorkoutExerciseListItem): string {
-  if (ex.targetDistanceMeters != null) {
-    return `${ex.targetSets} × ${ex.targetDistanceMeters} ${t("common.m")}`;
-  }
-  if (ex.targetDurationSeconds != null) {
-    const d = formatDurationSeconds(ex.targetDurationSeconds);
-    const unit = d.unit === "min" ? t("common.min") : t("common.s");
-    return `${ex.targetSets} × ${d.value} ${unit}`;
-  }
-  if (ex.targetReps) return `${ex.targetSets} × ${ex.targetReps}`;
-  return t("coach.card.setsCount", { count: ex.targetSets }, ex.targetSets);
-}
 </script>
 
 <template>
@@ -63,7 +50,7 @@ function formatPrescription(ex: WorkoutExerciseListItem): string {
       <!-- Sets × Reps / Duration / Distance + Optional Weight & Rest -->
       <div class="flex items-center gap-2 shrink-0 tabular-nums text-xs ml-2">
         <span class="font-bold text-foreground/85">
-          {{ formatPrescription(ex) }}
+          {{ formatExercisePrescription(ex) }}
         </span>
         <span v-if="ex.targetWeight" class="font-bold text-primary">
           {{ ex.targetWeight }}

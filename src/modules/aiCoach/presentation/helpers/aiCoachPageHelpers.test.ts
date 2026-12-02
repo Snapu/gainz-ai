@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { getCurrentLocale, setLocale } from "@/shared/presentation/i18n";
 import {
   formatDurationMinutes,
   formatDurationSeconds,
+  formatExercisePrescription,
+  formatTrainingPlanForShare,
   getValidSupersetId,
   groupWorkout,
   isDuration,
@@ -469,5 +472,236 @@ describe("supersetConnectorClass and isSupersetStart", () => {
   it("returns empty string and false for non-superset exercises", () => {
     expect(supersetConnectorClass(5, exercises)).toBe("");
     expect(isSupersetStart(5, exercises)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// formatExercisePrescription & formatTrainingPlanForShare
+// ---------------------------------------------------------------------------
+describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
+  const initialLocale = getCurrentLocale();
+
+  afterEach(() => {
+    setLocale(initialLocale);
+  });
+
+  it("formats distance, duration, reps, and sets-only fallback consistently", () => {
+    setLocale("en");
+    expect(
+      formatExercisePrescription({
+        targetSets: 3,
+        targetDistanceMeters: 40,
+        targetDurationSeconds: 60,
+        targetReps: "10",
+      }),
+    ).toBe("3 × 40 m");
+    expect(
+      formatExercisePrescription({
+        targetSets: 3,
+        targetDurationSeconds: 60,
+        targetReps: "60s",
+      }),
+    ).toBe("3 × 1 min");
+    expect(formatExercisePrescription({ targetSets: 3, targetDurationSeconds: 45 })).toBe(
+      "3 × 45 s",
+    );
+    expect(formatExercisePrescription({ targetSets: 4, targetReps: " 8-10 " })).toBe("4 × 8-10");
+    expect(formatExercisePrescription({ targetSets: 3, targetReps: "   " })).toBe("3 sets");
+    expect(formatExercisePrescription({ targetSets: 1 })).toBe("1 set");
+  });
+
+  it("formats a German training plan with messenger markers, supersets, details, and no branding/notes", () => {
+    setLocale("de");
+
+    const output = formatTrainingPlanForShare({
+      cycleWeeks: 2,
+      sessions: [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Upper A",
+          focusDescription: "Push & Pull Fokus",
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetReps: "8-10",
+              targetWeight: "80kg",
+              targetRpe: 8,
+              restSeconds: 120,
+              notes: "Pause 1s on chest",
+            },
+            {
+              exerciseName: "Barbell Row",
+              targetSets: 3,
+              targetReps: "10-12",
+              restSeconds: 90,
+              supersetId: "ss-1",
+            },
+            {
+              exerciseName: "Face Pulls",
+              targetSets: 3,
+              targetReps: "15",
+              supersetId: "ss-1",
+            },
+          ],
+        },
+        {
+          weekNumber: 2,
+          dayOfWeek: 3,
+          sessionLabel: "Woche 2 - Conditioning",
+          focusDescription: "  ",
+          exercises: [
+            {
+              exerciseName: "Farmer's Walk",
+              targetSets: 4,
+              targetDistanceMeters: 40,
+              restSeconds: 0,
+              supersetId: "orphan-ss",
+            },
+            {
+              exerciseName: "Plank",
+              targetSets: 3,
+              targetDurationSeconds: 60,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(output).toBe(
+      [
+        "*Trainingsplan (2 Wochen)*",
+        "",
+        "*Upper A · Woche 1*  ",
+        "_Push & Pull Fokus_",
+        "",
+        "- Bench Press — 3 × 8-10 · 80kg · RPE 8 · 120 s Pause",
+        "- *Supersatz*",
+        "  - Barbell Row — 3 × 10-12 · 90 s Pause",
+        "  - Face Pulls — 3 × 15",
+        "",
+        "*Woche 2 - Conditioning*",
+        "",
+        "- Farmer's Walk — 4 × 40 m",
+        "- Plank — 3 × 1 Min.",
+      ].join("\n"),
+    );
+    expect(output).not.toContain("Pause 1s on chest");
+    expect(output).not.toMatch(/GainzAI|Erstellt mit/i);
+  });
+
+  it("formats an English training plan with singular cycle week and week fallback when label is blank", () => {
+    setLocale("en");
+
+    const output = formatTrainingPlanForShare({
+      cycleWeeks: 1,
+      sessions: [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "  ",
+          focusDescription: "Strength",
+          exercises: [
+            {
+              exerciseName: "Deadlift",
+              targetSets: 3,
+              targetReps: "5",
+              targetWeight: "140 kg",
+              targetRpe: 8.5,
+              restSeconds: 180,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(output).toBe(
+      [
+        "*Training Plan (1 Week)*",
+        "",
+        "*Week 1*  ",
+        "_Strength_",
+        "",
+        "- Deadlift — 3 × 5 · 140 kg · RPE 8.5 · 180 s rest",
+      ].join("\n"),
+    );
+  });
+
+  it("returns only the header without trailing blank lines when sessions are empty", () => {
+    setLocale("en");
+    expect(formatTrainingPlanForShare({ cycleWeeks: 2, sessions: [] })).toBe(
+      "*Training Plan (2 Weeks)*",
+    );
+  });
+
+  it("sanitizes markers and newlines, ignores non-positive/non-finite RPE and rest, and handles edge-case superset/empty sessions", () => {
+    setLocale("en");
+
+    const output = formatTrainingPlanForShare({
+      cycleWeeks: 1,
+      sessions: [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "*Upper\nHeavy*",
+          focusDescription: "_Push_\nFocus",
+          exercises: [
+            {
+              exerciseName: "Bench\nPress",
+              targetSets: 3,
+              targetReps: "8-\n10",
+              targetWeight: "80\nkg",
+              targetRpe: 0,
+              restSeconds: Number.POSITIVE_INFINITY,
+              supersetId: "ss-split",
+            },
+            {
+              exerciseName: "Squat",
+              targetSets: 3,
+              targetReps: "5",
+              targetRpe: Number.NaN,
+              supersetId: "   ",
+            },
+            {
+              exerciseName: "Row",
+              targetSets: 3,
+              targetReps: "10",
+              supersetId: "ss-split",
+            },
+            {
+              exerciseName: "Curl",
+              targetSets: 2,
+              targetReps: "12",
+              supersetId: "   ",
+            },
+          ],
+        },
+        {
+          weekNumber: 1,
+          dayOfWeek: 3,
+          sessionLabel: "***",
+          focusDescription: "___",
+          exercises: [],
+        },
+      ],
+    });
+
+    expect(output).toBe(
+      [
+        "*Training Plan (1 Week)*",
+        "",
+        "*Upper Heavy · Week 1*  ",
+        "_Push Focus_",
+        "",
+        "- *Superset*",
+        "  - Bench Press — 3 × 8- 10 · 80 kg",
+        "  - Row — 3 × 10",
+        "- Squat — 3 × 5",
+        "- Curl — 2 × 12",
+        "",
+        "*Week 1*",
+      ].join("\n"),
+    );
   });
 });

@@ -270,8 +270,10 @@ export const de: MessageSchema = {
     emptyDesc: "Erstelle einen Trainingsplan passend zu deinen Zielen und deiner Zeit.",
     regeneratedTitle: "Plan aktualisiert",
     regeneratedDesc: "Dein Trainingszyklus wurde neu erstellt.",
-    copiedJsonDesc: "Plan-JSON in die Zwischenablage kopiert.",
-    copyJsonFailedDesc: "Plan-JSON konnte nicht kopiert werden.",
+    shareTitle: "Trainingsplan",
+    shareRest: "{seconds} s Pause",
+    copiedDesc: "Trainingsplan in die Zwischenablage kopiert.",
+    copyFailedDesc: "Trainingsplan konnte nicht kopiert werden.",
     disclaimer:
       "Trainingspläne sind KI-generiert und ersetzen keine ärztliche Beratung. Prüfe Übungen und Gewichte vor dem Training eigenverantwortlich.",
   },
