@@ -455,7 +455,9 @@ export const en = {
     duration: "Duration",
     durationUnitGroupAria: "Duration unit",
     durationStepGroupAria: "Duration step size",
-    extraMetricsChip: "Distance & Duration",
+    weightChip: "Weight",
+    repsChip: "Reps",
+    showMetricAria: "Add {metric} field",
     effortRpe: "Effort (RPE)",
     enableRpeAria: "Enable RPE tracking",
     rpeLabels: {

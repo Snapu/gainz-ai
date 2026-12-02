@@ -50,7 +50,10 @@ function findNextExerciseIndexInGroup(
 function resolveTargetRepsAndDuration(exercise: DisplayExercise) {
   const durationSec = exercise.targetDurationSeconds;
   return {
-    targetReps: durationSec != null ? undefined : parseFirstRep(exercise.targetReps),
+    targetReps:
+      durationSec != null || exercise.targetDistanceMeters != null
+        ? undefined
+        : parseFirstRep(exercise.targetReps),
     targetDuration: durationSec != null ? Math.round((durationSec / 60) * 100) / 100 : undefined,
   };
 }

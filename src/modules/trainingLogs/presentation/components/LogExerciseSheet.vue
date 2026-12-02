@@ -79,13 +79,73 @@ const isRpeEnabled = ref(false);
 const isApplyingPrefill = ref(false);
 const isProgressionExpanded = ref(false);
 
+type MetricKey = "reps" | "weight" | "distance" | "duration";
+type VisibleMetrics = Record<MetricKey, boolean>;
+const METRIC_CHIP_ORDER = ["weight", "reps", "duration", "distance"] as const;
+
 const weightStep = ref<number>(DEFAULT_WEIGHT_STEP);
 const distanceUnit = ref<DistanceUnit>("m");
 const distanceStep = ref<number>(DEFAULT_DISTANCE_STEP.m);
 const durationUnit = ref<DurationUnit>("min");
 const durationStep = ref<number>(DEFAULT_DURATION_STEP.min);
-const showExtraMetrics = ref(false);
-const lastConfiguredExerciseName = ref("");
+const visibleMetrics = ref<VisibleMetrics>({
+  reps: true,
+  weight: true,
+  distance: false,
+  duration: false,
+});
+const metricsContainerRef = ref<HTMLElement | null>(null);
+
+interface SavedExercisePrefs {
+  exerciseKey: string;
+  weightStep: number;
+  distanceUnit?: DistanceUnit;
+  distanceStep?: number;
+  durationUnit?: DurationUnit;
+  durationStep?: number;
+}
+let savedExercisePrefs: SavedExercisePrefs | null = null;
+
+function isPositiveMetric(value: number | null | undefined): boolean {
+  return value != null && value > 0;
+}
+
+function resolveVisibleMetrics(metrics: Partial<Record<MetricKey, number | null>>): VisibleMetrics {
+  const hasDistance = isPositiveMetric(metrics.distance);
+  const hasDuration = isPositiveMetric(metrics.duration);
+  if (!hasDistance && !hasDuration) {
+    return { reps: true, weight: true, distance: false, duration: false };
+  }
+  return {
+    reps: isPositiveMetric(metrics.reps),
+    weight: isPositiveMetric(metrics.weight),
+    distance: hasDistance,
+    duration: hasDuration,
+  };
+}
+
+const metricChipLabelKey = {
+  weight: "logSheet.weightChip",
+  reps: "logSheet.repsChip",
+  duration: "logSheet.duration",
+  distance: "logSheet.distance",
+} as const satisfies Record<MetricKey, string>;
+
+const hiddenMetricChips = computed(() =>
+  METRIC_CHIP_ORDER.filter((key) => !visibleMetrics.value[key]).map((key) => ({
+    key,
+    label: t(metricChipLabelKey[key]),
+  })),
+);
+
+function showMetric(key: MetricKey) {
+  visibleMetrics.value[key] = true;
+  void nextTick().then(() => {
+    metricsContainerRef.value
+      ?.querySelector<HTMLInputElement>(`[data-metric="${key}"] input`)
+      ?.focus();
+  });
+}
 
 const stepFormatter = computed(
   () =>
@@ -127,13 +187,16 @@ interface ExerciseFormData {
 function applyDistanceAndDuration(
   rawDistance: number | null | undefined,
   rawDuration: number | null | undefined,
-  preserveUnits = false,
+  preserveDistanceUnit = false,
+  preserveDurationUnit = false,
 ) {
-  if (!preserveUnits) {
+  if (!preserveDistanceUnit) {
     distanceUnit.value =
       rawDistance != null && rawDistance >= 1000 && rawDistance % 100 === 0 ? "km" : "m";
-    durationUnit.value = rawDuration != null && rawDuration > 0 && rawDuration < 1 ? "sec" : "min";
     distanceStep.value = DEFAULT_DISTANCE_STEP[distanceUnit.value];
+  }
+  if (!preserveDurationUnit) {
+    durationUnit.value = rawDuration != null && rawDuration > 0 && rawDuration < 1 ? "sec" : "min";
     durationStep.value = DEFAULT_DURATION_STEP[durationUnit.value];
   }
 
@@ -150,8 +213,6 @@ function applyDistanceAndDuration(
         ? Math.round(rawDuration * 60)
         : rawDuration
       : null;
-
-  showExtraMetrics.value = rawDistance != null || rawDuration != null;
 }
 
 function selectDistanceUnit(nextUnit: DistanceUnit) {
@@ -176,39 +237,71 @@ function selectDurationUnit(nextUnit: DurationUnit) {
       : Math.round((formDuration.value / 60) * 100) / 100;
 }
 
+function snapshotExercisePrefs() {
+  const key = exerciseNameKey(formExerciseName.value);
+  if (!key) return;
+  savedExercisePrefs = {
+    exerciseKey: key,
+    weightStep: weightStep.value,
+    distanceUnit: visibleMetrics.value.distance ? distanceUnit.value : undefined,
+    distanceStep: visibleMetrics.value.distance ? distanceStep.value : undefined,
+    durationUnit: visibleMetrics.value.duration ? durationUnit.value : undefined,
+    durationStep: visibleMetrics.value.duration ? durationStep.value : undefined,
+  };
+}
+
+function restoreSavedPrefs(exerciseName: string): {
+  preserveDistanceUnit: boolean;
+  preserveDurationUnit: boolean;
+} {
+  const normalizedName = exerciseName ? exerciseNameKey(exerciseName) : "";
+  const prefs =
+    normalizedName && savedExercisePrefs?.exerciseKey === normalizedName
+      ? savedExercisePrefs
+      : null;
+  if (normalizedName && !prefs) {
+    savedExercisePrefs = null;
+  }
+  weightStep.value = prefs?.weightStep ?? DEFAULT_WEIGHT_STEP;
+
+  const preserveDistanceUnit = prefs?.distanceUnit != null && prefs.distanceStep != null;
+  if (prefs?.distanceUnit != null && prefs.distanceStep != null) {
+    distanceUnit.value = prefs.distanceUnit;
+    distanceStep.value = prefs.distanceStep;
+  }
+
+  const preserveDurationUnit = prefs?.durationUnit != null && prefs.durationStep != null;
+  if (prefs?.durationUnit != null && prefs.durationStep != null) {
+    durationUnit.value = prefs.durationUnit;
+    durationStep.value = prefs.durationStep;
+  }
+
+  return { preserveDistanceUnit, preserveDurationUnit };
+}
+
+function applyExerciseMetrics(
+  exerciseName: string,
+  metrics: Omit<ExerciseFormData, "exerciseName"> | null | undefined,
+) {
+  const { preserveDistanceUnit, preserveDurationUnit } = restoreSavedPrefs(exerciseName);
+  const nextVisible = resolveVisibleMetrics(metrics ?? {});
+  formReps.value = nextVisible.reps ? (metrics?.reps ?? null) : null;
+  formWeight.value = nextVisible.weight ? (metrics?.weight ?? null) : null;
+  applyDistanceAndDuration(
+    nextVisible.distance ? metrics?.distance : null,
+    nextVisible.duration ? metrics?.duration : null,
+    preserveDistanceUnit,
+    preserveDurationUnit,
+  );
+  visibleMetrics.value = nextVisible;
+  formRpe.value = metrics?.rpe ?? (deloadStore.active ? 6 : 8.5);
+  isRpeEnabled.value = metrics?.rpe != null;
+}
+
 function applyFormData(data: ExerciseFormData | null | undefined) {
   isApplyingPrefill.value = true;
-  const normalizedName = data?.exerciseName ? exerciseNameKey(data.exerciseName) : "";
-  const isSameExercise = Boolean(
-    normalizedName && normalizedName === lastConfiguredExerciseName.value,
-  );
-  if (normalizedName) {
-    lastConfiguredExerciseName.value = normalizedName;
-  }
-
-  if (normalizedName && !isSameExercise) {
-    weightStep.value = DEFAULT_WEIGHT_STEP;
-  }
-
-  if (data) {
-    formExerciseName.value = data.exerciseName;
-    formReps.value = data.reps ?? null;
-    formWeight.value = data.weight ?? null;
-    applyDistanceAndDuration(
-      data.distance,
-      data.duration,
-      isSameExercise && showExtraMetrics.value,
-    );
-    formRpe.value = data.rpe ?? (deloadStore.active ? 6 : 8.5);
-    isRpeEnabled.value = data.rpe != null;
-  } else {
-    formExerciseName.value = "";
-    formReps.value = null;
-    formWeight.value = null;
-    applyDistanceAndDuration(null, null, false);
-    formRpe.value = deloadStore.active ? 6 : 8.5;
-    isRpeEnabled.value = false;
-  }
+  formExerciseName.value = data?.exerciseName ?? "";
+  applyExerciseMetrics(data?.exerciseName ?? "", data);
   nextTick().then(() => {
     isApplyingPrefill.value = false;
   });
@@ -220,6 +313,7 @@ watch(
   (isOpen) => {
     isProgressionExpanded.value = false;
     if (!isOpen) {
+      snapshotExercisePrefs();
       formExerciseName.value = "";
       isApplyingPrefill.value = false;
       return;
@@ -235,28 +329,7 @@ watch(formExerciseName, (name) => {
   isProgressionExpanded.value = false;
   if (!name || isApplyingPrefill.value) return;
 
-  const normalizedName = exerciseNameKey(name);
-  const isSameExercise = Boolean(
-    normalizedName && normalizedName === lastConfiguredExerciseName.value,
-  );
-  if (normalizedName) {
-    lastConfiguredExerciseName.value = normalizedName;
-  }
-
-  if (normalizedName && !isSameExercise) {
-    weightStep.value = DEFAULT_WEIGHT_STEP;
-  }
-
-  const lastLog = logsStore.lastLogForExercise(name);
-  formReps.value = lastLog?.reps ?? null;
-  formWeight.value = lastLog?.weight ?? null;
-  applyDistanceAndDuration(
-    lastLog?.distance,
-    lastLog?.duration,
-    isSameExercise && showExtraMetrics.value,
-  );
-  formRpe.value = lastLog?.rpe ?? (deloadStore.active ? 6 : 8.5);
-  isRpeEnabled.value = lastLog?.rpe != null;
+  applyExerciseMetrics(name, logsStore.lastLogForExercise(name));
 });
 
 const latestExerciseLogs = computed(() => {
@@ -498,51 +571,67 @@ async function deleteLog() {
       </div>
       
       <!-- Metrics -->
-      <div class="flex flex-col gap-3 shrink-0">
-        <div class="grid grid-cols-[1fr_2fr] gap-4">
-          <UiNumberField
-            v-model="formReps"
-            layout="cross"
-            :show-rounding="false"
-            :label="t('logSheet.reps')"
-            :min="0"
-            :step="1"
-          />
-          <UiNumberField
-            v-model="formWeight"
-            layout="cross"
-            :label="t('logSheet.weightKg')"
-            :min="0"
-            :step="weightStep"
-            :description="isDumbbellExercise ? t('logSheet.dumbbellHint') : undefined"
+      <div ref="metricsContainerRef" class="flex flex-col gap-3 shrink-0">
+        <div class="flex flex-col gap-4">
+          <div
+            v-if="visibleMetrics.reps || visibleMetrics.weight"
+            :class="
+              visibleMetrics.reps && visibleMetrics.weight
+                ? 'grid grid-cols-[1fr_2fr] gap-4'
+                : undefined
+            "
           >
-            <template #label-trailing>
-              <div
-                role="group"
-                :aria-label="t('logSheet.weightStepGroupAria')"
-                :class="pillGroupClass"
-              >
-                <button
-                  v-for="step in WEIGHT_STEPS"
-                  :key="step"
-                  type="button"
-                  data-testid="weight-step-option"
-                  :data-step="step"
-                  :aria-pressed="weightStep === step"
-                  @click="weightStep = step"
-                  :class="pillButtonClass(weightStep === step)"
+            <UiNumberField
+              v-if="visibleMetrics.reps"
+              v-model="formReps"
+              data-metric="reps"
+              layout="cross"
+              class="animate-in fade-in duration-200"
+              :show-rounding="false"
+              :label="t('logSheet.reps')"
+              :min="0"
+              :step="1"
+            />
+            <UiNumberField
+              v-if="visibleMetrics.weight"
+              v-model="formWeight"
+              data-metric="weight"
+              layout="cross"
+              class="animate-in fade-in duration-200"
+              :label="t('logSheet.weightKg')"
+              :min="0"
+              :step="weightStep"
+              :description="isDumbbellExercise ? t('logSheet.dumbbellHint') : undefined"
+            >
+              <template #label-trailing>
+                <div
+                  role="group"
+                  :aria-label="t('logSheet.weightStepGroupAria')"
+                  :class="pillGroupClass"
                 >
-                  {{ formatStepOption(step) }}
-                </button>
-              </div>
-            </template>
-          </UiNumberField>
-        </div>
+                  <button
+                    v-for="step in WEIGHT_STEPS"
+                    :key="step"
+                    type="button"
+                    data-testid="weight-step-option"
+                    :data-step="step"
+                    :aria-pressed="weightStep === step"
+                    @click="weightStep = step"
+                    :class="pillButtonClass(weightStep === step)"
+                  >
+                    {{ formatStepOption(step) }}
+                  </button>
+                </div>
+              </template>
+            </UiNumberField>
+          </div>
 
-        <div v-if="showExtraMetrics" class="flex flex-col gap-4 animate-in fade-in duration-200">
           <UiNumberField
+            v-if="visibleMetrics.distance"
             v-model="formDistance"
+            data-metric="distance"
             layout="cross"
+            class="animate-in fade-in duration-200"
             :label="t('logSheet.distance')"
             :min="0"
             :step="distanceStep"
@@ -590,8 +679,11 @@ async function deleteLog() {
           </UiNumberField>
 
           <UiNumberField
+            v-if="visibleMetrics.duration"
             v-model="formDuration"
+            data-metric="duration"
             layout="cross"
+            class="animate-in fade-in duration-200"
             :label="t('logSheet.duration')"
             :min="0"
             :step="durationStep"
@@ -639,17 +731,23 @@ async function deleteLog() {
           </UiNumberField>
         </div>
 
-        <UiButton
-          v-else
-          variant="chip"
-          size="xs"
-          data-testid="toggle-extra-metrics"
-          class="self-start"
-          @click="showExtraMetrics = true"
+        <div
+          v-if="hiddenMetricChips.length > 0"
+          class="flex flex-wrap items-center gap-2"
         >
-          <Plus class="w-3.5 h-3.5 text-primary shrink-0" />
-          <span>{{ t("logSheet.extraMetricsChip") }}</span>
-        </UiButton>
+          <UiButton
+            v-for="chip in hiddenMetricChips"
+            :key="chip.key"
+            variant="chip"
+            size="xs"
+            :data-testid="`show-metric-${chip.key}`"
+            :aria-label="t('logSheet.showMetricAria', { metric: chip.label })"
+            @click="showMetric(chip.key)"
+          >
+            <Plus class="w-3.5 h-3.5 text-primary shrink-0" />
+            <span>{{ chip.label }}</span>
+          </UiButton>
+        </div>
       </div>
 
       <!-- RPE Slider -->
