@@ -432,6 +432,30 @@ describe("useHomeWorkoutViewModel", () => {
       );
     });
 
+    it("suppresses targetReps when targetDistanceMeters is set on distance-based exercises", () => {
+      const vm = useHomeWorkoutViewModel();
+
+      vm.handleLogExercise({
+        exerciseName: "Farmer's Walk",
+        targetSets: 3,
+        targetDistanceMeters: 40,
+        targetWeight: "40kg",
+        targetReps: "1",
+      });
+
+      expect(mockOpenPrefilledLog).toHaveBeenCalledWith(
+        {
+          exerciseName: "Farmer's Walk",
+          reps: undefined,
+          duration: undefined,
+          distance: 40,
+          weight: 40,
+          rpe: undefined,
+        },
+        null,
+      );
+    });
+
     it("respects user RPE opt-out from previous set instead of re-enabling planned targetRpe", () => {
       const logsStore = useExerciseLogsStore();
       const vm = useHomeWorkoutViewModel();

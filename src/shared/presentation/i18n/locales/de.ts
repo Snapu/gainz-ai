@@ -460,7 +460,9 @@ export const de: MessageSchema = {
     duration: "Dauer",
     durationUnitGroupAria: "Zeiteinheit",
     durationStepGroupAria: "Zeitschrittweite",
-    extraMetricsChip: "Distanz & Dauer",
+    weightChip: "Gewicht",
+    repsChip: "Wdh.",
+    showMetricAria: "Feld {metric} hinzufügen",
     effortRpe: "Anstrengung (RPE)",
     enableRpeAria: "RPE-Erfassung aktivieren",
     rpeLabels: {
