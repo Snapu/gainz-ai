@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { createApp, defineComponent, h, nextTick } from "vue";
-import { LOCALE_STORAGE_KEY } from "@/lib/locale";
 import {
   formatMediumDate,
   formatNextUtcMidnightLocalTime,
@@ -11,6 +10,7 @@ import {
   formatTime,
 } from "./formatters";
 import { getCurrentBcp47Locale, getCurrentLocale, setLocale, t } from "./index";
+import { LOCALE_STORAGE_KEY } from "./locale";
 import { de } from "./locales/de";
 import { en } from "./locales/en";
 

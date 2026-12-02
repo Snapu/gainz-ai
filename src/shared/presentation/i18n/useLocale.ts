@@ -1,6 +1,6 @@
 import { computed } from "vue";
-import { type SupportedLocale, toBcp47Locale } from "@/lib/locale";
 import { i18n, setLocale } from "./index";
+import { type SupportedLocale, toBcp47Locale } from "./locale";
 
 /** Reactive composable for reading and switching the app's UI & AI locale. */
 export function useLocale() {

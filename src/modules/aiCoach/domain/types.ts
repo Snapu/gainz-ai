@@ -16,6 +16,7 @@ export type CoachingMode = "planning" | "execution";
 export interface CoachingAdviceRequest {
   accessToken: string | undefined;
   clientRequestId?: string;
+  locale?: string;
   userProfile: UserProfile;
   insights: TrainingInsights;
   exerciseLogs: ExerciseLog[];

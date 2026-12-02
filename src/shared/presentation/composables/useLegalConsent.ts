@@ -5,7 +5,7 @@ import {
   getLegalConsent,
   type LegalConsentRecord,
   recordLegalConsent,
-} from "@/lib/legalConsent";
+} from "@/shared/presentation/lib/legalConsent";
 
 export interface UseLegalConsentReturn {
   consentRecord: Ref<LegalConsentRecord | null>;

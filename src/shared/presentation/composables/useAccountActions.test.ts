@@ -2,8 +2,8 @@ import { errAsync, okAsync } from "neverthrow";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reactive } from "vue";
-import { LEGAL_CONSENT_STORAGE_KEY } from "@/lib/legalConsent";
-import { LOCALE_STORAGE_KEY } from "@/lib/locale";
+import { LOCALE_STORAGE_KEY } from "@/shared/presentation/i18n";
+import { LEGAL_CONSENT_STORAGE_KEY } from "@/shared/presentation/lib/legalConsent";
 
 const pushMock = vi.fn(() => Promise.resolve());
 const toastMock = vi.fn();

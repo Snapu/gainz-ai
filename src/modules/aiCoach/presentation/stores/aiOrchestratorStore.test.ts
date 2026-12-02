@@ -20,7 +20,7 @@ vi.mock("@sentry/vue", () => ({
 
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import { useToast } from "@/shared/presentation/composables/useToast";
-import { t } from "@/shared/presentation/i18n";
+import { setLocale, t } from "@/shared/presentation/i18n";
 import { formatNextUtcMidnightLocalTime } from "@/shared/presentation/i18n/formatters";
 
 const mockExerciseLogs = ref<ExerciseLog[]>([]);
@@ -888,6 +888,27 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       expect.objectContaining({ accessToken: "fresh-access-token" }),
     );
     expect(result.isOk()).toBe(true);
+  });
+
+  it("passes the active BCP 47 locale to aiCoachService.ask", async () => {
+    mockRefreshToken.value = "valid-refresh-token";
+    mockEnsureValidIdToken = vi.fn().mockReturnValue(okAsync("valid-id-token"));
+    mockAsk.mockReturnValueOnce(
+      okAsync({
+        advice: { coachMessage: "Alles klar!" },
+      }),
+    );
+
+    setLocale("de");
+    try {
+      const orchestrator = useAiOrchestratorStore();
+      const result = await orchestrator.requestAdvice("Was steht heute an?");
+
+      expect(result.isOk()).toBe(true);
+      expect(mockAsk).toHaveBeenCalledWith(expect.objectContaining({ locale: "de-DE" }));
+    } finally {
+      setLocale("en");
+    }
   });
 
   it("runs exercise pre-classification non-blocking without stalling or blocking requestAdvice", async () => {

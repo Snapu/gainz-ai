@@ -1,8 +1,8 @@
 import { errAsync, okAsync } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, defineComponent, nextTick } from "vue";
-import { hasValidLegalConsent } from "@/lib/legalConsent";
 import { syncLegalConsent } from "@/shared/presentation/composables/useLegalConsent";
+import { hasValidLegalConsent } from "@/shared/presentation/lib/legalConsent";
 
 const pushMock = vi.fn();
 const toastMock = vi.fn();

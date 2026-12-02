@@ -1,8 +1,6 @@
 import { getActivePinia } from "pinia";
 import { nextTick, type Ref, ref } from "vue";
 import { useRouter } from "vue-router";
-import { LEGAL_CONSENT_STORAGE_KEY } from "@/lib/legalConsent";
-import { LOCALE_STORAGE_KEY } from "@/lib/locale";
 import { useAuthStore } from "@/modules/auth/presentation";
 import {
   clearPendingCheckoutReturn,
@@ -13,7 +11,8 @@ import { useRestTimerStore, useSpreadsheetStore } from "@/modules/platform/prese
 import { useLegalConsent } from "@/shared/presentation/composables/useLegalConsent";
 import { clearDerivedSheetCaches } from "@/shared/presentation/composables/useSheetCacheSync";
 import { useToast } from "@/shared/presentation/composables/useToast";
-import { t } from "@/shared/presentation/i18n";
+import { LOCALE_STORAGE_KEY, t } from "@/shared/presentation/i18n";
+import { LEGAL_CONSENT_STORAGE_KEY } from "@/shared/presentation/lib/legalConsent";
 
 interface AccountActions {
   isDeleting: Ref<boolean>;

@@ -29,11 +29,6 @@ export function detectInitialLocale(): SupportedLocale {
   return normalizeLocale(browserLanguage);
 }
 
-/** Reads the active stored locale (or browser fallback) for non-UI callers such as AI infrastructure. */
-export function getStoredLocale(): SupportedLocale {
-  return detectInitialLocale();
-}
-
 /** Persists the selected app locale to localStorage safely. */
 export function persistLocale(locale: SupportedLocale): void {
   try {

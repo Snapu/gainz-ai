@@ -41,6 +41,7 @@ import {
 } from "@/modules/trainingInsights/presentation";
 import { resolveCurrentSession, useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
 import { useTrainingSummaryStore } from "@/modules/trainingSummary/presentation";
+import { getCurrentBcp47Locale } from "@/shared/presentation/i18n";
 import { findStaleTodayMessageIds } from "../helpers/aiCoachPageHelpers";
 import { useCoachChatStore } from "./coachChatStore";
 import { useTrainingPlanStore } from "./trainingPlanStore";
@@ -708,6 +709,7 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
       {
         accessToken,
         clientRequestId: attemptClientRequestId,
+        locale: getCurrentBcp47Locale(),
         userProfile: userProfileStore.userProfile,
         insights: trainingInsightsStore.insights,
         exerciseLogs: exerciseLogsStore.exerciseLogs,

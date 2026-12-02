@@ -16,27 +16,28 @@ src/
 ├── main.ts                  # Entry point
 ├── router/                  # Vue Router config
 ├── views/                   # Route-level page views (only import module presentation facades)
-├── shared/presentation/     # Cross-domain UI and composables (NO domain/app/infra imports)
+├── shared/presentation/     # Cross-domain UI, i18n, and composables (NO domain/app/infra imports)
 │   ├── components/ui/       # Base HTML/Reka wrappers (Ui* prefix, stateless)
 │   ├── components/          # Composite/layout components
-│   └── composables/         # Shared Vue composables (e.g., useToast)
-├── modules/                 # Bounded Contexts + architecture.boundaries.test.ts
-│   ├── aiCoach/             # AI workout generation, mesocycle planning, exercise classification
-│   ├── auth/                # Google OAuth & session state
-│   ├── deload/              # Fatigue-driven deload lifecycle & snapshots
-│   ├── events/              # Health/schedule events (sickness, travel, injury)
-│   ├── migration/           # Schema & exercise weight data migrations
-│   ├── platform/            # App-wide infra (Google Sheets, local storage, rest timer, sync)
-│   ├── profile/             # Athlete profile, goals, equipment access, API keys
-│   ├── sharedKernel/        # Cross-domain primitives, muscle groups, leveling
-│   ├── trainingInsights/    # ACWR, e1RM, volume landmarks (MEV/MAV/MRV), fatigue triggers
-│   ├── trainingLogs/        # Workout sessions, set logging, exercise history
-│   └── trainingSummary/     # Aggregated session & weekly training summaries
-│       ├── domain/          # Core business logic & types. NO external, UI, or infra imports.
-│       ├── application/     # Use cases & ports. Imports domain. NO presentation or cross-module infra.
-│       ├── infrastructure/  # External adapters (Sheets, GenAI, LocalStorage). NO presentation imports.
-│       └── presentation/    # Pinia stores, view-model composables, module Vue components.
-└── lib/                     # General utilities (e.g., cn() for Tailwind)
+│   ├── composables/         # Shared Vue composables (e.g., useToast)
+│   ├── i18n/                # Localization setup, locales, and formatters
+│   └── lib/                 # General presentation utilities (cn(), renderMarkdown, legalConsent)
+└── modules/                 # Bounded Contexts + architecture.boundaries.test.ts
+    ├── aiCoach/             # AI workout generation, mesocycle planning, exercise classification
+    ├── auth/                # Google OAuth & session state
+    ├── billing/             # Subscriptions, Stripe checkout/portal, invite codes, entitlements
+    ├── deload/              # Fatigue-driven deload lifecycle & snapshots
+    ├── events/              # Health/schedule events (sickness, travel, injury)
+    ├── platform/            # App-wide infra (Google Sheets, local storage, rest timer, sync)
+    ├── profile/             # Athlete profile, goals, equipment access
+    ├── sharedKernel/        # Cross-domain primitives, muscle groups, leveling
+    ├── trainingInsights/    # ACWR, e1RM, volume landmarks (MEV/MAV/MRV), fatigue triggers
+    ├── trainingLogs/        # Workout sessions, set logging, exercise history
+    └── trainingSummary/     # Aggregated session & weekly training summaries
+        ├── domain/          # Core business logic & types. NO external, UI, or infra imports.
+        ├── application/     # Use cases & ports. Imports domain. NO presentation or cross-module infra.
+        ├── infrastructure/  # External adapters (Sheets, GenAI, LocalStorage). NO presentation imports.
+        └── presentation/    # Pinia stores, view-model composables, module Vue components.
 ```
 
 ### Enforced Boundary Rules (`src/modules/architecture.boundaries.test.ts`)

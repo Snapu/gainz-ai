@@ -1,14 +1,9 @@
 import { createI18n } from "vue-i18n";
-import {
-  detectInitialLocale,
-  persistLocale,
-  type SupportedLocale,
-  toBcp47Locale,
-} from "@/lib/locale";
+import { detectInitialLocale, persistLocale, type SupportedLocale, toBcp47Locale } from "./locale";
 import { de } from "./locales/de";
 import { en, type MessageSchema } from "./locales/en";
 
-export type { SupportedLocale } from "@/lib/locale";
+export { LOCALE_STORAGE_KEY, type SupportedLocale } from "./locale";
 export type { MessageSchema } from "./locales/en";
 
 function syncDocumentLang(locale: SupportedLocale): void {

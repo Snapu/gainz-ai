@@ -1,7 +1,6 @@
 import * as Sentry from "@sentry/vue";
 import { errAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
-import { getStoredLocale, toBcp47Locale } from "@/lib/locale";
 import type { Entitlement } from "@/modules/billing/domain";
 import { parseEntitlement } from "@/modules/billing/infrastructure";
 import { createExerciseMuscleMapRepository } from "@/modules/platform/infrastructure";
@@ -289,10 +288,6 @@ function sanitizePreviousMessage(msg: CoachingMessage): {
   };
 }
 
-function resolveLocale(): string {
-  return toBcp47Locale(getStoredLocale());
-}
-
 function inRange(value: number | undefined, min: number, max: number): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   return value >= min && value <= max ? value : undefined;
@@ -558,7 +553,7 @@ export function buildCoachActionRequestDto(
     clientRequestId: options.clientRequestId,
     mode: intent.effectiveMode,
     muscleGroups: Array.from(VALID_MUSCLE_GROUPS),
-    locale: resolveLocale(),
+    locale: options.locale?.trim().slice(0, 32) || "en-US",
     localDate: isoDateString(now),
     nowIso: now.toISOString(),
     workoutPhase: session?.phase ?? "planning",

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   detectInitialLocale,
-  getStoredLocale,
   LOCALE_STORAGE_KEY,
   normalizeLocale,
   persistLocale,
@@ -46,7 +45,7 @@ describe("locale utilities", () => {
     });
   });
 
-  describe("detectInitialLocale and getStoredLocale", () => {
+  describe("detectInitialLocale", () => {
     it("prefers persisted locale over browser language", () => {
       localStorage.setItem(LOCALE_STORAGE_KEY, "en");
       Object.defineProperty(navigator, "language", {
@@ -55,7 +54,6 @@ describe("locale utilities", () => {
       });
 
       expect(detectInitialLocale()).toBe("en");
-      expect(getStoredLocale()).toBe("en");
     });
 
     it("detects German browser language when nothing is stored", () => {
@@ -65,7 +63,6 @@ describe("locale utilities", () => {
       });
 
       expect(detectInitialLocale()).toBe("de");
-      expect(getStoredLocale()).toBe("de");
     });
 
     it("falls back to en for non-German browser languages", () => {

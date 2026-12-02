@@ -885,4 +885,15 @@ describe("requestCoachingAdvice", () => {
       expect(recoverRes.value.entitlement).toEqual(entitlement);
     }
   });
+
+  it("forwards trimmed locale in buildCoachActionRequestDto and defaults empty or missing to en-US", () => {
+    const withLocale = buildCoachActionRequestDto(createBaseRequest({ locale: " de-DE " }));
+    expect(withLocale.locale).toBe("de-DE");
+
+    const withoutLocale = buildCoachActionRequestDto(createBaseRequest());
+    expect(withoutLocale.locale).toBe("en-US");
+
+    const emptyLocale = buildCoachActionRequestDto(createBaseRequest({ locale: "   " }));
+    expect(emptyLocale.locale).toBe("en-US");
+  });
 });

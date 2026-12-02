@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { CURRENT_LEGAL_CONSENT_VERSION, LEGAL_CONSENT_STORAGE_KEY } from "@/lib/legalConsent";
+import {
+  CURRENT_LEGAL_CONSENT_VERSION,
+  LEGAL_CONSENT_STORAGE_KEY,
+} from "@/shared/presentation/lib/legalConsent";
 import { syncLegalConsent, useLegalConsent } from "./useLegalConsent";
 
 describe("useLegalConsent", () => {

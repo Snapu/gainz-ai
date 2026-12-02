@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, defineComponent, h, nextTick, reactive } from "vue";
-import { hasValidLegalConsent, LEGAL_CONSENT_STORAGE_KEY } from "@/lib/legalConsent";
 import {
   syncLegalConsent,
   useLegalConsent,
 } from "@/shared/presentation/composables/useLegalConsent";
 import { setLocale } from "@/shared/presentation/i18n";
+import {
+  hasValidLegalConsent,
+  LEGAL_CONSENT_STORAGE_KEY,
+} from "@/shared/presentation/lib/legalConsent";
 
 const pushMock = vi.fn(() => Promise.resolve());
 const backMock = vi.fn();
