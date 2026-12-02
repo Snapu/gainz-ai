@@ -43,6 +43,28 @@ describe("UiTelemetryLoader", () => {
     app.unmount();
   });
 
+  it("applies default spacing and shrink-0 when fullscreen is false", async () => {
+    const container = document.createElement("div");
+    const Host = defineComponent({
+      setup() {
+        return () => h(UiTelemetryLoader, { text: "Loading..." });
+      },
+    });
+    const app = createApp(Host);
+    app.mount(container);
+    await nextTick();
+
+    const loader = container.querySelector("[role='status']");
+    expect(loader?.classList.contains("shrink-0")).toBe(true);
+    expect(loader?.classList.contains("py-10")).toBe(true);
+    expect(loader?.classList.contains("min-h-[12rem]")).toBe(true);
+    const track = loader?.querySelector("div.absolute.top-0");
+    expect(track).not.toBeNull();
+    expect(track?.classList.contains("bg-white/5")).toBe(false);
+
+    app.unmount();
+  });
+
   it("applies fullscreen styling when fullscreen prop is true", async () => {
     const container = document.createElement("div");
     const Host = defineComponent({
@@ -56,6 +78,10 @@ describe("UiTelemetryLoader", () => {
 
     const loader = container.querySelector("[role='status']");
     expect(loader?.classList.contains("min-h-screen")).toBe(true);
+    expect(loader?.classList.contains("py-0")).toBe(true);
+    expect(loader?.classList.contains("py-10")).toBe(false);
+    const track = loader?.querySelector("div.absolute.top-0");
+    expect(track?.classList.contains("bg-white/5")).toBe(true);
 
     app.unmount();
   });

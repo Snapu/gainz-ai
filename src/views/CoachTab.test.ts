@@ -66,8 +66,6 @@ function mountCoachTab(): { host: HTMLDivElement; text: string; unmount: () => v
   const app = createApp(CoachTab);
   app.component("UiBadge", defineComponent({ template: "<span><slot /></span>" }));
   app.component("UiButton", defineComponent({ template: "<button><slot /></button>" }));
-  app.component("UiCard", defineComponent({ template: "<div><slot /></div>" }));
-  app.component("UiTelemetryLoader", defineComponent({ template: "<div />" }));
   app.component("UiTextarea", defineComponent({ template: "<textarea />" }));
   app.mount(host);
   return {
@@ -260,10 +258,99 @@ describe("CoachTab.vue", () => {
       const loader = mounted.host.querySelector('[role="status"]');
       expect(loader).not.toBeNull();
       expect(loader?.textContent).toContain("Confirming subscription status...");
+      const parentClass = loader?.parentElement?.className ?? "";
+      expect(parentClass).toContain("overflow-hidden");
+      expect(parentClass).not.toMatch(/\bp[xytrbl]?-\d+/);
     } finally {
       mockViewModel.isInPastDueGrace.value = false;
       mockViewModel.isCoachLocked.value = false;
       mockViewModel.isPollingCheckout.value = false;
+      mounted.unmount();
+    }
+  });
+
+  it("renders initial UiTelemetryLoader flush at the top of main without padding and hides starter badge", () => {
+    const initialMessages = mockViewModel.chatMessages.value;
+    mockViewModel.chatMessages.value = [];
+    mockViewModel.isLoading.value = true;
+    mockViewModel.streamingCoachMessage.value = "";
+    mockViewModel.showStarterBadge.value = true;
+
+    const mounted = mountCoachTab();
+    try {
+      const mainEl = mounted.host.querySelector("main");
+      const loader = mounted.host.querySelector('[role="status"]');
+      expect(mainEl).not.toBeNull();
+      expect(loader).not.toBeNull();
+      expect(mainEl?.firstElementChild).toBe(loader);
+      expect(mainEl?.classList.contains("pt-4")).toBe(false);
+      expect(mainEl?.classList.contains("px-4")).toBe(false);
+      expect(mainEl?.classList.contains("max-w-2xl")).toBe(false);
+      expect(mounted.text).not.toContain("30 / 30");
+    } finally {
+      mockViewModel.chatMessages.value = initialMessages;
+      mockViewModel.isLoading.value = false;
+      mockViewModel.showStarterBadge.value = false;
+      mounted.unmount();
+    }
+  });
+
+  it("renders single flush-top checkout syncing loader without empty state when chat is empty and loading overlaps", () => {
+    const initialMessages = mockViewModel.chatMessages.value;
+    mockViewModel.chatMessages.value = [];
+    mockViewModel.isPollingCheckout.value = true;
+    mockViewModel.isLoading.value = true;
+    mockViewModel.isCoachLocked.value = false;
+
+    const mounted = mountCoachTab();
+    try {
+      const mainEl = mounted.host.querySelector("main");
+      const loaders = mounted.host.querySelectorAll('[role="status"]');
+      expect(loaders).toHaveLength(1);
+      expect(mainEl?.firstElementChild).toBe(loaders[0]);
+      expect(loaders[0].textContent).toContain("Confirming subscription status...");
+      expect(mounted.text).not.toContain("Ask your AI Strength Coach");
+    } finally {
+      mockViewModel.chatMessages.value = initialMessages;
+      mockViewModel.isPollingCheckout.value = false;
+      mockViewModel.isLoading.value = false;
+      mounted.unmount();
+    }
+
+    mockViewModel.chatMessages.value = [];
+    mockViewModel.isPollingCheckout.value = true;
+    mockViewModel.isCoachLocked.value = true;
+    const lockedMount = mountCoachTab();
+    try {
+      const mainEl = lockedMount.host.querySelector("main");
+      const loaders = lockedMount.host.querySelectorAll('[role="status"]');
+      expect(loaders).toHaveLength(1);
+      expect(mainEl?.firstElementChild).toBe(loaders[0]);
+      expect(lockedMount.host.querySelector('[data-testid="upgrade-card"]')).toBeNull();
+    } finally {
+      mockViewModel.chatMessages.value = initialMessages;
+      mockViewModel.isPollingCheckout.value = false;
+      mockViewModel.isCoachLocked.value = false;
+      lockedMount.unmount();
+    }
+  });
+
+  it("keeps PastDueGraceBanner visible below the flush-top loader when initial loading overlaps grace period", () => {
+    const initialMessages = mockViewModel.chatMessages.value;
+    mockViewModel.chatMessages.value = [];
+    mockViewModel.isLoading.value = true;
+    mockViewModel.isInPastDueGrace.value = true;
+
+    const mounted = mountCoachTab();
+    try {
+      const mainEl = mounted.host.querySelector("main");
+      const loader = mounted.host.querySelector('[role="status"]');
+      expect(mainEl?.firstElementChild).toBe(loader);
+      expect(mounted.host.querySelector('[data-testid="past-due-grace-banner"]')).not.toBeNull();
+    } finally {
+      mockViewModel.chatMessages.value = initialMessages;
+      mockViewModel.isLoading.value = false;
+      mockViewModel.isInPastDueGrace.value = false;
       mounted.unmount();
     }
   });

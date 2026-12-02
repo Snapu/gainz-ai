@@ -140,7 +140,10 @@ function handleOpenPortal(): void {
   >
     <div class="px-6 pt-4 pb-safe">
       <div class="mb-4 flex flex-col gap-4">
-        <div class="rounded-xl bg-white/5 border border-white/5 p-4 flex flex-col gap-2">
+        <div
+          class="rounded-xl bg-white/5 border border-white/5"
+          :class="isLoadingStatus ? 'overflow-hidden' : 'p-4 flex flex-col gap-2'"
+        >
           <UiTelemetryLoader v-if="isLoadingStatus" :text="t('billing.statusLoading')" />
           <template v-else>
             <div class="flex items-center justify-between gap-2">
@@ -169,7 +172,7 @@ function handleOpenPortal(): void {
         <div
           v-if="billingStore.isPollingCheckout"
           data-testid="membership-checkout-syncing"
-          class="rounded-xl bg-white/5 border border-white/5 p-4"
+          class="rounded-xl bg-white/5 border border-white/5 overflow-hidden"
         >
           <UiTelemetryLoader :text="t('billing.checkoutSyncing')" />
         </div>

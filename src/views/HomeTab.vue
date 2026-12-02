@@ -285,213 +285,210 @@ onActivated(() => {
   <div class="h-full bg-background flex flex-col relative overflow-hidden">
     <main
       ref="mainScrollRef"
-      class="flex-1 w-full max-w-2xl mx-auto px-4 pb-6 overflow-y-auto overscroll-y-contain no-scrollbar flex flex-col gap-5"
+      class="flex-1 w-full overflow-y-auto overscroll-y-contain no-scrollbar flex flex-col"
     >
+      <UiTelemetryLoader
+        v-if="chatStore.isLoading && !allWorkoutGroups?.length"
+        :text="t('home.loading')"
+      />
+
       <!-- TODAY'S WORKOUT SECTION -->
-      <section>
-        <template v-if="chatStore.isLoading && !allWorkoutGroups?.length">
-          <div class="pt-4">
-            <UiTelemetryLoader :text="t('home.loading')" />
-          </div>
-        </template>
-
-        <template v-else>
-          <div v-if="allWorkoutGroups?.length" class="flex flex-col w-full">
-            <!-- Sticky Heading & Stepper Bar -->
-            <div
-              ref="stickyHeaderRef"
-              class="sticky top-0 z-20 bg-background/95 backdrop-blur-md pt-3 pb-1 -mx-4 px-4 mb-2"
-            >
-              <div class="mb-2 flex items-center justify-between gap-4">
-                <div class="flex items-center gap-2">
-                  <h3 class="text-sm font-bold text-foreground">{{ t("home.todaysWorkout") }}</h3>
-                </div>
-                <div class="flex items-center gap-2">
-                  <template v-if="restTimerStore.isResting">
-                    <Hourglass
-                      class="w-3.5 h-3.5"
-                      :class="restTimerStore.isOvertime ? 'text-red-400 animate-pulse' : 'text-emerald-400'"
-                    />
-                    <span
-                      class="text-sm font-bold tabular-nums"
-                      :class="restTimerStore.isOvertime ? 'text-red-400' : 'text-emerald-400'"
-                    >
-                      {{ restTimerStore.formattedTime }}
-                    </span>
-                  </template>
-                  <UiBadge v-if="currentSessionElapsedText" variant="surface" class="uppercase tracking-wider">
-                    <Timer class="w-3 h-3 mr-1.5 opacity-70" />
-                    {{ currentSessionElapsedText }}
-                  </UiBadge>
-                </div>
+      <section v-else class="w-full max-w-2xl mx-auto px-4 pb-6 flex flex-col gap-5">
+        <div v-if="allWorkoutGroups?.length" class="flex flex-col w-full">
+          <!-- Sticky Heading & Stepper Bar -->
+          <div
+            ref="stickyHeaderRef"
+            class="sticky top-0 z-20 bg-background/95 backdrop-blur-md pt-3 pb-1 -mx-4 px-4 mb-2"
+          >
+            <div class="mb-2 flex items-center justify-between gap-4">
+              <div class="flex items-center gap-2">
+                <h3 class="text-sm font-bold text-foreground">{{ t("home.todaysWorkout") }}</h3>
               </div>
-
-              <!-- Segmented Stepper Bar -->
-              <div
-                data-testid="workout-stepper"
-                class="flex items-center gap-2 w-full px-1 -my-2"
-              >
-                <button
-                  v-for="(group, gIdx) in allWorkoutGroups"
-                  :key="group.id"
-                  type="button"
-                  @click="scrollToGroup(gIdx, true)"
-                  :aria-label="group.isSuperset ? t('home.supersetAria', { index: gIdx + 1 }) : group.exercises[0]?.exerciseName"
-                  :aria-current="gIdx === visibleGroupIndex ? 'step' : undefined"
-                  class="flex-1 flex flex-col justify-center gap-1 h-full min-h-[44px] rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95 transition-all group cursor-pointer"
-                >
-                  <div
-                    v-for="ex in group.exercises"
-                    :key="ex.exerciseName"
-                    class="h-1.5 w-full rounded-full transition-all duration-300"
-                    :class="[
-                      getExerciseProgress(ex.exerciseName, ex.targetSets).isCompleted
-                        ? (gIdx === visibleGroupIndex ? 'bg-emerald-500 ring-2 ring-emerald-500/30' : 'bg-emerald-500/80')
-                        : (gIdx === visibleGroupIndex
-                            ? 'bg-primary ring-2 ring-primary/30'
-                            : 'bg-white/10 group-hover:bg-white/20')
-                    ]"
+              <div class="flex items-center gap-2">
+                <template v-if="restTimerStore.isResting">
+                  <Hourglass
+                    class="w-3.5 h-3.5"
+                    :class="restTimerStore.isOvertime ? 'text-red-400 animate-pulse' : 'text-emerald-400'"
                   />
-                </button>
-              </div>
-
-              <!-- Workout Navigation & Superset Switcher -->
-              <div
-                data-testid="workout-nav-row"
-                class="mt-2 pb-1 flex items-center justify-between gap-2"
-              >
-                <button
-                  type="button"
-                  data-testid="workout-nav-prev"
-                  :disabled="!canGoPrevGroup"
-                  :aria-label="t('home.previousExercise')"
-                  @click="scrollToGroup(visibleGroupIndex - 1, true)"
-                  class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 border border-white/5 text-muted-foreground hover:bg-white/10 hover:text-foreground active:scale-95 transition-all duration-200 disabled:opacity-50 disabled:pointer-events-none disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background cursor-pointer shrink-0"
-                >
-                  <ChevronLeft class="w-4 h-4" />
-                </button>
-
-                <div
-                  v-if="visibleGroup?.isSuperset"
-                  data-testid="superset-switcher"
-                  class="flex items-center gap-2 min-w-0"
-                >
-                  <span class="text-micro text-muted-foreground shrink-0">
-                    {{ t("coach.card.superset") }}
-                  </span>
-                  <div
-                    role="group"
-                    :aria-label="t('coach.card.superset')"
-                    class="inline-flex items-center rounded-lg bg-white/5 p-0.5 border border-white/5 shrink-0"
+                  <span
+                    class="text-sm font-bold tabular-nums"
+                    :class="restTimerStore.isOvertime ? 'text-red-400' : 'text-emerald-400'"
                   >
-                    <button
-                      v-for="(ex, exIdx) in visibleGroup.exercises"
-                      :key="ex.exerciseName"
-                      type="button"
-                      data-testid="superset-pill"
-                      :aria-pressed="isActiveSupersetExercise(ex.exerciseName)"
-                      :aria-label="`${t('coach.card.superset')} ${supersetLetter(exIdx)}: ${ex.exerciseName}`"
-                      @click="selectSupersetExercise(ex.exerciseName)"
-                      class="cursor-pointer rounded-lg px-2.5 py-0.5 text-xs font-bold tabular-nums transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-                      :class="
-                        isActiveSupersetExercise(ex.exerciseName)
-                          ? 'bg-primary/10 text-primary border border-primary/20'
-                          : 'text-muted-foreground border border-transparent hover:bg-white/5 hover:text-foreground'
-                      "
-                    >
-                      {{ supersetLetter(exIdx) }}
-                    </button>
-                  </div>
-                </div>
-                <span
-                  v-else
-                  data-testid="workout-group-counter"
-                  class="text-xs font-bold tabular-nums text-muted-foreground"
-                >
-                  {{ visibleGroupIndex + 1 }} / {{ allWorkoutGroups.length }}
-                </span>
-
-                <button
-                  type="button"
-                  data-testid="workout-nav-next"
-                  :disabled="!canGoNextGroup"
-                  :aria-label="t('home.nextExercise')"
-                  @click="scrollToGroup(visibleGroupIndex + 1, true)"
-                  class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 border border-white/5 text-muted-foreground hover:bg-white/10 hover:text-foreground active:scale-95 transition-all duration-200 disabled:opacity-50 disabled:pointer-events-none disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background cursor-pointer shrink-0"
-                >
-                  <ChevronRight class="w-4 h-4" />
-                </button>
+                    {{ restTimerStore.formattedTime }}
+                  </span>
+                </template>
+                <UiBadge v-if="currentSessionElapsedText" variant="surface" class="uppercase tracking-wider">
+                  <Timer class="w-3 h-3 mr-1.5 opacity-70" />
+                  {{ currentSessionElapsedText }}
+                </UiBadge>
               </div>
             </div>
 
-            <!-- Swipe Gallery -->
-            <div 
-              ref="galleryRef"
-              @scroll="handleGalleryScroll"
-              @scrollend="handleGalleryScrollEnd"
-              class="relative flex overflow-x-auto snap-x snap-mandatory no-scrollbar pb-4 gap-4 scroll-smooth"
+            <!-- Segmented Stepper Bar -->
+            <div
+              data-testid="workout-stepper"
+              class="flex items-center gap-2 w-full px-1 -my-2"
             >
-              <div
-                v-for="(group, gIndex) in allWorkoutGroups"
+              <button
+                v-for="(group, gIdx) in allWorkoutGroups"
                 :key="group.id"
-                class="w-full shrink-0 snap-center flex flex-col gap-4"
+                type="button"
+                @click="scrollToGroup(gIdx, true)"
+                :aria-label="group.isSuperset ? t('home.supersetAria', { index: gIdx + 1 }) : group.exercises[0]?.exerciseName"
+                :aria-current="gIdx === visibleGroupIndex ? 'step' : undefined"
+                class="flex-1 flex flex-col justify-center gap-1 h-full min-h-[44px] rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95 transition-all group cursor-pointer"
               >
-                <WorkoutExerciseCard
-                  v-for="(exercise, exIndex) in group.exercises"
-                  :key="exercise.exerciseName"
-                  :data-exercise-name="exercise.exerciseName"
-                  :exercise="exercise"
-                  :is-highlighted="isHighlighted(gIndex, exIndex)"
-                  :superset-label="group.isSuperset ? supersetLetter(exIndex) : undefined"
-                  :last-session-summary="getLastSessionSummary(exercise.exerciseName)"
-                  :progression-data="getExerciseProgression(exercise.exerciseName)"
-                  :logged-sets="getTodaysLogsForExercise(exercise.exerciseName)"
-                  :heading-level="group.isSuperset ? 'h4' : 'h3'"
-                  :class="group.isSuperset && !isHighlighted(gIndex, exIndex) ? 'cursor-pointer hover:border-white/10 transition-colors' : ''"
-                  @click="handleCardClick(group.isSuperset, exercise.exerciseName)"
-                  @editLog="editLog"
-                  @search="openGoogleSearch"
+                <div
+                  v-for="ex in group.exercises"
+                  :key="ex.exerciseName"
+                  class="h-1.5 w-full rounded-full transition-all duration-300"
+                  :class="[
+                    getExerciseProgress(ex.exerciseName, ex.targetSets).isCompleted
+                      ? (gIdx === visibleGroupIndex ? 'bg-emerald-500 ring-2 ring-emerald-500/30' : 'bg-emerald-500/80')
+                      : (gIdx === visibleGroupIndex
+                          ? 'bg-primary ring-2 ring-primary/30'
+                          : 'bg-white/10 group-hover:bg-white/20')
+                  ]"
                 />
+              </button>
+            </div>
+
+            <!-- Workout Navigation & Superset Switcher -->
+            <div
+              data-testid="workout-nav-row"
+              class="mt-2 pb-1 flex items-center justify-between gap-2"
+            >
+              <button
+                type="button"
+                data-testid="workout-nav-prev"
+                :disabled="!canGoPrevGroup"
+                :aria-label="t('home.previousExercise')"
+                @click="scrollToGroup(visibleGroupIndex - 1, true)"
+                class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 border border-white/5 text-muted-foreground hover:bg-white/10 hover:text-foreground active:scale-95 transition-all duration-200 disabled:opacity-50 disabled:pointer-events-none disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background cursor-pointer shrink-0"
+              >
+                <ChevronLeft class="w-4 h-4" />
+              </button>
+
+              <div
+                v-if="visibleGroup?.isSuperset"
+                data-testid="superset-switcher"
+                class="flex items-center gap-2 min-w-0"
+              >
+                <span class="text-micro text-muted-foreground shrink-0">
+                  {{ t("coach.card.superset") }}
+                </span>
+                <div
+                  role="group"
+                  :aria-label="t('coach.card.superset')"
+                  class="inline-flex items-center rounded-lg bg-white/5 p-0.5 border border-white/5 shrink-0"
+                >
+                  <button
+                    v-for="(ex, exIdx) in visibleGroup.exercises"
+                    :key="ex.exerciseName"
+                    type="button"
+                    data-testid="superset-pill"
+                    :aria-pressed="isActiveSupersetExercise(ex.exerciseName)"
+                    :aria-label="`${t('coach.card.superset')} ${supersetLetter(exIdx)}: ${ex.exerciseName}`"
+                    @click="selectSupersetExercise(ex.exerciseName)"
+                    class="cursor-pointer rounded-lg px-2.5 py-0.5 text-xs font-bold tabular-nums transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                    :class="
+                      isActiveSupersetExercise(ex.exerciseName)
+                        ? 'bg-primary/10 text-primary border border-primary/20'
+                        : 'text-muted-foreground border border-transparent hover:bg-white/5 hover:text-foreground'
+                    "
+                  >
+                    {{ supersetLetter(exIdx) }}
+                  </button>
+                </div>
               </div>
+              <span
+                v-else
+                data-testid="workout-group-counter"
+                class="text-xs font-bold tabular-nums text-muted-foreground"
+              >
+                {{ visibleGroupIndex + 1 }} / {{ allWorkoutGroups.length }}
+              </span>
+
+              <button
+                type="button"
+                data-testid="workout-nav-next"
+                :disabled="!canGoNextGroup"
+                :aria-label="t('home.nextExercise')"
+                @click="scrollToGroup(visibleGroupIndex + 1, true)"
+                class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 border border-white/5 text-muted-foreground hover:bg-white/10 hover:text-foreground active:scale-95 transition-all duration-200 disabled:opacity-50 disabled:pointer-events-none disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background cursor-pointer shrink-0"
+              >
+                <ChevronRight class="w-4 h-4" />
+              </button>
             </div>
           </div>
-          
-          <!-- Rest day state -->
-          <EmptyState 
-            v-else-if="isRestDay"
-            :icon="Coffee"
-            :title="t('home.restDayTitle')"
-            :description="t('home.restDayDesc')"
-            class="opacity-100 mt-4"
+
+          <!-- Swipe Gallery -->
+          <div 
+            ref="galleryRef"
+            @scroll="handleGalleryScroll"
+            @scrollend="handleGalleryScrollEnd"
+            class="relative flex overflow-x-auto snap-x snap-mandatory no-scrollbar pb-4 gap-4 scroll-smooth"
           >
-            <div class="flex items-center gap-2">
-              <UiButton variant="default" size="sm" class="text-xs" @click="requestOffDayWorkout">
-                {{ t("home.trainAnyway") }}
-              </UiButton>
-              <UiButton variant="outline" size="sm" class="text-xs" @click="handleLogArbitrary">
-                {{ t("home.logExercise") }}
-              </UiButton>
+            <div
+              v-for="(group, gIndex) in allWorkoutGroups"
+              :key="group.id"
+              class="w-full shrink-0 snap-center flex flex-col gap-4"
+            >
+              <WorkoutExerciseCard
+                v-for="(exercise, exIndex) in group.exercises"
+                :key="exercise.exerciseName"
+                :data-exercise-name="exercise.exerciseName"
+                :exercise="exercise"
+                :is-highlighted="isHighlighted(gIndex, exIndex)"
+                :superset-label="group.isSuperset ? supersetLetter(exIndex) : undefined"
+                :last-session-summary="getLastSessionSummary(exercise.exerciseName)"
+                :progression-data="getExerciseProgression(exercise.exerciseName)"
+                :logged-sets="getTodaysLogsForExercise(exercise.exerciseName)"
+                :heading-level="group.isSuperset ? 'h4' : 'h3'"
+                :class="group.isSuperset && !isHighlighted(gIndex, exIndex) ? 'cursor-pointer hover:border-white/10 transition-colors' : ''"
+                @click="handleCardClick(group.isSuperset, exercise.exerciseName)"
+                @editLog="editLog"
+                @search="openGoogleSearch"
+              />
             </div>
-          </EmptyState>
-          
-          <!-- No plan at all -->
-          <EmptyState 
-            v-else
-            :icon="Sparkles"
-            :title="t('home.noWorkoutTitle')"
-            :description="t('home.noWorkoutDesc')"
-            class="opacity-100 mt-4"
-          >
-            <div class="flex items-center gap-2 mt-4">
-              <UiButton variant="outline" size="sm" @click="router.push({ name: 'plan' })">
-                {{ t("home.viewPlan") }}
-              </UiButton>
-              <UiButton variant="default" size="sm" class="text-xs" @click="handleLogArbitrary">
-                {{ t("home.logExercise") }}
-              </UiButton>
-            </div>
-          </EmptyState>
-        </template>
+          </div>
+        </div>
+        
+        <!-- Rest day state -->
+        <EmptyState 
+          v-else-if="isRestDay"
+          :icon="Coffee"
+          :title="t('home.restDayTitle')"
+          :description="t('home.restDayDesc')"
+          class="opacity-100 mt-4"
+        >
+          <div class="flex items-center gap-2">
+            <UiButton variant="default" size="sm" class="text-xs" @click="requestOffDayWorkout">
+              {{ t("home.trainAnyway") }}
+            </UiButton>
+            <UiButton variant="outline" size="sm" class="text-xs" @click="handleLogArbitrary">
+              {{ t("home.logExercise") }}
+            </UiButton>
+          </div>
+        </EmptyState>
+        
+        <!-- No plan at all -->
+        <EmptyState 
+          v-else
+          :icon="Sparkles"
+          :title="t('home.noWorkoutTitle')"
+          :description="t('home.noWorkoutDesc')"
+          class="opacity-100 mt-4"
+        >
+          <div class="flex items-center gap-2 mt-4">
+            <UiButton variant="outline" size="sm" @click="router.push({ name: 'plan' })">
+              {{ t("home.viewPlan") }}
+            </UiButton>
+            <UiButton variant="default" size="sm" class="text-xs" @click="handleLogArbitrary">
+              {{ t("home.logExercise") }}
+            </UiButton>
+          </div>
+        </EmptyState>
       </section>
     </main>
 

@@ -14,13 +14,16 @@ withDefaults(
 
 <template>
   <div 
-    class="relative w-full flex flex-col items-center justify-center overflow-hidden py-10 px-4 select-none"
-    :class="fullscreen ? 'min-h-screen py-0' : 'min-h-[12rem]'"
+    class="relative w-full shrink-0 flex flex-col items-center justify-center overflow-hidden px-4 select-none"
+    :class="fullscreen ? 'min-h-screen py-0' : 'min-h-[12rem] py-10'"
     role="status"
     aria-live="polite"
   >
     <!-- Top Hairline Laser Beam (Frameless light guide) -->
-    <div class="absolute top-0 inset-x-0 h-px w-full overflow-hidden bg-white/5">
+    <div
+      class="absolute top-0 inset-x-0 h-px w-full overflow-hidden"
+      :class="{ 'bg-white/5': fullscreen }"
+    >
       <div class="beam-glow h-full w-1/3 bg-linear-to-r from-transparent via-primary to-transparent" />
     </div>
 

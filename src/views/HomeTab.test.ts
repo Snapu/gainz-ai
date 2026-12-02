@@ -40,9 +40,6 @@ vi.mock("@/shared/presentation/components/ui/UiBadge.vue", () => ({
 vi.mock("@/shared/presentation/components/ui/UiButton.vue", () => ({
   default: { template: "<button><slot /></button>" },
 }));
-vi.mock("@/shared/presentation/components/ui/UiTelemetryLoader.vue", () => ({
-  default: { template: "<div>Loading...</div>" },
-}));
 
 const mockAllWorkoutGroups = ref<DisplayWorkoutGroup[] | null>(null);
 const mockVisibleGroupIndex = ref(0);
@@ -56,6 +53,7 @@ const mockRestTimerStore = reactive({
   formattedTime: "00:00",
   isOvertime: false,
 });
+const mockChatStore = reactive({ isLoading: false });
 const mockSelectSupersetExercise = vi.fn((name: string) => {
   mockSelectedSupersetExerciseName.value = name;
 });
@@ -64,7 +62,7 @@ vi.mock("@/views/composables/useHomeWorkoutViewModel", () => ({
   useHomeWorkoutViewModel: () => ({
     router: { push: vi.fn() },
     editLog: vi.fn(),
-    chatStore: { isLoading: false },
+    chatStore: mockChatStore,
     isRestDay: false,
     isWorkoutComplete: mockIsWorkoutComplete,
     allWorkoutGroups: mockAllWorkoutGroups,
@@ -96,6 +94,7 @@ import HomeTab from "./HomeTab.vue";
 
 describe("HomeTab Stepper Highlights", () => {
   beforeEach(() => {
+    mockChatStore.isLoading = false;
     mockCompletedMap.value = new Map<string, boolean>();
     mockLogsByExercise.value = new Map<string, { id: string }[]>();
     mockVisibleGroupIndex.value = 0;
@@ -717,6 +716,27 @@ describe("HomeTab Stepper Highlights", () => {
       const cards = container.querySelectorAll<HTMLElement>("[data-exercise-name]");
       expect(cards[0].getAttribute("data-superset-label")).toBe("A");
       expect(cards[1].getAttribute("data-superset-label")).toBe("B");
+
+      app.unmount();
+    });
+
+    it("renders UiTelemetryLoader directly as first child of main without outer padding when loading", async () => {
+      mockChatStore.isLoading = true;
+      mockAllWorkoutGroups.value = [];
+
+      const container = document.createElement("div");
+      const app = createApp(HomeTab);
+      app.mount(container);
+      await nextTick();
+
+      const mainEl = container.querySelector("main");
+      const loader = container.querySelector('[role="status"]');
+      expect(mainEl).not.toBeNull();
+      expect(loader).not.toBeNull();
+      expect(mainEl?.classList.contains("px-4")).toBe(false);
+      expect(mainEl?.classList.contains("pt-4")).toBe(false);
+      expect(mainEl?.classList.contains("max-w-2xl")).toBe(false);
+      expect(mainEl?.firstElementChild).toBe(loader);
 
       app.unmount();
     });
