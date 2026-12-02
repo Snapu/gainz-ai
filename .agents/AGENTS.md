@@ -163,6 +163,7 @@ Single-context repository layout centered around `GLOSSARY.md` and strict DDD bo
 
 - **Page Shell**: Top-level tab views must use:
   `<main class="flex-1 w-full max-w-2xl mx-auto px-4 pt-4 pb-28 overflow-y-auto no-scrollbar flex flex-col gap-5">`
+  Exception for tab views with a flush-top `UiTelemetryLoader` directly beneath `AppHeader` (`HomeTab`, `PlanTab`, `CoachTab`): `<main>` acts as the full-bleed scroll shell (`flex-1 w-full overflow-y-auto overscroll-y-contain no-scrollbar flex flex-col`) so `UiTelemetryLoader` sits flush against the top/side edges, while an inner content container (`w-full max-w-2xl mx-auto px-4 ...`) holds the padded content.
 - **Header Brand & Titles**: All main tabs (HomeTab, PlanTab, CoachTab, InsightsTab) display the athletic brand hero logo (`<h1 class="text-2xl font-black italic tracking-tighter">Gainz<span class="text-primary">AI</span></h1>`).
 - **Gaps**: `gap-2`, `gap-3`, `gap-4`, `gap-5`, `gap-6` (0.5rem steps). Standard section gap is `gap-5`.
 - **Card Padding**: Standard `p-4` (Hero cards use `p-5`).

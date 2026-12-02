@@ -47,7 +47,6 @@ function mountPlanTab() {
   app.component("UiBadge", defineComponent({ template: "<span><slot /></span>" }));
   app.component("UiButton", defineComponent({ template: "<button><slot /></button>" }));
   app.component("UiCard", defineComponent({ template: "<div><slot /></div>" }));
-  app.component("UiTelemetryLoader", defineComponent({ template: "<div />" }));
   app.mount(host);
   return {
     host,
@@ -114,5 +113,80 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
     expect(enText).toContain("€7.99 / month incl. VAT");
     expect(enText).toContain("Stripe / Link");
     expect(enText).not.toMatch(/Hunter|Dungeon|Awakening|Quest/i);
+  });
+
+  it("renders plan loading UiTelemetryLoader flush at the top of main without padding", () => {
+    const initialPlan = mockPlanVm.activePlan.value;
+    mockPlanVm.activePlan.value = null;
+    mockPlanVm.isLoading.value = true;
+    mockPlanVm.showStarterBadge.value = true;
+
+    const loadingMount = mountPlanTab();
+    try {
+      const mainEl = loadingMount.host.querySelector("main");
+      const loader = loadingMount.host.querySelector('[role="status"]');
+      expect(mainEl).not.toBeNull();
+      expect(loader).not.toBeNull();
+      expect(mainEl?.firstElementChild).toBe(loader);
+      expect(mainEl?.classList.contains("pt-4")).toBe(false);
+      expect(mainEl?.classList.contains("px-4")).toBe(false);
+      expect(mainEl?.classList.contains("max-w-2xl")).toBe(false);
+      expect(loadingMount.text).not.toContain("30 / 30");
+    } finally {
+      mockPlanVm.activePlan.value = initialPlan;
+      mockPlanVm.isLoading.value = false;
+      mockPlanVm.showStarterBadge.value = false;
+      loadingMount.unmount();
+    }
+
+    mockPlanVm.isRegenerating.value = true;
+    const regenMount = mountPlanTab();
+    try {
+      const mainEl = regenMount.host.querySelector("main");
+      const loader = regenMount.host.querySelector('[role="status"]');
+      expect(mainEl?.firstElementChild).toBe(loader);
+      expect(regenMount.text).not.toContain("Upper A");
+    } finally {
+      mockPlanVm.isRegenerating.value = false;
+      regenMount.unmount();
+    }
+  });
+
+  it("renders checkout polling loader flush at the top of main without duplicating plan loader or showing empty state", () => {
+    mockPlanVm.isPollingCheckout.value = true;
+    mockPlanVm.isCoachLocked.value = true;
+    const withPlanMount = mountPlanTab();
+    try {
+      const mainEl = withPlanMount.host.querySelector("main");
+      const loaders = withPlanMount.host.querySelectorAll('[role="status"]');
+      expect(loaders).toHaveLength(1);
+      expect(mainEl?.firstElementChild).toBe(loaders[0]);
+      expect(loaders[0].textContent).toContain("Confirming subscription status...");
+      expect(withPlanMount.text).toContain("Upper A");
+      expect(withPlanMount.text).not.toContain("Always Free Without Pro");
+    } finally {
+      mockPlanVm.isPollingCheckout.value = false;
+      mockPlanVm.isCoachLocked.value = false;
+      withPlanMount.unmount();
+    }
+
+    const initialPlan = mockPlanVm.activePlan.value;
+    mockPlanVm.activePlan.value = null;
+    mockPlanVm.isLoading.value = true;
+    mockPlanVm.isPollingCheckout.value = true;
+    const overlapMount = mountPlanTab();
+    try {
+      const mainEl = overlapMount.host.querySelector("main");
+      const loaders = overlapMount.host.querySelectorAll('[role="status"]');
+      expect(loaders).toHaveLength(1);
+      expect(mainEl?.firstElementChild).toBe(loaders[0]);
+      expect(loaders[0].textContent).toContain("Confirming subscription status...");
+      expect(overlapMount.text).not.toContain("No Training Plan Yet");
+    } finally {
+      mockPlanVm.activePlan.value = initialPlan;
+      mockPlanVm.isLoading.value = false;
+      mockPlanVm.isPollingCheckout.value = false;
+      overlapMount.unmount();
+    }
   });
 });

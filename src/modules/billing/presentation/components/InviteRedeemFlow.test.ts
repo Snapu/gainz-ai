@@ -220,7 +220,13 @@ describe("InviteCodeForm, UpgradeCard, and MembershipSheet flows", () => {
       store.isFetching = true;
       await nextTick();
       expect(mounted.host.textContent).toContain("Loading membership status...");
+      const statusLoader = mounted.host.querySelector('[role="status"]');
+      const statusCard = statusLoader?.parentElement;
+      expect(statusCard?.classList.contains("overflow-hidden")).toBe(true);
+      expect(statusCard?.classList.contains("p-4")).toBe(false);
       store.isFetching = false;
+      await nextTick();
+      expect(statusCard?.classList.contains("p-4")).toBe(true);
 
       store.applyEntitlement(
         makeEntitlement({
@@ -463,9 +469,12 @@ describe("InviteCodeForm, UpgradeCard, and MembershipSheet flows", () => {
       expect(
         sheetMounted.host.querySelector('[data-testid="membership-upgrade-section"]'),
       ).toBeNull();
-      expect(
-        sheetMounted.host.querySelector('[data-testid="membership-checkout-syncing"]')?.textContent,
-      ).toContain("Confirming subscription status...");
+      const checkoutSyncingCard = sheetMounted.host.querySelector(
+        '[data-testid="membership-checkout-syncing"]',
+      );
+      expect(checkoutSyncingCard?.textContent).toContain("Confirming subscription status...");
+      expect(checkoutSyncingCard?.classList.contains("overflow-hidden")).toBe(true);
+      expect(checkoutSyncingCard?.classList.contains("p-4")).toBe(false);
       store.isPollingCheckout = false;
       await nextTick();
 
