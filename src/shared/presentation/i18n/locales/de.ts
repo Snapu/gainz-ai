@@ -179,6 +179,9 @@ export const de: MessageSchema = {
         heading: "Zusätzliche Hinweise",
         subtitle: "Gibt es Verletzungen, Schwerpunkte oder Einschränkungen?",
         placeholder: "z. B. linkes Knie schonen, Fokus auf Explosivkraft...",
+        previewAria: "Vorschau der zusätzlichen Hinweise",
+        editAction: "Bearbeiten",
+        doneAction: "Fertig",
         healthPrivacyNote:
           "Optionale Angaben zu Verletzungen oder Gesundheit werden zur Trainingsanpassung an den KI-Coach übermittelt und ersetzen keine ärztliche Beratung.",
       },

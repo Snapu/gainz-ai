@@ -115,7 +115,7 @@ void scrollContainerRef;
         >
           <!-- Message text directly on background -->
           <div
-            class="coach-content text-sm leading-relaxed text-foreground/90 font-medium"
+            class="coach-content markdown-content min-w-0 break-words text-sm leading-relaxed text-foreground/90 font-medium"
             v-html="renderMarkdown(message.content)"
           />
 
@@ -243,7 +243,7 @@ void scrollContainerRef;
         class="w-full flex flex-col gap-3 animate-in fade-in duration-200 py-1"
       >
         <div
-          class="coach-content text-sm leading-relaxed text-foreground/90 font-medium"
+          class="coach-content markdown-content min-w-0 break-words text-sm leading-relaxed text-foreground/90 font-medium"
           v-html="renderMarkdown(streamingCoachMessage)"
         />
         <div
@@ -322,51 +322,5 @@ void scrollContainerRef;
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
-}
-
-.coach-content :deep(p) {
-  margin-top: 0.5rem;
-  margin-bottom: 0.5rem;
-  line-height: 1.625;
-}
-.coach-content :deep(p:first-child) {
-  margin-top: 0;
-}
-.coach-content :deep(p:last-child) {
-  margin-bottom: 0;
-}
-.coach-content :deep(strong) {
-  color: var(--color-primary);
-  font-weight: 700;
-}
-.coach-content :deep(ul) {
-  list-style-type: disc;
-  padding-left: 1.25rem;
-  margin-top: 0.5rem;
-  margin-bottom: 0.5rem;
-}
-.coach-content :deep(ol) {
-  list-style-type: decimal;
-  padding-left: 1.25rem;
-  margin-top: 0.5rem;
-  margin-bottom: 0.5rem;
-}
-.coach-content :deep(li) {
-  margin-top: 0.25rem;
-  margin-bottom: 0.25rem;
-}
-.coach-content :deep(li > p) {
-  margin-top: 0;
-  margin-bottom: 0;
-}
-.coach-content :deep(li::marker) {
-  color: var(--color-primary);
-}
-.coach-content :deep(code) {
-  background-color: rgba(255, 255, 255, 0.08);
-  padding: 0.125rem 0.375rem;
-  border-radius: 0.375rem;
-  font-family: monospace;
-  font-size: 0.85em;
 }
 </style>

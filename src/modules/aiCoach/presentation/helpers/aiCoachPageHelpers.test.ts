@@ -363,73 +363,11 @@ describe("formatDurationMinutes", () => {
 });
 
 // ---------------------------------------------------------------------------
-// renderMarkdown
+// renderMarkdown (re-export smoke check; full suite in shared/presentation/lib/markdown.test.ts)
 // ---------------------------------------------------------------------------
 describe("renderMarkdown", () => {
-  it("wraps content in <p> tags", () => {
-    const result = renderMarkdown("Hello");
-    expect(result).toContain("<p>");
-  });
-
-  it("renders bold text", () => {
-    const result = renderMarkdown("**bold**");
-    expect(result).toContain("<strong>bold</strong>");
-  });
-
-  it("renders italic text", () => {
-    const result = renderMarkdown("*italic*");
-    expect(result).toContain("<em>italic</em>");
-  });
-
-  it("converts double newlines to paragraph breaks", () => {
-    const result = renderMarkdown("line1\n\nline2");
-    expect(result).toContain("<p>line1</p>");
-    expect(result).toContain("<p>line2</p>");
-  });
-
-  it("converts single newlines to br tags", () => {
-    const result = renderMarkdown("line1\nline2");
-    expect(result).toContain("<br");
-  });
-
-  it("renders bullet points starting with asterisk into unordered lists", () => {
-    const result = renderMarkdown("* Item 1\n* Item 2");
-    expect(result).toContain("<ul>");
-    expect(result).toContain("<li>Item 1</li>");
-    expect(result).toContain("<li>Item 2</li>");
-    expect(result).toContain("</ul>");
-  });
-
-  it("renders bullet points starting with hyphen into unordered lists", () => {
-    const result = renderMarkdown("- Item A\n- Item B");
-    expect(result).toContain("<ul>");
-    expect(result).toContain("<li>Item A</li>");
-    expect(result).toContain("<li>Item B</li>");
-    expect(result).toContain("</ul>");
-  });
-
-  it("renders bold text inside bullet points correctly without asterisk collisions", () => {
-    const result = renderMarkdown("* **Bench Press**: 3 sets\n* **Incline Press**: 3 sets");
-    expect(result).toContain("<li><strong>Bench Press</strong>: 3 sets</li>");
-    expect(result).toContain("<li><strong>Incline Press</strong>: 3 sets</li>");
-  });
-
-  it("renders numbered lists into ordered lists", () => {
-    const result = renderMarkdown("1. First step\n2. Second step");
-    expect(result).toContain("<ol>");
-    expect(result).toContain("<li>First step</li>");
-    expect(result).toContain("<li>Second step</li>");
-    expect(result).toContain("</ol>");
-  });
-
-  it("returns empty string for empty input", () => {
-    expect(renderMarkdown("")).toBe("");
-  });
-
-  it("strips disallowed HTML tags (XSS protection)", () => {
-    const result = renderMarkdown('<script>alert("xss")</script>\n\n**safe**');
-    expect(result).not.toContain("<script>");
-    expect(result).toContain("<strong>safe</strong>");
+  it("re-exports shared renderMarkdown helper", () => {
+    expect(renderMarkdown("**bold**")).toContain("<strong>bold</strong>");
   });
 });
 
@@ -531,29 +469,5 @@ describe("supersetConnectorClass and isSupersetStart", () => {
   it("returns empty string and false for non-superset exercises", () => {
     expect(supersetConnectorClass(5, exercises)).toBe("");
     expect(isSupersetStart(5, exercises)).toBe(false);
-  });
-});
-
-describe("renderMarkdown security", () => {
-  it("strips scripts, event handlers, javascript: links, data attributes, aria attributes, and style attributes", () => {
-    const dirty = [
-      "Push **hard** today!",
-      '<script>alert("xss")</script>',
-      '<img src=x onerror="alert(1)">',
-      '<p data-test="1" aria-label="spoof" style="position:fixed" onclick="alert(2)">Safe paragraph</p>',
-      "[click](javascript:alert(3))",
-    ].join("\n\n");
-
-    const sanitized = renderMarkdown(dirty);
-    expect(sanitized).toContain("<strong>hard</strong>");
-    expect(sanitized).toContain("<p>Safe paragraph</p>");
-    expect(sanitized).not.toContain("<script");
-    expect(sanitized).not.toContain("<img");
-    expect(sanitized).not.toContain("onerror");
-    expect(sanitized).not.toContain("onclick");
-    expect(sanitized).not.toContain("javascript:");
-    expect(sanitized).not.toContain("data-test");
-    expect(sanitized).not.toContain("aria-label");
-    expect(sanitized).not.toContain("style=");
   });
 });

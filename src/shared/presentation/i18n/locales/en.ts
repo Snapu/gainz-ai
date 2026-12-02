@@ -174,6 +174,9 @@ export const en = {
         heading: "Additional Context",
         subtitle: "Any injuries, specific focus areas, or limitations?",
         placeholder: "e.g. Bad left knee, want to focus on explosive strength...",
+        previewAria: "Additional context preview",
+        editAction: "Edit",
+        doneAction: "Done",
         healthPrivacyNote:
           "Optional injury or health details are shared with the AI coach to adapt workouts and do not replace medical advice.",
       },

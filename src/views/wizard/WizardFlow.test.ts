@@ -281,4 +281,266 @@ describe("WizardFlow.vue", () => {
       expect(userProfileRef.value.equipmentAccess).toEqual(["Leg press"]);
     });
   });
+
+  describe("extra step markdown editing", () => {
+    const previewSelector = '[role="region"][aria-label="Additional context preview"]';
+
+    function getPreview(container: HTMLElement): HTMLElement | null {
+      return container.querySelector<HTMLElement>(previewSelector);
+    }
+
+    function getTextareaWrapper(container: HTMLElement): HTMLElement | null {
+      return container.querySelector<HTMLTextAreaElement>("textarea")?.closest("div.relative")
+        ?.parentElement as HTMLElement | null;
+    }
+
+    it("renders semantic region preview with Markdown when freeUserInput is non-empty and keeps textarea hidden", async () => {
+      route.params = { step: "extra" };
+      route.query = { mode: "edit" };
+      userProfileRef.value = {
+        freeUserInput: "# Injuries\n\n---\n\n- **Left knee** rehab",
+      };
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      const preview = getPreview(mounted.container);
+      expect(preview).not.toBeNull();
+      expect(
+        mounted.container.querySelector('[role="button"][aria-label*="Additional"]'),
+      ).toBeNull();
+      expect(preview?.querySelector("h1")?.textContent).toBe("Injuries");
+      expect(preview?.querySelector("hr")).not.toBeNull();
+      expect(preview?.querySelector("ul li strong")?.textContent).toBe("Left knee");
+
+      const textarea = mounted.container.querySelector<HTMLTextAreaElement>("textarea");
+      expect(textarea).not.toBeNull();
+      expect(textarea?.tabIndex).toBe(-1);
+      const wrapper = getTextareaWrapper(mounted.container);
+      expect(wrapper?.className).toContain("opacity-0");
+      expect(wrapper?.className).toContain("pointer-events-none");
+      expect(wrapper?.getAttribute("aria-hidden")).toBe("true");
+    });
+
+    it("synchronously focuses textarea with raw Markdown when clicking the preview", async () => {
+      const rawMarkdown = "## Focus\n\n- **Squat** depth";
+      route.params = { step: "extra" };
+      route.query = { mode: "edit" };
+      userProfileRef.value = { freeUserInput: rawMarkdown };
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      const preview = getPreview(mounted.container);
+      expect(preview).not.toBeNull();
+      preview?.click();
+
+      const textarea = mounted.container.querySelector<HTMLTextAreaElement>("textarea");
+      expect(document.activeElement).toBe(textarea);
+
+      await nextTick();
+      expect(getPreview(mounted.container)).toBeNull();
+      expect(textarea?.value).toBe(rawMarkdown);
+      expect(textarea?.getAttribute("tabindex")).toBeNull();
+      expect(getTextareaWrapper(mounted.container)?.className).not.toContain("opacity-0");
+    });
+
+    it("switches between preview and edit mode via Edit and Done buttons", async () => {
+      route.params = { step: "extra" };
+      route.query = { mode: "edit" };
+      userProfileRef.value = { freeUserInput: "**Upper** focus" };
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      const editBtn = findButtonByText(mounted.container, "Edit");
+      editBtn.click();
+      const textarea = mounted.container.querySelector<HTMLTextAreaElement>("textarea");
+      expect(document.activeElement).toBe(textarea);
+      await nextTick();
+
+      expect(getPreview(mounted.container)).toBeNull();
+      const doneBtn = findButtonByText(mounted.container, "Done");
+      doneBtn.click();
+      await nextTick();
+
+      expect(getPreview(mounted.container)?.querySelector("strong")?.textContent).toBe("Upper");
+      expect(document.activeElement).not.toBe(textarea);
+    });
+
+    it("does not switch to edit mode when clicking the preview with an active text selection", async () => {
+      route.params = { step: "extra" };
+      route.query = { mode: "edit" };
+      userProfileRef.value = { freeUserInput: "**Selectable** text" };
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      const selectionSpy = vi
+        .spyOn(window, "getSelection")
+        .mockReturnValue({ toString: () => "Selectable" } as Selection);
+      try {
+        getPreview(mounted.container)?.click();
+        await nextTick();
+
+        expect(getPreview(mounted.container)).not.toBeNull();
+        expect(getTextareaWrapper(mounted.container)?.className).toContain("opacity-0");
+      } finally {
+        selectionSpy.mockRestore();
+      }
+    });
+
+    it("keeps textarea active while typing from empty and renders Markdown on blur", async () => {
+      route.params = { step: "extra" };
+      route.query = { mode: "edit" };
+      userProfileRef.value = {};
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      const textarea = mounted.container.querySelector<HTMLTextAreaElement>("textarea");
+      expect(textarea).not.toBeNull();
+      expect(getPreview(mounted.container)).toBeNull();
+      expect(getTextareaWrapper(mounted.container)?.className).not.toContain("opacity-0");
+
+      textarea?.dispatchEvent(new FocusEvent("focus"));
+      await nextTick();
+
+      if (textarea) {
+        textarea.value = "# Notes\n\n---\n\n* **Mobility** work";
+        textarea.dispatchEvent(new Event("input"));
+      }
+      await nextTick();
+
+      expect(getPreview(mounted.container)).toBeNull();
+      expect(getTextareaWrapper(mounted.container)?.className).not.toContain("opacity-0");
+
+      textarea?.dispatchEvent(new FocusEvent("blur"));
+      await nextTick();
+
+      const preview = getPreview(mounted.container);
+      expect(preview).not.toBeNull();
+      expect(preview?.querySelector("h1")?.textContent).toBe("Notes");
+      expect(preview?.querySelector("hr")).not.toBeNull();
+      expect(preview?.querySelector("strong")?.textContent).toBe("Mobility");
+    });
+
+    it("clears whitespace-only input to undefined on blur so placeholder renders", async () => {
+      route.params = { step: "extra" };
+      route.query = { mode: "edit" };
+      userProfileRef.value = { freeUserInput: "**Temp**" };
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      getPreview(mounted.container)?.click();
+      await nextTick();
+
+      const textarea = mounted.container.querySelector<HTMLTextAreaElement>("textarea");
+      expect(textarea).not.toBeNull();
+      if (textarea) {
+        textarea.value = "   ";
+        textarea.dispatchEvent(new Event("input"));
+        textarea.dispatchEvent(new FocusEvent("blur"));
+      }
+      await nextTick();
+
+      expect(userProfileRef.value.freeUserInput).toBeUndefined();
+      expect(getPreview(mounted.container)).toBeNull();
+      expect(textarea?.value).toBe("");
+      expect(textarea?.placeholder).not.toBe("");
+      expect(getTextareaWrapper(mounted.container)?.className).not.toContain("opacity-0");
+    });
+
+    it("shows textarea instead of an empty preview when Markdown sanitizes to blank HTML", async () => {
+      route.params = { step: "extra" };
+      route.query = { mode: "edit" };
+      userProfileRef.value = { freeUserInput: "<!-- hidden comment -->" };
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      expect(getPreview(mounted.container)).toBeNull();
+      expect(getTextareaWrapper(mounted.container)?.className).not.toContain("opacity-0");
+    });
+
+    it("strips disallowed HTML/XSS from the extra Markdown preview", async () => {
+      route.params = { step: "extra" };
+      route.query = { mode: "edit" };
+      userProfileRef.value = {
+        freeUserInput: "<script>alert(1)</script>\n\n**Safe** note",
+      };
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      const preview = getPreview(mounted.container);
+      expect(preview).not.toBeNull();
+      expect(preview?.querySelector("script")).toBeNull();
+      expect(preview?.innerHTML).not.toContain("<script");
+      expect(preview?.querySelector("strong")?.textContent).toBe("Safe");
+    });
+
+    it("resets editing state when navigating away from extra and back", async () => {
+      route.params = { step: "extra" };
+      route.query = { mode: "edit" };
+      userProfileRef.value = { freeUserInput: "**Shoulder** rehab" };
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      findButtonByText(mounted.container, "Edit").click();
+      await nextTick();
+      expect(getPreview(mounted.container)).toBeNull();
+
+      route.params.step = "days";
+      await nextTick();
+      route.params.step = "extra";
+      await nextTick();
+
+      expect(getPreview(mounted.container)?.querySelector("strong")?.textContent).toBe("Shoulder");
+    });
+
+    it("normalizes whitespace-only freeUserInput when leaving extra without blur firing", async () => {
+      route.params = { step: "extra" };
+      route.query = { mode: "edit" };
+      userProfileRef.value = { freeUserInput: "   " };
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      route.params.step = "days";
+      await nextTick();
+
+      expect(userProfileRef.value.freeUserInput).toBeUndefined();
+    });
+
+    it("keeps Done button mounted when textarea blurs directly to Done (Shift+Tab) and exits when Done blurs away", async () => {
+      route.params = { step: "extra" };
+      route.query = { mode: "edit" };
+      userProfileRef.value = {};
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      const textarea = mounted.container.querySelector<HTMLTextAreaElement>("textarea");
+      textarea?.dispatchEvent(new FocusEvent("focus"));
+      await nextTick();
+
+      const doneBtn = findButtonByText(mounted.container, "Done");
+      textarea?.dispatchEvent(new FocusEvent("blur", { relatedTarget: doneBtn }));
+      await nextTick();
+
+      expect(findButtonByText(mounted.container, "Done")).toBe(doneBtn);
+
+      doneBtn.dispatchEvent(new FocusEvent("blur", { relatedTarget: null }));
+      await nextTick();
+
+      expect(
+        Array.from(mounted.container.querySelectorAll("button")).find(
+          (btn) => btn.textContent?.trim() === "Done",
+        ),
+      ).toBeUndefined();
+    });
+  });
 });

@@ -2,7 +2,7 @@
 import { ArrowLeft, Check } from "@lucide/vue";
 import { useStepper } from "@vueuse/core";
 import { storeToRefs } from "pinia";
-import { computed, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import type { FitnessGoal, FitnessLevel, WorkoutLocation } from "@/modules/profile/presentation";
 import {
@@ -11,12 +11,15 @@ import {
   WIZARD_STEPS,
 } from "@/modules/profile/presentation";
 import AppHeader from "@/shared/presentation/components/AppHeader.vue";
+import { uiFieldClass } from "@/shared/presentation/components/ui/styles";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
 import UiNumberField from "@/shared/presentation/components/ui/UiNumberField.vue";
 import UiTextarea from "@/shared/presentation/components/ui/UiTextarea.vue";
 import UiToggleGroup from "@/shared/presentation/components/ui/UiToggleGroup.vue";
 import UiToggleGroupItem from "@/shared/presentation/components/ui/UiToggleGroupItem.vue";
 import { t } from "@/shared/presentation/i18n";
+import { renderMarkdown } from "@/shared/presentation/lib/markdown";
+import { cn } from "@/shared/presentation/lib/utils";
 
 const router = useRouter();
 const route = useRoute();
@@ -74,10 +77,61 @@ const stepper = useStepper(
   ),
 );
 
+const isEditingExtra = ref(false);
+const extraTextareaWrapperRef = ref<HTMLDivElement | null>(null);
+const extraTextareaRef = ref<InstanceType<typeof UiTextarea> | null>(null);
+
+const renderedExtraMarkdown = computed<string>(() =>
+  renderMarkdown(userProfile.value.freeUserInput ?? ""),
+);
+
+const showExtraPreview = computed<boolean>(
+  () => !isEditingExtra.value && Boolean(renderedExtraMarkdown.value.trim()),
+);
+
+function startEditingExtra(event?: MouseEvent): void {
+  if (event && window.getSelection()?.toString()) return;
+  isEditingExtra.value = true;
+  extraTextareaWrapperRef.value?.removeAttribute("aria-hidden");
+  extraTextareaRef.value?.textarea?.focus();
+}
+
+function normalizeEmptyExtraInput(): void {
+  if (!userProfile.value.freeUserInput?.trim()) {
+    userProfile.value.freeUserInput = undefined;
+  }
+}
+
+function handleExtraBlur(event?: FocusEvent): void {
+  if (
+    event?.relatedTarget instanceof HTMLElement &&
+    event.relatedTarget.dataset.extraAction === "done"
+  ) {
+    return;
+  }
+  normalizeEmptyExtraInput();
+  isEditingExtra.value = false;
+}
+
+function handleDoneBlur(event: FocusEvent): void {
+  if (event.relatedTarget === extraTextareaRef.value?.textarea) {
+    return;
+  }
+  handleExtraBlur();
+}
+
+function finishEditingExtra(): void {
+  normalizeEmptyExtraInput();
+  isEditingExtra.value = false;
+  extraTextareaRef.value?.textarea?.blur();
+}
+
 // SYNC: URL -> Stepper (Initial & Changes)
 watch(
   () => route.params.step,
   (newStep) => {
+    normalizeEmptyExtraInput();
+    isEditingExtra.value = false;
     if (newStep && WIZARD_STEPS.some((s) => s.id === newStep)) {
       stepper.goTo(newStep as string);
     }
@@ -87,6 +141,8 @@ watch(
 
 // SYNC: Stepper -> URL
 watch(stepper.index, (newIndex) => {
+  normalizeEmptyExtraInput();
+  isEditingExtra.value = false;
   const newStep = WIZARD_STEPS[newIndex];
   if (newStep && newStep.id !== route.params.step) {
     router.replace({
@@ -101,6 +157,7 @@ const totalSteps = computed(() => stepsArray.value.length);
 const currentStepIndex = stepper.index;
 
 function handleNext() {
+  normalizeEmptyExtraInput();
   if (stepper.isLast.value) {
     // If we're on the last step, mark as complete and route to logs
     profileStore.hasCompletedSetup = true;
@@ -124,6 +181,7 @@ function handleBack() {
 }
 
 function skipWizard() {
+  normalizeEmptyExtraInput();
   profileStore.hasCompletedSetup = true;
   router.push("/app/home");
 }
@@ -181,7 +239,7 @@ function skipWizard() {
 
     <!-- Content Area -->
     <main class="flex-1 overflow-y-auto overscroll-y-contain px-6 pb-32 flex flex-col mt-4">
-      <div class="flex-1 animate-in fade-in slide-in-from-right-4 duration-300" :key="currentStepIndex">
+      <div class="flex-1 min-w-0 w-full animate-in fade-in slide-in-from-right-4 duration-300" :key="currentStepIndex">
         <!-- Goal -->
         <template v-if="stepper.isCurrent('goal')">
           <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.goal.heading") }}</h2>
@@ -258,13 +316,62 @@ function skipWizard() {
         <!-- Free Input -->
         <template v-else-if="stepper.isCurrent('extra')">
           <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.extra.heading") }}</h2>
-          <p class="text-muted-foreground mb-10 text-lg">{{ t("wizard.steps.extra.subtitle") }}</p>
-          <UiTextarea
-            v-model="userProfile.freeUserInput"
-            auto-resize
-            :placeholder="t('wizard.steps.extra.placeholder')"
-            class="min-h-[160px] overflow-hidden"
-          />
+          <p class="text-muted-foreground mb-4 text-lg">{{ t("wizard.steps.extra.subtitle") }}</p>
+          <div class="flex items-center justify-end mb-2 h-8">
+            <UiButton
+              v-if="showExtraPreview"
+              key="extra-edit"
+              variant="ghost"
+              size="xs"
+              class="text-muted-foreground"
+              @click="startEditingExtra()"
+            >
+              {{ t("wizard.steps.extra.editAction") }}
+            </UiButton>
+            <UiButton
+              v-else-if="isEditingExtra"
+              key="extra-done"
+              data-extra-action="done"
+              variant="ghost"
+              size="xs"
+              class="text-primary"
+              @mousedown.prevent
+              @blur="handleDoneBlur"
+              @click="finishEditingExtra"
+            >
+              {{ t("wizard.steps.extra.doneAction") }}
+            </UiButton>
+          </div>
+          <div class="relative">
+            <div
+              v-if="showExtraPreview"
+              role="region"
+              :aria-label="t('wizard.steps.extra.previewAria')"
+              :class="cn(uiFieldClass, 'markdown-content block min-h-[160px] cursor-text text-foreground break-words')"
+              @click="startEditingExtra($event)"
+              v-html="renderedExtraMarkdown"
+            />
+            <div
+              ref="extraTextareaWrapperRef"
+              :aria-hidden="showExtraPreview ? 'true' : undefined"
+              :class="
+                showExtraPreview
+                  ? 'absolute inset-0 overflow-hidden opacity-0 pointer-events-none'
+                  : 'relative'
+              "
+            >
+              <UiTextarea
+                ref="extraTextareaRef"
+                v-model="userProfile.freeUserInput"
+                auto-resize
+                :tabindex="showExtraPreview ? -1 : undefined"
+                :placeholder="t('wizard.steps.extra.placeholder')"
+                class="min-h-[160px] overflow-hidden"
+                @focus="isEditingExtra = true"
+                @blur="handleExtraBlur"
+              />
+            </div>
+          </div>
           <p class="text-xs font-medium text-muted-foreground mt-3 leading-relaxed">
             {{ t("wizard.steps.extra.healthPrivacyNote") }}
           </p>

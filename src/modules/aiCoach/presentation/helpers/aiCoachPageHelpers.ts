@@ -1,5 +1,3 @@
-import DOMPurify from "dompurify";
-import { marked } from "marked";
 import {
   exerciseNameKey,
   formatDurationMinutes,
@@ -258,21 +256,7 @@ export function splitWeight(weightStr?: string): { value: string; unit: string }
 // Markdown rendering
 // ---------------------------------------------------------------------------
 
-/** Renders markdown (bold, italic, lists, newlines, etc.) to safe HTML via marked and DOMPurify. */
-export function renderMarkdown(text: string): string {
-  if (!text) return "";
-  const rawHtml = marked.parse(text, {
-    breaks: true,
-    gfm: true,
-    async: false,
-  }) as string;
-  return DOMPurify.sanitize(rawHtml, {
-    ALLOWED_TAGS: ["p", "strong", "em", "br", "ul", "ol", "li", "code", "blockquote"],
-    ALLOWED_ATTR: [],
-    ALLOW_ARIA_ATTR: false,
-    ALLOW_DATA_ATTR: false,
-  });
-}
+export { renderMarkdown } from "@/shared/presentation/lib/markdown";
 
 // ---------------------------------------------------------------------------
 // Exercise card helpers
