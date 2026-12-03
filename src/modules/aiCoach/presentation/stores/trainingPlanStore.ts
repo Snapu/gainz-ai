@@ -44,6 +44,13 @@ export const useTrainingPlanStore = defineStore("trainingPlan", () => {
     completedSessions.value = new Set();
   }
 
+  function restartCycle(now: Date = new Date()) {
+    if (!activePlan.value) return;
+    const restarted = activePlan.value.restartCycle(now);
+    clearCompletedSessions();
+    setPlan(restarted);
+  }
+
   return {
     initialize,
     activePlan,
@@ -53,5 +60,6 @@ export const useTrainingPlanStore = defineStore("trainingPlan", () => {
     clearPlan,
     setCompletedSessions,
     clearCompletedSessions,
+    restartCycle,
   };
 });

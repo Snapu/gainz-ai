@@ -24,6 +24,9 @@ export const useTrainingInsightsStore = defineStore("trainingInsights", () => {
   const muscleMapStore = useExerciseMuscleMapStore();
   const deloadStore = useDeloadStore();
   const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 60000) });
+  const effectiveNow = computed(() =>
+    deloadStore.clockNow.getTime() > now.value.getTime() ? deloadStore.clockNow : now.value,
+  );
 
   /** Historical + current logs combined — same window used by all insight calculations. */
   const allLogs = computed<ExerciseLog[]>(() => [
@@ -34,11 +37,15 @@ export const useTrainingInsightsStore = defineStore("trainingInsights", () => {
   const insights = computed<TrainingInsights>(() =>
     calculateInsights(
       allLogs.value,
-      now.value,
+      effectiveNow.value,
       muscleMapStore.learnedMap,
       profileStore.userProfile.weightKg,
-      deloadStore.phase,
+      deloadStore.history,
       metricsStore.metrics,
+      {
+        fitnessLevel: profileStore.userProfile.fitnessLevel,
+        snoozedUntil: deloadStore.snoozedUntil,
+      },
     ),
   );
 

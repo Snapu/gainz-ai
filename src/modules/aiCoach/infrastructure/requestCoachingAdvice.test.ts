@@ -1030,4 +1030,106 @@ describe("requestCoachingAdvice", () => {
     expect(prog?.adherence.prescribedReps).toHaveLength(40);
     expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
   });
+
+  it("excludes deload logs & deload coach prescriptions from progression and maps post-deload re-entry + check-in scalars", () => {
+    const now = new Date("2026-12-03T10:00:00.000Z");
+    const deloadPhase = {
+      startedAt: "2026-11-24T08:00:00.000Z",
+      endsAt: "2026-12-01T08:00:00.000Z",
+      fatigueRiskScore: 4,
+      triggeredBy: ["performanceDecline" as const],
+    };
+    const logs = [
+      {
+        id: "pre-1",
+        exerciseName: "Bench Press",
+        loggedAt: new Date("2026-11-21T10:00:00.000Z"),
+        weight: 80,
+        reps: 8,
+        rpe: 8.5,
+      },
+      {
+        id: "deload-1",
+        exerciseName: "Bench Press",
+        loggedAt: new Date("2026-11-27T10:00:00.000Z"),
+        weight: 60,
+        reps: 8,
+        rpe: 6,
+      },
+    ];
+
+    localStorage.setItem(
+      "ai-sessions-v1",
+      JSON.stringify({
+        "2026-11-21": [
+          {
+            id: "c-pre",
+            role: "coach",
+            sessionId: "2026-11-21",
+            timestamp: "2026-11-21T09:50:00.000Z",
+            logsCount: 0,
+            content: JSON.stringify({
+              coachMessage: "Pre",
+              recommendedWorkout: [
+                {
+                  exerciseName: "Bench Press",
+                  targetSets: 3,
+                  targetReps: "6-10",
+                  targetWeight: "80kg",
+                  targetRpe: 8.5,
+                },
+              ],
+            }),
+          },
+        ],
+        "2026-11-27": [
+          {
+            id: "c-deload",
+            role: "coach",
+            sessionId: "2026-11-27",
+            timestamp: "2026-11-27T09:50:00.000Z",
+            logsCount: 0,
+            content: JSON.stringify({
+              coachMessage: "Deload",
+              recommendedWorkout: [
+                {
+                  exerciseName: "Bench Press",
+                  targetSets: 2,
+                  targetReps: "6-10",
+                  targetWeight: "60kg",
+                  targetRpe: 6.5,
+                },
+              ],
+            }),
+          },
+        ],
+      }),
+    );
+
+    const excludeRanges = [
+      { start: new Date(deloadPhase.startedAt), end: new Date(deloadPhase.endsAt) },
+    ];
+    const insights = calculateTrainingInsights(logs, now, undefined, undefined, [deloadPhase]);
+    const dto = buildCoachActionRequestDto(
+      createBaseRequest({
+        insights,
+        exerciseLogs: logs,
+        deloadExcludeRanges: excludeRanges,
+      }),
+      undefined,
+      now,
+    );
+
+    expect(dto.insights.isInPostDeloadReentry).toBe(true);
+    expect(dto.insights.daysSinceDeloadEnd).toBe(2);
+    expect(dto.insights.fatigue.activeWeeks).toBe(0);
+    expect(dto.insights.e1rm["Bench Press"]?.progression).toMatchObject({
+      reasonCode: "post_deload_reentry",
+      lastWeightKg: 80,
+      targetRpe: 7.5,
+      allowWeightIncrease: false,
+      adherence: { status: "met", prescribedWeightKg: 80 },
+    });
+    expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
+  });
 });

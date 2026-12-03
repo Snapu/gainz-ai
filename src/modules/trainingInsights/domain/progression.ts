@@ -1,7 +1,10 @@
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
+import type { DeloadExcludeRange } from "./deloadPhase";
 import {
+  clusterLogsIntoSessions,
   type ExerciseCategory,
   filterWorkingWeightedLogs,
+  isInExcludeRanges,
   normalizeExerciseName,
   resolveProgressionStepKg,
   roundToTwoDecimals,
@@ -23,7 +26,8 @@ export type ProgressionReasonCode =
   | "floor_breach_reduce"
   | "severe_fatigue_drop_reduce"
   | "plateau_swap"
-  | "active_deload";
+  | "active_deload"
+  | "post_deload_reentry";
 
 export type AdherenceStatus =
   | "exceeded"
@@ -66,8 +70,11 @@ export interface ComputeProgressionInput {
   category: ExerciseCategory;
   logs: readonly ExerciseLog[];
   sessionStartBoundaryMs?: number;
+  excludeRanges?: readonly DeloadExcludeRange[];
   primaryGoal?: string;
   deloadActive?: boolean;
+  isInPostDeloadReentry?: boolean;
+  now?: Date;
   swapRecommended?: boolean;
   priorPrescription?: PriorPrescriptionTarget;
 }
@@ -181,15 +188,17 @@ interface LatestWorkingSession {
   lastWeightKg: number;
   lastReps: number[];
   lastMaxRpe?: number;
+  latestLoggedAt: Date;
 }
 
-const SESSION_INACTIVITY_MS = 45 * 60 * 1000;
-const SESSION_MAX_WINDOW_MS = 8 * 60 * 60 * 1000;
+const REENTRY_DETRAIN_GAP_MS = 10 * 24 * 60 * 60 * 1000;
+const DELOAD_LIGHT_ISOLATION_STEP_RATIO = 0.15;
 
 function isWeightedHistoricalLog(
   log: ExerciseLog,
   canonicalTarget: string,
   boundaryMs?: number,
+  excludeRanges?: readonly DeloadExcludeRange[],
 ): boolean {
   return (
     !log.synthetic &&
@@ -200,38 +209,22 @@ function isWeightedHistoricalLog(
     typeof log.reps === "number" &&
     Number.isFinite(log.reps) &&
     log.reps > 0 &&
-    (boundaryMs == null || log.loggedAt.getTime() < boundaryMs)
+    (boundaryMs == null || log.loggedAt.getTime() < boundaryMs) &&
+    !isInExcludeRanges(log.loggedAt, excludeRanges)
   );
-}
-
-function clusterLogsIntoSessions(sortedLogs: readonly ExerciseLog[]): ExerciseLog[][] {
-  const clusters: ExerciseLog[][] = [];
-  let current: ExerciseLog[] = [];
-
-  for (const log of sortedLogs) {
-    const first = current[0];
-    const prev = current[current.length - 1];
-    if (!first || !prev) {
-      current.push(log);
-      continue;
-    }
-    const gap = log.loggedAt.getTime() - prev.loggedAt.getTime();
-    const span = log.loggedAt.getTime() - first.loggedAt.getTime();
-    if (gap <= SESSION_INACTIVITY_MS && span <= SESSION_MAX_WINDOW_MS) {
-      current.push(log);
-    } else {
-      clusters.push(current);
-      current = [log];
-    }
-  }
-  if (current.length > 0) clusters.push(current);
-  return clusters;
 }
 
 function extractLatestWorkingSession(input: ComputeProgressionInput): LatestWorkingSession | null {
   const canonicalTarget = normalizeExerciseName(input.exerciseName);
   const matchingLogs = input.logs
-    .filter((log) => isWeightedHistoricalLog(log, canonicalTarget, input.sessionStartBoundaryMs))
+    .filter((log) =>
+      isWeightedHistoricalLog(
+        log,
+        canonicalTarget,
+        input.sessionStartBoundaryMs,
+        input.excludeRanges,
+      ),
+    )
     .sort((a, b) => a.loggedAt.getTime() - b.loggedAt.getTime());
 
   if (matchingLogs.length === 0) return null;
@@ -251,19 +244,36 @@ function extractLatestWorkingSession(input: ComputeProgressionInput): LatestWork
   const loggedRpes = effectiveLogs
     .map((l) => l.rpe)
     .filter((r): r is number => typeof r === "number" && Number.isFinite(r));
+  const latestLoggedAt =
+    effectiveLogs[effectiveLogs.length - 1]?.loggedAt ??
+    latestCluster[latestCluster.length - 1]?.loggedAt ??
+    new Date(0);
 
   return {
     allExerciseWeights,
     lastWeightKg,
     lastReps: effectiveLogs.map((l) => Math.round(l.reps)),
     lastMaxRpe: loggedRpes.length > 0 ? Math.max(...loggedRpes) : undefined,
+    latestLoggedAt,
   };
 }
 
-function subtractSteppedLoad(lastWeightKg: number, ratio: number, stepKg: number): number {
+export function subtractSteppedLoad(lastWeightKg: number, ratio: number, stepKg: number): number {
   if (stepKg <= 0) return lastWeightKg;
   const drop = Math.max(stepKg, roundToStep(lastWeightKg * ratio, stepKg));
   return Math.max(stepKg, roundToTwoDecimals(lastWeightKg - drop));
+}
+
+/**
+ * Computes deload load reduction (-10% quantized to equipment steps), holding weight unchanged on
+ * light isolation lifts where a single minimum increment exceeds 15% of load.
+ */
+export function computeDeloadLoadKg(lastWeightKg: number, stepKg: number): number {
+  if (lastWeightKg <= 0 || stepKg <= 0) return lastWeightKg;
+  if (stepKg / lastWeightKg > DELOAD_LIGHT_ISOLATION_STEP_RATIO) {
+    return roundToTwoDecimals(lastWeightKg);
+  }
+  return subtractSteppedLoad(lastWeightKg, 0.1, stepKg);
 }
 
 function decideFloorBreach(
@@ -297,6 +307,8 @@ function decideFloorBreach(
 
 function decideProgressionAction(params: {
   deloadActive?: boolean;
+  isInPostDeloadReentry?: boolean;
+  gapSinceLatestMs?: number;
   swapRecommended?: boolean;
   lastWeightKg: number;
   lastReps: readonly number[];
@@ -313,6 +325,8 @@ function decideProgressionAction(params: {
 } {
   const {
     deloadActive,
+    isInPostDeloadReentry,
+    gapSinceLatestMs,
     swapRecommended,
     lastWeightKg,
     lastReps,
@@ -327,7 +341,19 @@ function decideProgressionAction(params: {
     return {
       action: "deload",
       reasonCode: "active_deload",
-      prescribedWeightKg: subtractSteppedLoad(lastWeightKg, 0.25, stepKg),
+      prescribedWeightKg: computeDeloadLoadKg(lastWeightKg, stepKg),
+      allowWeightIncrease: false,
+    };
+  }
+  if (isInPostDeloadReentry) {
+    const applyReentryStepBack =
+      gapSinceLatestMs != null && gapSinceLatestMs >= REENTRY_DETRAIN_GAP_MS;
+    return {
+      action: "hold",
+      reasonCode: "post_deload_reentry",
+      prescribedWeightKg: applyReentryStepBack
+        ? subtractSteppedLoad(lastWeightKg, 0.05, stepKg)
+        : lastWeightKg,
       allowWeightIncrease: false,
     };
   }
@@ -394,13 +420,15 @@ export function computeProgressionPrescription(
     parseRepRange(input.priorPrescription?.targetReps) ??
     defaultRepRangeForGoal(input.primaryGoal, input.category);
   const priorTargetRpe = input.priorPrescription?.targetRpe ?? 8.5;
-  const targetRpe = input.deloadActive ? 6.5 : priorTargetRpe;
+  const targetRpe = input.deloadActive ? 6.5 : input.isInPostDeloadReentry ? 7.5 : priorTargetRpe;
   const stepKg = resolveProgressionStepKg(
     input.exerciseName,
     input.category,
     session.allExerciseWeights,
     session.lastWeightKg,
   );
+  const referenceNow = input.now ?? new Date();
+  const gapSinceLatestMs = Math.max(0, referenceNow.getTime() - session.latestLoggedAt.getTime());
 
   const adherence = evaluateAdherence({
     priorPrescription: input.priorPrescription,
@@ -413,6 +441,8 @@ export function computeProgressionPrescription(
   });
   const decision = decideProgressionAction({
     deloadActive: input.deloadActive,
+    isInPostDeloadReentry: input.isInPostDeloadReentry,
+    gapSinceLatestMs,
     swapRecommended: input.swapRecommended,
     lastWeightKg: session.lastWeightKg,
     lastReps: session.lastReps,
@@ -446,19 +476,23 @@ export function resolveProgressionStepKgFromLogs(
   category: ExerciseCategory,
   logs: readonly ExerciseLog[],
   sessionStartBoundaryMs?: number,
+  excludeRanges?: readonly DeloadExcludeRange[],
+  fallbackWeightKg?: number,
 ): number {
   const canonicalTarget = normalizeExerciseName(exerciseName);
   const matchingLogs = logs
-    .filter((log) => isWeightedHistoricalLog(log, canonicalTarget, sessionStartBoundaryMs))
+    .filter((log) =>
+      isWeightedHistoricalLog(log, canonicalTarget, sessionStartBoundaryMs, excludeRanges),
+    )
     .sort((a, b) => a.loggedAt.getTime() - b.loggedAt.getTime());
   if (matchingLogs.length === 0) {
-    return resolveProgressionStepKg(exerciseName, category, []);
+    return resolveProgressionStepKg(exerciseName, category, [], fallbackWeightKg);
   }
   const clusters = clusterLogsIntoSessions(matchingLogs);
   const workingWeights = clusters.flatMap((c) => filterWorkingWeightedLogs(c).map((l) => l.weight));
   const latestCluster = clusters[clusters.length - 1];
   const latestWorking = latestCluster ? filterWorkingWeightedLogs(latestCluster) : [];
   const latestWeightKg =
-    latestWorking.length > 0 ? Math.max(...latestWorking.map((l) => l.weight)) : undefined;
+    latestWorking.length > 0 ? Math.max(...latestWorking.map((l) => l.weight)) : fallbackWeightKg;
   return resolveProgressionStepKg(exerciseName, category, workingWeights, latestWeightKg);
 }

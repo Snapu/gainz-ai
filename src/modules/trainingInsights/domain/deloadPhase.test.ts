@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
+  canCompleteDeloadEarly,
+  canExtendDeload,
+  completeDeloadEarly,
   createDeloadPhase,
   DELOAD_DURATION_MS,
+  DELOAD_MAX_DURATION_MS,
   deloadDaysRemaining,
   deloadProgressPercent,
+  extendDeloadPhase,
+  getClosedDeloadWindows,
+  getDaysSinceDeloadEnd,
+  getDeloadExcludeRanges,
   getDeloadStatus,
+  getLastCompletedDeloadPhase,
+  getLatestDeloadPhase,
   isDeloadActive,
+  isInPostDeloadReentry,
+  isTimestampDuringActiveDeload,
 } from "./deloadPhase";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -28,9 +40,75 @@ describe("createDeloadPhase", () => {
     expect(phase.triggeredBy).toEqual(["tonnageSpike", "performanceDecline"]);
   });
 
-  it("does not set canceledAt", () => {
+  it("defaults empty triggeredBy to manual", () => {
     const phase = createDeloadPhase(2, []);
     expect(phase.canceledAt).toBeUndefined();
+    expect(phase.triggeredBy).toEqual(["manual"]);
+  });
+});
+
+describe("lifecycle helpers (early complete, extend, re-entry, excludeRanges)", () => {
+  const baseNow = new Date("2026-05-10T12:00:00.000Z");
+
+  it("enforces 72h minimum washout for early completion and cancels earlier exits", () => {
+    const phase = createDeloadPhase(4, ["performanceDecline"], baseNow);
+    const at48h = new Date(baseNow.getTime() + 48 * 3600_000);
+    const at72h = new Date(baseNow.getTime() + 72 * 3600_000);
+
+    expect(canCompleteDeloadEarly(phase, at48h)).toBe(false);
+    expect(canCompleteDeloadEarly(phase, at72h)).toBe(true);
+
+    const earlyCancel = completeDeloadEarly(phase, at48h);
+    expect(getDeloadStatus(earlyCancel, at48h)).toBe("canceled");
+    expect(earlyCancel.canceledAt).toBe(at48h.toISOString());
+
+    const earlyComplete = completeDeloadEarly(phase, at72h);
+    expect(getDeloadStatus(earlyComplete, at72h)).toBe("completed");
+    expect(earlyComplete.endsAt).toBe(at72h.toISOString());
+    expect(earlyComplete.canceledAt).toBeUndefined();
+  });
+
+  it("extends active deload by +3 days on any active day up to 14d ceiling", () => {
+    const phase = createDeloadPhase(0, ["manual"], baseNow);
+    expect(canExtendDeload(phase, baseNow)).toBe(true);
+
+    const ext1 = extendDeloadPhase(phase, baseNow); // 10d
+    expect(new Date(ext1.endsAt).getTime() - baseNow.getTime()).toBe(10 * DAY);
+    expect(canExtendDeload(ext1, baseNow)).toBe(true);
+
+    const ext2 = extendDeloadPhase(ext1, baseNow); // 13d
+    expect(new Date(ext2.endsAt).getTime() - baseNow.getTime()).toBe(13 * DAY);
+    expect(canExtendDeload(ext2, baseNow)).toBe(true);
+
+    const ext3 = extendDeloadPhase(ext2, baseNow); // capped at 14d
+    expect(new Date(ext3.endsAt).getTime() - baseNow.getTime()).toBe(DELOAD_MAX_DURATION_MS);
+    expect(canExtendDeload(ext3, baseNow)).toBe(false);
+  });
+
+  it("excludes only active/completed phases and tracks post-deload 7d re-entry window", () => {
+    const completed = createDeloadPhase(
+      4,
+      ["performanceDecline"],
+      new Date(baseNow.getTime() - 10 * DAY),
+    ); // ended 3d ago
+    const canceled = {
+      ...createDeloadPhase(2, ["manual"], new Date(baseNow.getTime() - 1 * DAY)),
+      canceledAt: baseNow.toISOString(),
+    };
+
+    const history = [completed, canceled];
+    expect(getLatestDeloadPhase(history)).toEqual(canceled);
+    expect(getLastCompletedDeloadPhase(history, baseNow)).toEqual(completed);
+    expect(isInPostDeloadReentry(history, baseNow)).toBe(true);
+    expect(getDaysSinceDeloadEnd(history, baseNow)).toBe(3);
+
+    const after7d = new Date(new Date(completed.endsAt).getTime() + 7 * DAY);
+    expect(isInPostDeloadReentry(history, after7d)).toBe(false);
+    expect(getDaysSinceDeloadEnd(history, after7d)).toBe(7);
+
+    const ranges = getDeloadExcludeRanges(history, baseNow);
+    expect(ranges).toHaveLength(1);
+    expect(ranges[0]?.start.toISOString()).toBe(completed.startedAt);
   });
 });
 
@@ -118,5 +196,53 @@ describe("deloadProgressPercent", () => {
     const pct = deloadProgressPercent(phase, atEnd);
     expect(pct).toBeLessThanOrEqual(100);
     expect(pct).toBeGreaterThan(99);
+  });
+});
+
+describe("getClosedDeloadWindows", () => {
+  it("includes completed and canceled phases including same-ms cancel while excluding active phases", () => {
+    const now = new Date("2026-06-15T12:00:00Z");
+    const completed = {
+      startedAt: "2026-06-01T10:00:00Z",
+      endsAt: "2026-06-08T10:00:00Z",
+      fatigueRiskScore: 4,
+      triggeredBy: ["sustainedHighRpe"] satisfies ["sustainedHighRpe"],
+    };
+    const sameMsCanceled = {
+      startedAt: "2026-06-10T10:00:00Z",
+      endsAt: "2026-06-17T10:00:00Z",
+      canceledAt: "2026-06-10T10:00:00Z",
+      fatigueRiskScore: 0,
+      triggeredBy: ["manual"] satisfies ["manual"],
+    };
+    const active = createDeloadPhase(3, ["aboveMrv"], new Date(now.getTime() - DAY));
+
+    const windows = getClosedDeloadWindows([completed, sameMsCanceled, active], now);
+    expect(windows).toEqual([
+      { start: new Date(completed.startedAt), end: new Date(completed.endsAt) },
+      { start: new Date(sameMsCanceled.startedAt), end: new Date(sameMsCanceled.canceledAt) },
+    ]);
+  });
+});
+
+describe("isTimestampDuringActiveDeload", () => {
+  it("returns true only when deload is active and timestamp is at or after startedAt", () => {
+    const start = new Date("2026-06-01T10:00:00.000Z");
+    const activeNow = new Date("2026-06-02T10:00:00.000Z");
+    const activePhase = createDeloadPhase(4, ["sustainedHighRpe"], start);
+    const canceledPhase = { ...activePhase, canceledAt: activeNow.toISOString() };
+
+    expect(isTimestampDuringActiveDeload(activePhase, "2026-06-01T09:59:59.000Z", activeNow)).toBe(
+      false,
+    );
+    expect(isTimestampDuringActiveDeload(activePhase, "2026-06-01T10:00:00.000Z", activeNow)).toBe(
+      true,
+    );
+    expect(isTimestampDuringActiveDeload(activePhase, "2026-06-02T09:00:00.000Z", activeNow)).toBe(
+      true,
+    );
+    expect(
+      isTimestampDuringActiveDeload(canceledPhase, "2026-06-02T09:00:00.000Z", activeNow),
+    ).toBe(false);
   });
 });

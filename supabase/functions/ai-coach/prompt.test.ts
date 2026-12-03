@@ -619,4 +619,44 @@ describe("buildBoundedConversationContents", () => {
     expect(withQuestion).not.toContain("was:");
     expect(withQuestion).toContain("adh:met");
   });
+
+  it("includes activeWeeks, proactiveDue, reentry, and daysSinceEnd in # workload and omits unsolicited auto-deload rule", () => {
+    expect(buildSystemInstruction("execution")).not.toContain(
+      "fatigue.deload: If true, set startDeload=true.",
+    );
+    expect(buildSystemInstruction("execution")).toContain("NEVER set 'startDeload=true' unless");
+
+    const prompt = assembleCoachingPrompt(
+      createPromptDto({
+        insights: {
+          ...createPromptDto().insights,
+          deloadStatus: "completed",
+          deloadEndsAt: "2026-11-12T10:00:00.000Z",
+          isInPostDeloadReentry: true,
+          daysSinceDeloadEnd: 3,
+          fatigue: {
+            ...createPromptDto().insights.fatigue,
+            activeWeeks: 6,
+            proactiveDeloadDue: true,
+          },
+        },
+      }),
+    );
+    expect(prompt).toContain("activeWeeks: 6");
+    expect(prompt).toContain("proactiveDue: true");
+    expect(prompt).toContain("reentry: true");
+    expect(prompt).toContain("daysSinceEnd: 3");
+
+    const canceledPrompt = assembleCoachingPrompt(
+      createPromptDto({
+        insights: {
+          ...createPromptDto().insights,
+          deloadStatus: "canceled",
+          deloadEndsAt: "2026-12-20T10:00:00.000Z",
+        },
+      }),
+    );
+    expect(canceledPrompt).toContain("status: canceled");
+    expect(canceledPrompt).not.toContain("ended: 2026-12-20");
+  });
 });

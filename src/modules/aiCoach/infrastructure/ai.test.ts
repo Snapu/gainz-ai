@@ -54,6 +54,12 @@ function createMockInsights(): TrainingInsights {
       shouldDeload: false,
       reason: undefined,
       hasSufficientHistory: false,
+      deloadCheckIn: {
+        accumulatedWeeks: 0,
+        thresholdWeeks: 6,
+        due: false,
+        snoozedUntil: null,
+      },
 
       loadWindow: {
         sets: {
@@ -85,6 +91,8 @@ function createMockInsights(): TrainingInsights {
     e1rmPaused: false,
     plateauPaused: false,
     deloadTriggerSnapshot: null,
+    isInPostDeloadReentry: false,
+    daysSinceDeloadEnd: null,
   };
 }
 

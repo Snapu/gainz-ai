@@ -64,41 +64,93 @@ describe("deload sheets repository", () => {
         (value) => value,
         () => "error",
       ),
-    ).resolves.toBeNull();
+    ).resolves.toEqual([]);
   });
 
-  it("loads null when no rows exist", async () => {
-    const sheet = createSheet([]);
-    const doc = createDoc(sheet);
+  it("loads empty array and skips legacy blank rows when loading history", async () => {
+    const emptySheet = createSheet([]);
+    const docEmpty = createDoc(emptySheet);
+    expect(await loadDeloadPhaseInfra(docEmpty as never)).toEqual(ok([]));
+    expect(emptySheet.getRows).toHaveBeenCalledOnce();
 
-    const result = await loadDeloadPhaseInfra(doc as never);
-
-    expect(result).toEqual(ok(null));
-    expect(sheet.getRows).toHaveBeenCalledOnce();
+    const blankRow: MockRow = { assign: vi.fn(), save: vi.fn(), toObject: vi.fn(() => ({})) };
+    const oldPhase: MockRow = {
+      assign: vi.fn(),
+      save: vi.fn(),
+      toObject: vi.fn(() => ({
+        startedAt: "2026-01-01T00:00:00.000Z",
+        endsAt: "2026-01-08T00:00:00.000Z",
+        fatigueRiskScore: "4",
+        triggeredBy: "volumeSpike,manual",
+        canceledAt: "",
+      })),
+    };
+    const newerRow: MockRow = {
+      assign: vi.fn(),
+      save: vi.fn(),
+      toObject: vi.fn(() => ({
+        startedAt: "2026-02-01T00:00:00.000Z",
+        endsAt: "2026-02-08T00:00:00.000Z",
+        fatigueRiskScore: "3",
+        triggeredBy: "performanceDecline",
+        canceledAt: "",
+      })),
+    };
+    const multiSheet = createSheet([newerRow, blankRow, oldPhase]);
+    const loaded = await loadDeloadPhaseInfra(createDoc(multiSheet) as never);
+    expect(loaded.isOk()).toBe(true);
+    expect(loaded._unsafeUnwrap().map((p) => p.startedAt)).toEqual([
+      "2026-01-01T00:00:00.000Z",
+      "2026-02-01T00:00:00.000Z",
+    ]);
   });
 
-  it("saves by updating the first row when one exists", async () => {
-    const row: MockRow = {
+  it("overwrites legacy single blank row on save, upserts matching startedAt, and appends new rows", async () => {
+    const blankRow: MockRow = {
       assign: vi.fn(),
       save: vi.fn(async () => undefined),
       toObject: vi.fn(() => ({})),
     };
-    const sheet = createSheet([row]);
-    const doc = createDoc(sheet);
+    const blankSheet = createSheet([blankRow]);
+    const phase1 = {
+      startedAt: "2026-01-01T00:00:00.000Z",
+      endsAt: "2026-01-08T00:00:00.000Z",
+      fatigueRiskScore: 4,
+      triggeredBy: ["volumeSpike" as const],
+    };
 
-    const result = await saveDeloadPhaseInfra(
-      {
-        startedAt: "2026-01-01T00:00:00.000Z",
-        endsAt: "2026-01-08T00:00:00.000Z",
-        fatigueRiskScore: 4,
-        triggeredBy: ["volumeSpike"],
-      },
-      doc as never,
+    await expect(saveDeloadPhaseInfra(phase1, createDoc(blankSheet) as never)).resolves.toEqual(
+      ok(undefined),
     );
+    expect(blankRow.assign).toHaveBeenCalledOnce();
+    expect(blankRow.save).toHaveBeenCalledOnce();
+    expect(blankSheet.addRow).not.toHaveBeenCalled();
 
-    expect(result).toEqual(ok(undefined));
-    expect(row.assign).toHaveBeenCalledOnce();
-    expect(row.save).toHaveBeenCalledOnce();
+    const row1: MockRow = {
+      assign: vi.fn(),
+      save: vi.fn(async () => undefined),
+      toObject: vi.fn(() => ({ ...phase1 })),
+    };
+    const historySheet = createSheet([row1]);
+
+    // Upsert matching startedAt (e.g. extending or canceling existing phase)
+    await saveDeloadPhaseInfra(
+      { ...phase1, endsAt: "2026-01-11T00:00:00.000Z" },
+      createDoc(historySheet) as never,
+    );
+    expect(row1.assign).toHaveBeenCalledOnce();
+    expect(row1.save).toHaveBeenCalledOnce();
+    expect(historySheet.addRow).not.toHaveBeenCalled();
+
+    // New startedAt appends a second row without overwriting row1
+    const phase2 = {
+      startedAt: "2026-03-01T00:00:00.000Z",
+      endsAt: "2026-03-08T00:00:00.000Z",
+      fatigueRiskScore: 0,
+      triggeredBy: ["manual" as const],
+    };
+    await saveDeloadPhaseInfra(phase2, createDoc(historySheet) as never);
+    expect(historySheet.addRow).toHaveBeenCalledOnce();
   });
 
   it("returns auth-failed when sheet access throws auth errors", async () => {
@@ -118,9 +170,14 @@ describe("deload sheets repository", () => {
     const repository = createDeloadPhaseRepository(doc as never);
 
     const loadResult = await repository.load();
-    const saveResult = await repository.save(null);
+    const saveResult = await repository.save({
+      startedAt: "2026-01-01T00:00:00.000Z",
+      endsAt: "2026-01-08T00:00:00.000Z",
+      fatigueRiskScore: 0,
+      triggeredBy: ["manual"],
+    });
 
-    expect(loadResult).toEqual(ok(null));
+    expect(loadResult).toEqual(ok([]));
     expect(saveResult).toEqual(ok(undefined));
   });
 });

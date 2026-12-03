@@ -14,7 +14,9 @@ import { isoDateString } from "@/modules/sharedKernel/domain";
 import {
   classifyExercise,
   computeProgressionPrescription,
+  type DeloadExcludeRange,
   getMuscleActivation,
+  isInExcludeRanges,
   type MuscleActivation,
   normalizeExerciseName,
   type PriorPrescriptionTarget,
@@ -141,12 +143,16 @@ export type CoachActionRequestDto = {
     deloadEndsAt: string | null;
     deloadTimeRemainingMs: number | null;
     deloadTriggerSnapshot: CoachingAdviceRequest["insights"]["deloadTriggerSnapshot"];
+    isInPostDeloadReentry?: boolean;
+    daysSinceDeloadEnd?: number;
     fatigue: {
       shouldDeload: boolean;
       reason?: string;
       hasSufficientHistory: boolean;
       decliningExercises: number;
       riskScore: number;
+      activeWeeks?: number;
+      proactiveDeloadDue?: boolean;
       loadWindow: CoachingAdviceRequest["insights"]["fatigue"]["loadWindow"];
     };
     muscleGroups: Record<
@@ -426,10 +432,12 @@ function mapProgressionDto(p: ProgressionPrescription): ProgressionPrescription 
 function collectLatestLogTimestampMsByExercise(
   exerciseLogs: CoachingAdviceRequest["exerciseLogs"],
   progressionBoundaryMs?: number,
+  excludeRanges?: readonly DeloadExcludeRange[],
 ): Record<string, number> {
   const latest: Record<string, number> = {};
   for (const log of exerciseLogs) {
     if (log.synthetic || (log.weight ?? 0) <= 0 || (log.reps ?? 0) <= 0) continue;
+    if (isInExcludeRanges(log.loggedAt, excludeRanges)) continue;
     const ms = log.loggedAt.getTime();
     if (progressionBoundaryMs != null && ms >= progressionBoundaryMs) continue;
     const key = normalizeExerciseName(log.exerciseName);
@@ -448,6 +456,8 @@ function mapInsightsDto(
   progressionBoundaryMs: number | undefined,
   primaryGoal: string | undefined,
   priorPrescriptions: Record<string, PriorPrescriptionTarget>,
+  deloadExcludeRanges: readonly DeloadExcludeRange[] | undefined,
+  now: Date,
 ): CoachActionRequestDto["insights"] {
   const muscleGroups: CoachActionRequestDto["insights"]["muscleGroups"] = {};
   for (const [muscle, data] of Object.entries(insights.muscleGroups).slice(0, 25)) {
@@ -476,14 +486,23 @@ function mapInsightsDto(
       category,
       logs: exerciseLogs,
       sessionStartBoundaryMs: progressionBoundaryMs,
+      excludeRanges: deloadExcludeRanges,
       primaryGoal,
       deloadActive,
+      isInPostDeloadReentry: insights.isInPostDeloadReentry,
+      now,
       swapRecommended: data.swapRecommended,
       priorPrescription: priorPrescriptions[canonical],
     });
     const stepKg =
       progression?.stepKg ??
-      resolveProgressionStepKgFromLogs(name, category, exerciseLogs, progressionBoundaryMs);
+      resolveProgressionStepKgFromLogs(
+        name,
+        category,
+        exerciseLogs,
+        progressionBoundaryMs,
+        deloadExcludeRanges,
+      );
 
     e1rm[cleanName] = compactObject({
       e1rm: data.e1rm,
@@ -503,23 +522,30 @@ function mapInsightsDto(
     });
   }
 
-  return {
+  return compactObject({
     acwr: insights.acwr,
     deloadStatus: insights.deloadStatus,
     deloadEndsAt: insights.deloadEndsAt,
     deloadTimeRemainingMs: insights.deloadTimeRemainingMs,
     deloadTriggerSnapshot: insights.deloadTriggerSnapshot,
+    isInPostDeloadReentry: insights.isInPostDeloadReentry ? true : undefined,
+    daysSinceDeloadEnd:
+      insights.daysSinceDeloadEnd != null
+        ? clampOptionalInt(insights.daysSinceDeloadEnd, 0, 3650)
+        : undefined,
     fatigue: compactObject({
       shouldDeload: insights.fatigue.shouldDeload,
       reason: insights.fatigue.reason?.slice(0, 200),
       hasSufficientHistory: insights.fatigue.hasSufficientHistory,
       decliningExercises: insights.fatigue.decliningExercises,
       riskScore: insights.fatigue.riskScore,
+      activeWeeks: clampOptionalInt(insights.fatigue.deloadCheckIn?.accumulatedWeeks, 0, 100),
+      proactiveDeloadDue: insights.fatigue.deloadCheckIn?.due,
       loadWindow: insights.fatigue.loadWindow,
     }),
     muscleGroups,
     e1rm,
-  };
+  });
 }
 
 function mapRecentLogsDto(
@@ -629,9 +655,11 @@ export function buildCoachActionRequestDto(
   const localDate = isoDateString(now);
   const sessionStartBoundaryMs = getSessionStartBoundary(session, nowMs);
   const progressionBoundaryMs = session ? session.startTime.getTime() : undefined;
+  const excludeRanges = options.deloadExcludeRanges;
   const latestLogTimestampMsByExercise = collectLatestLogTimestampMsByExercise(
     options.exerciseLogs,
     progressionBoundaryMs,
+    excludeRanges,
   );
   const priorPrescriptions =
     options.priorPrescriptions ??
@@ -640,6 +668,7 @@ export function buildCoachActionRequestDto(
       localDate,
       intent.activePlanForPrompt,
       latestLogTimestampMsByExercise,
+      excludeRanges,
     );
 
   return compactObject({
@@ -662,6 +691,8 @@ export function buildCoachActionRequestDto(
       progressionBoundaryMs,
       options.userProfile.fitnessGoal?.[0],
       priorPrescriptions,
+      excludeRanges,
+      now,
     ),
     recentLogs: mapRecentLogsDto(options.exerciseLogs, now),
     trainingSummaries: mapTrainingSummariesDto(options.trainingSummaries),

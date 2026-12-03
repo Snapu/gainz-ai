@@ -12,6 +12,7 @@ import {
   parseFirstRep,
   parseWeight,
   renderMarkdown,
+  resolveTodaysCoachWorkoutWithMeta,
   setSegments,
   shouldShowWeekBadge,
   splitReps,
@@ -703,5 +704,55 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
         "*Week 1*",
       ].join("\n"),
     );
+  });
+});
+
+describe("resolveTodaysCoachWorkoutWithMeta", () => {
+  it("skips coach workouts generated inside closed deload windows while returning workouts outside them", () => {
+    const todayIso = "2026-12-03";
+    const closedStart = new Date("2026-12-03T08:00:00.000Z");
+    const closedEnd = new Date("2026-12-03T10:00:00.000Z");
+
+    const messages = [
+      {
+        id: "coach-pre",
+        role: "coach" as const,
+        content: JSON.stringify({
+          coachMessage: "Regular session",
+          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        }),
+        timestamp: "2026-12-03T07:00:00.000Z",
+        sessionId: "s1",
+        logsCount: 0,
+      },
+      {
+        id: "coach-deload",
+        role: "coach" as const,
+        content: JSON.stringify({
+          coachMessage: "Deload session",
+          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        }),
+        timestamp: "2026-12-03T09:00:00.000Z",
+        sessionId: "s1",
+        logsCount: 0,
+      },
+    ];
+
+    const withoutFilter = resolveTodaysCoachWorkoutWithMeta({
+      messages,
+      todayIso,
+      completedSessions: new Set(),
+    });
+    expect(withoutFilter?.workout[0]?.targetSets).toBe(2);
+    expect(withoutFilter?.timestamp).toBe("2026-12-03T09:00:00.000Z");
+
+    const withClosedWindow = resolveTodaysCoachWorkoutWithMeta({
+      messages,
+      todayIso,
+      completedSessions: new Set(),
+      ignoredWindows: [{ start: closedStart, end: closedEnd }],
+    });
+    expect(withClosedWindow?.workout[0]?.targetSets).toBe(3);
+    expect(withClosedWindow?.timestamp).toBe("2026-12-03T07:00:00.000Z");
   });
 });

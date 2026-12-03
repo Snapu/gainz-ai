@@ -103,7 +103,17 @@ const muscleGroupInsightDtoSchema = z.object({
 
 const exerciseProgressionDtoSchema = z.object({
   action: z.enum(["increase_load", "push_reps", "hold", "reduce_load", "swap", "deload"]),
-  reasonCode: z.string().max(40),
+  reasonCode: z.enum([
+    "all_sets_at_ceiling",
+    "working_within_range",
+    "rpe_too_high_for_jump",
+    "floor_breach_hold",
+    "floor_breach_reduce",
+    "severe_fatigue_drop_reduce",
+    "plateau_swap",
+    "active_deload",
+    "post_deload_reentry",
+  ]),
   lastWeightKg: z.number().finite().min(0).max(1000),
   lastReps: z.array(z.number().int().min(0).max(200)).max(20),
   lastMaxRpe: z.number().finite().min(1).max(10).optional(),
@@ -218,12 +228,16 @@ export const coachActionRequestDtoSchema = z.object({
         riskScore: z.number().finite(),
       })
       .nullable(),
+    isInPostDeloadReentry: z.boolean().optional(),
+    daysSinceDeloadEnd: z.number().int().min(0).max(3650).optional(),
     fatigue: z.object({
       shouldDeload: z.boolean(),
       reason: z.string().max(200).optional(),
       hasSufficientHistory: z.boolean(),
       decliningExercises: z.number().int().min(0).max(500),
       riskScore: z.number().finite().min(0).max(100),
+      activeWeeks: z.number().int().min(0).max(100).optional(),
+      proactiveDeloadDue: z.boolean().optional(),
       loadWindow: z.object({
         sets: loadWindowSeriesSchema,
         tonnage: loadWindowSeriesSchema,
@@ -433,6 +447,7 @@ export function createCoachingAdviceJsonSchema(
   muscleGroupsList: string[],
   mode: CoachingMode = "execution",
   allowPlanUpdate = false,
+  allowStartDeload = false,
 ): Record<string, unknown> {
   const exerciseProps = buildExerciseProperties(muscleGroupsList);
 
@@ -522,11 +537,15 @@ export function createCoachingAdviceJsonSchema(
       description:
         "Brief 2-3 line rationale summarizing the key training adjustments and data signals for the athlete.",
     },
-    startDeload: {
-      type: "boolean",
-      description:
-        "Set to true ONLY when fatigue.shouldDeload is true. This signals the app to automatically begin a 7-day deload phase. Do NOT set true during an already-active deload (deloadStatus='active'). Omit or set false otherwise.",
-    },
+    ...(allowStartDeload
+      ? {
+          startDeload: {
+            type: "boolean",
+            description:
+              "Set to true ONLY when the athlete explicitly requests or confirms starting a 7-day deload phase in # question. Never set true on automated session turns or during an already-active deload (deloadStatus='active'). Omit or set false otherwise.",
+          },
+        }
+      : {}),
     suggestedFollowUps: suggestedFollowUpsSchema,
     recommendedWorkout: {
       type: "array",

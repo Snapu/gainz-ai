@@ -1,6 +1,6 @@
 import { createPinia } from "pinia";
 import { describe, expect, it, vi } from "vitest";
-import { createApp, defineComponent, ref } from "vue";
+import { computed, createApp, defineComponent, ref } from "vue";
 import { TrainingPlan } from "@/modules/aiCoach/domain";
 import { setLocale } from "@/shared/presentation/i18n";
 
@@ -14,10 +14,19 @@ const samplePlan = TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
   },
 ]);
 
+const activePlanRef = ref<TrainingPlan | null>(samplePlan);
+const isDeloadActiveRef = ref(false);
+const deloadDaysRemainingRef = ref(0);
+const deloadProgressPercentRef = ref(0);
+const canCompleteDeloadEarlyRef = ref(false);
+const canExtendDeloadRef = ref(true);
+const showPostDeloadTransitionRef = ref(false);
+
 const mockPlanVm = {
   isLoading: ref(false),
   isRegenerating: ref(false),
-  activePlan: ref<TrainingPlan | null>(samplePlan),
+  activePlan: activePlanRef,
+  displayedSessions: computed(() => activePlanRef.value?.sessions ?? []),
   activeSessionIndex: ref(0),
   showStarterBadge: ref(false),
   starterRemainingCount: ref(30),
@@ -28,12 +37,32 @@ const mockPlanVm = {
   isPlanSessionCompleted: vi.fn(() => false),
   regeneratePlan: vi.fn(),
   copyPlan: vi.fn(),
+  isDeloadActive: isDeloadActiveRef,
+  deloadDaysRemaining: deloadDaysRemainingRef,
+  deloadEndsAt: ref<Date | null>(null),
+  deloadProgressPercent: deloadProgressPercentRef,
+  canCompleteDeloadEarly: canCompleteDeloadEarlyRef,
+  canExtendDeload: canExtendDeloadRef,
+  showPostDeloadTransition: showPostDeloadTransitionRef,
+  completeDeloadEarly: vi.fn(),
+  extendDeload: vi.fn(),
+  cancelDeload: vi.fn(),
+  continueCurrentPlan: vi.fn(),
+  buildNewMesocycle: vi.fn(),
+  dismissPostDeloadTransition: vi.fn(),
 };
 
 vi.mock("@/modules/aiCoach/presentation", () => ({
   usePlanTabViewModel: () => mockPlanVm,
   shouldShowWeekBadge: () => true,
   WorkoutExerciseList: defineComponent({ template: '<div data-testid="exercise-list" />' }),
+}));
+
+vi.mock("@/modules/deload/presentation", () => ({
+  DeloadEndSheet: defineComponent({
+    props: ["open", "canCompleteEarly", "canExtend"],
+    template: '<div data-testid="deload-end-sheet" />',
+  }),
 }));
 
 import { UpgradeCard } from "@/modules/billing/presentation";

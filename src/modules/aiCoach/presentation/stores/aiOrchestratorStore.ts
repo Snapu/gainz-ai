@@ -412,7 +412,7 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
 
     if (result.advice.startDeload === true && !deloadStore.active) {
       const { riskScore, triggeredBy } = trainingInsightsStore.insights.fatigue;
-      deloadStore.startDeload(riskScore, triggeredBy);
+      deloadStore.startDeload(riskScore, triggeredBy.length > 0 ? triggeredBy : ["manual"]);
     }
 
     const coachMessage = createCoachMessage(
@@ -720,6 +720,7 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
         mode: activeMode,
         activePlan: planStore.activePlan ?? undefined,
         completedSessionKeys: planStore.completedSessions,
+        deloadExcludeRanges: deloadStore.excludeRanges,
         onStreamPreview: (textSoFar) => {
           if (activeAttemptRequestId !== attemptClientRequestId) return;
           chatStore.streamingCoachMessage = textSoFar;
@@ -952,6 +953,8 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
       exerciseLogsStore.exerciseLogs,
       normalizeExerciseName,
       resolveMuscle,
+      new Date(),
+      deloadStore.excludeRanges,
     );
   }
 
@@ -963,6 +966,7 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
 
   function checkAndRegeneratePlanIfNeeded(plan: TrainingPlan): boolean {
     if (!billingStore.canUseCoach) return false;
+    if (deloadStore.active || deloadStore.showPostDeloadTransition) return false;
     const activeSession = resolveCurrentSession(exerciseLogsStore.exerciseLogs);
     const needsRegeneration =
       plan.isFullyCompleted(planStore.completedSessions) || plan.isExpired();
@@ -1078,6 +1082,7 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
       () => exerciseLogsStore.isRefreshing,
       () => planStore.activePlan,
       () => exerciseMuscleMapStore.learnedMap,
+      () => deloadStore.excludeRanges,
     ],
     () => {
       syncCompletedSessionsFromLogs();

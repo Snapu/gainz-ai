@@ -1,5 +1,5 @@
-import type { MuscleGroup } from "@/modules/sharedKernel/domain";
-import { exerciseNameKey } from "@/modules/sharedKernel/domain";
+import { exerciseNameKey, getLocalDayIndex, type MuscleGroup } from "@/modules/sharedKernel/domain";
+import type { DeloadExcludeRange } from "./deloadPhase";
 
 // Re-export for backward compatibility
 export type { MuscleGroup };
@@ -447,4 +447,78 @@ export function createMuscleActivationResolver(
     cache.set(exerciseName, resolved);
     return resolved;
   };
+}
+
+const CLUSTER_INACTIVITY_MS = 45 * 60 * 1000;
+const CLUSTER_MAX_WINDOW_MS = 8 * 60 * 60 * 1000;
+
+/** Clusters time-sorted exercise logs into distinct workout sessions (45m gap / 8h span). */
+export function clusterLogsIntoSessions<T extends { loggedAt: Date }>(
+  sortedLogs: readonly T[],
+): T[][] {
+  const clusters: T[][] = [];
+  let current: T[] = [];
+
+  for (const log of sortedLogs) {
+    const first = current[0];
+    const prev = current[current.length - 1];
+    if (!first || !prev) {
+      current.push(log);
+      continue;
+    }
+    const gap = log.loggedAt.getTime() - prev.loggedAt.getTime();
+    const span = log.loggedAt.getTime() - first.loggedAt.getTime();
+    if (gap <= CLUSTER_INACTIVITY_MS && span <= CLUSTER_MAX_WINDOW_MS) {
+      current.push(log);
+    } else {
+      clusters.push(current);
+      current = [log];
+    }
+  }
+  if (current.length > 0) clusters.push(current);
+  return clusters;
+}
+
+/** True when a timestamp falls inside an active/completed deload exclusion window `(start, end]`. */
+export function isInExcludeRanges(
+  loggedAt: Date,
+  excludeRanges?: readonly DeloadExcludeRange[],
+): boolean {
+  if (!excludeRanges || excludeRanges.length === 0) return false;
+  return excludeRanges.some((range) => loggedAt > range.start && loggedAt <= range.end);
+}
+
+/**
+ * Returns local calendar day indices in `[range.start, min(range.end, targetDay, start + maxDays - 1)]`
+ * that should be baseline-imputed, preserving boundary days that already contain non-synthetic sets
+ * logged before `range.start` or after `range.end`.
+ */
+export function getImputableDeloadDays(
+  logs: readonly { loggedAt: Date; synthetic?: boolean }[],
+  range: DeloadExcludeRange,
+  targetDay: number,
+  maxImputeDays = 10,
+): number[] {
+  const rangeStartDay = getLocalDayIndex(range.start);
+  const rangeEndDay = getLocalDayIndex(range.end);
+  const lastImputeDay = Math.min(rangeEndDay, targetDay, rangeStartDay + maxImputeDays - 1);
+  if (lastImputeDay < rangeStartDay) return [];
+
+  const preservedBoundaryDays = new Set<number>();
+  for (const log of logs) {
+    if (log.synthetic) continue;
+    const dayIdx = getLocalDayIndex(log.loggedAt);
+    if (dayIdx !== rangeStartDay && dayIdx !== rangeEndDay) continue;
+    if (log.loggedAt <= range.start || log.loggedAt > range.end) {
+      preservedBoundaryDays.add(dayIdx);
+    }
+  }
+
+  const days: number[] = [];
+  for (let d = rangeStartDay; d <= lastImputeDay; d++) {
+    if (!preservedBoundaryDays.has(d)) {
+      days.push(d);
+    }
+  }
+  return days;
 }

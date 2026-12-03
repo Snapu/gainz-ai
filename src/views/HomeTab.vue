@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronLeft, ChevronRight, Coffee, Hourglass, Sparkles, Timer } from "@lucide/vue";
+import { ChevronLeft, ChevronRight, Coffee, Hourglass, Sparkles, Timer, X } from "@lucide/vue";
 import { useDebounceFn, useThrottleFn } from "@vueuse/core";
 import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, watch } from "vue";
 import {
@@ -7,6 +7,7 @@ import {
   type DisplayWorkoutGroup,
   WorkoutExerciseCard,
 } from "@/modules/aiCoach/presentation";
+import { DeloadEndSheet } from "@/modules/deload/presentation";
 import { exerciseNameKey } from "@/modules/sharedKernel/presentation";
 import EmptyState from "@/shared/presentation/components/EmptyState.vue";
 import TrainInteractionDeck from "@/shared/presentation/components/TrainInteractionDeck.vue";
@@ -14,6 +15,7 @@ import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
 import UiTelemetryLoader from "@/shared/presentation/components/ui/UiTelemetryLoader.vue";
 import { t } from "@/shared/presentation/i18n";
+import { formatMediumDate } from "@/shared/presentation/i18n/formatters";
 import { useHomeWorkoutViewModel } from "@/views/composables/useHomeWorkoutViewModel";
 
 const {
@@ -40,7 +42,28 @@ const {
   openGoogleSearch,
   restTimerStore,
   requestOffDayWorkout,
+  isDeloadActive,
+  deloadDaysRemaining,
+  deloadProgressPercent,
+  deloadEndsAt,
+  canCompleteDeloadEarly,
+  canExtendDeload,
+  deloadRecommendationKind,
+  accumulatedWeeks,
+  thresholdWeeks,
+  showPostDeloadTransition,
+  startDeloadFromHome,
+  snoozeDeloadFromHome,
+  dismissDeloadPrompt,
+  completeDeloadEarly,
+  extendDeload,
+  cancelDeload,
+  continueCurrentPlanFromTransition,
+  buildNewMesocycleWithCoach,
+  dismissPostDeloadTransition,
 } = useHomeWorkoutViewModel();
+
+const isEndDeloadSheetOpen = ref(false);
 
 const galleryRef = ref<HTMLElement | null>(null);
 const mainScrollRef = ref<HTMLElement | null>(null);
@@ -294,6 +317,159 @@ onActivated(() => {
 
       <!-- TODAY'S WORKOUT SECTION -->
       <section v-else class="w-full max-w-2xl mx-auto px-4 pb-6 flex flex-col gap-5">
+        <!-- Slim Active Deload Strip (outside stickyHeaderRef to preserve scroll offsets) -->
+        <div
+          v-if="isDeloadActive"
+          data-testid="home-deload-banner"
+          class="mt-2 rounded-xl border border-orange-500/20 bg-orange-500/10 p-3 flex flex-col gap-2"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-micro text-orange-400 font-bold uppercase tracking-wider">
+                {{ t("deload.activeTitle") }}
+              </p>
+              <p class="text-xs font-medium text-foreground/80 truncate mt-0.5">
+                {{
+                  t("deload.daysRemaining", {
+                    days: deloadDaysRemaining,
+                    date: deloadEndsAt
+                      ? formatMediumDate(new Date(deloadEndsAt))
+                      : t("common.notAvailable"),
+                  })
+                }}
+              </p>
+            </div>
+            <UiButton
+              variant="ghost"
+              size="xs"
+              data-testid="home-end-deload-btn"
+              class="shrink-0 text-orange-400 border border-orange-500/20 hover:bg-white/10 active:scale-95"
+              @click="isEndDeloadSheetOpen = true"
+            >
+              {{ t("deload.endButton") }}
+            </UiButton>
+          </div>
+          <div class="h-1.5 rounded-full bg-orange-900/30 overflow-hidden">
+            <div
+              class="h-full rounded-full bg-orange-400/80 transition-all duration-300"
+              :style="{ width: `${deloadProgressPercent}%` }"
+            ></div>
+          </div>
+          <p class="text-xs font-medium text-muted-foreground">{{ t("deload.overlayNote") }}</p>
+        </div>
+
+        <!-- Dismissible Deload Recommendation Card (Reactive Fatigue or Proactive Check-In) -->
+        <div
+          v-else-if="deloadRecommendationKind"
+          data-testid="home-deload-recommendation"
+          class="mt-2 rounded-xl border p-3 flex flex-col gap-3"
+          :class="
+            deloadRecommendationKind === 'reactive'
+              ? 'border-orange-500/20 bg-orange-500/10'
+              : 'border-primary/20 bg-primary/10'
+          "
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <p
+                class="text-micro font-bold uppercase tracking-wider"
+                :class="deloadRecommendationKind === 'reactive' ? 'text-orange-400' : 'text-primary'"
+              >
+                {{
+                  deloadRecommendationKind === "reactive"
+                    ? t("deload.reactiveAlertTitle")
+                    : t("deload.proactiveCheckInTitle", { weeks: accumulatedWeeks })
+                }}
+              </p>
+              <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                {{
+                  deloadRecommendationKind === "reactive"
+                    ? t("deload.reactiveAlertDesc")
+                    : t("deload.proactiveCheckInDesc", {
+                        weeks: accumulatedWeeks,
+                        threshold: thresholdWeeks,
+                      })
+                }}
+              </p>
+            </div>
+            <button
+              type="button"
+              :aria-label="t('common.close')"
+              class="rounded-full p-2.5 bg-white/5 hover:bg-white/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95 text-muted-foreground shrink-0"
+              @click="dismissDeloadPrompt"
+            >
+              <X class="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <UiButton
+              variant="default"
+              size="xs"
+              data-testid="home-start-deload-btn"
+              class="active:scale-95"
+              @click="startDeloadFromHome"
+            >
+              {{ t("deload.startDeload") }}
+            </UiButton>
+            <UiButton
+              v-if="deloadRecommendationKind === 'proactive'"
+              variant="secondary"
+              size="xs"
+              data-testid="home-snooze-deload-btn"
+              class="active:scale-95"
+              @click="snoozeDeloadFromHome"
+            >
+              {{ t("deload.snoozeCheckIn") }}
+            </UiButton>
+          </div>
+        </div>
+
+        <!-- Post-Deload Transition Card (7-day Re-Entry) -->
+        <div
+          v-else-if="showPostDeloadTransition"
+          data-testid="home-post-deload-transition"
+          class="mt-2 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-3"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-micro text-emerald-400 font-bold uppercase tracking-wider">
+                {{ t("deload.transitionTitle") }}
+              </p>
+              <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                {{ t("deload.transitionDesc") }}
+              </p>
+            </div>
+            <button
+              type="button"
+              :aria-label="t('common.close')"
+              class="rounded-full p-2.5 bg-white/5 hover:bg-white/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95 text-muted-foreground shrink-0"
+              @click="dismissPostDeloadTransition"
+            >
+              <X class="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <UiButton
+              variant="default"
+              size="xs"
+              data-testid="home-continue-plan-btn"
+              class="active:scale-95"
+              @click="continueCurrentPlanFromTransition"
+            >
+              {{ t("deload.continueCurrentPlan") }}
+            </UiButton>
+            <UiButton
+              variant="secondary"
+              size="xs"
+              data-testid="home-build-mesocycle-btn"
+              class="active:scale-95"
+              @click="buildNewMesocycleWithCoach"
+            >
+              {{ t("deload.buildNewMesocycle") }}
+            </UiButton>
+          </div>
+        </div>
+
         <div v-if="allWorkoutGroups?.length" class="flex flex-col w-full">
           <!-- Sticky Heading & Stepper Bar -->
           <div
@@ -459,7 +635,7 @@ onActivated(() => {
           v-else-if="isRestDay"
           :icon="Coffee"
           :title="t('home.restDayTitle')"
-          :description="t('home.restDayDesc')"
+          :description="isDeloadActive ? t('deload.restDayDesc') : t('home.restDayDesc')"
           class="opacity-100 mt-4"
         >
           <div class="flex items-center gap-2">
@@ -506,6 +682,15 @@ onActivated(() => {
       @log-current="handleDeckLogCurrent"
       @log-custom="handleLogArbitrary"
       @skip-rest="skipRest"
+    />
+
+    <DeloadEndSheet
+      v-model:open="isEndDeloadSheetOpen"
+      :can-complete-early="canCompleteDeloadEarly"
+      :can-extend="canExtendDeload"
+      @complete-early="completeDeloadEarly"
+      @cancel-deload="cancelDeload"
+      @extend="extendDeload"
     />
   </div>
 </template>

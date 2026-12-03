@@ -163,4 +163,71 @@ describe("extractPriorPrescriptions", () => {
     // Morning 09:00 prescription (80kg) matched; afternoon 15:00 prescription (80.5kg) ignored
     expect(result.bankdrücken?.targetWeightKg).toBe(80);
   });
+
+  it("ignores coach prescriptions generated inside active/completed deload excludeRanges", () => {
+    const deloadStart = new Date("2026-11-24T08:00:00Z");
+    const deloadEnd = new Date("2026-12-01T08:00:00Z");
+    const sessions: Record<string, CoachingMessage[]> = {
+      "2026-11-21": [
+        makeCoachMsg("2026-11-21T10:00:00Z", [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetReps: "6-10",
+            targetWeight: "80kg",
+            targetRpe: 8.5,
+          },
+        ]),
+      ],
+      "2026-11-27": [
+        makeCoachMsg("2026-11-27T10:00:00Z", [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetReps: "6-10",
+            targetWeight: "60kg",
+            targetRpe: 6.5,
+          },
+        ]),
+      ],
+    };
+
+    const result = extractPriorPrescriptions(
+      sessions,
+      "2026-12-03",
+      undefined,
+      { "bench press": Date.parse("2026-11-21T11:00:00Z") },
+      [{ start: deloadStart, end: deloadEnd }],
+    );
+
+    expect(result["bench press"]).toEqual({
+      targetReps: "6-10",
+      targetWeightKg: 80,
+      targetRpe: 8.5,
+    });
+  });
+
+  it("excludes coach prescriptions timestamped at the exact inclusive deload start boundary", () => {
+    const startIso = "2026-11-22T10:00:00.000Z";
+    const endIso = "2026-11-29T10:00:00.000Z";
+    const sessions: Record<string, CoachingMessage[]> = {
+      "2026-11-22": [
+        makeCoachMsg(startIso, [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetReps: "8",
+            targetWeight: "70kg",
+            targetRpe: 6.5,
+          },
+        ]),
+      ],
+    };
+
+    const result = extractPriorPrescriptions(sessions, "2026-12-03", undefined, {}, [
+      { start: new Date(startIso), end: new Date(endIso) },
+    ]);
+
+    expect(result["bench press"]).toBeUndefined();
+  });
 });

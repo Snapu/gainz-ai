@@ -58,12 +58,22 @@ const mockSelectSupersetExercise = vi.fn((name: string) => {
   mockSelectedSupersetExerciseName.value = name;
 });
 
+vi.mock("@/modules/deload/presentation", () => ({
+  DeloadEndSheet: {
+    name: "DeloadEndSheet",
+    props: ["open", "canCompleteEarly", "canExtend"],
+    template: '<div data-testid="deload-end-sheet-stub" />',
+  },
+}));
+
 vi.mock("@/views/composables/useHomeWorkoutViewModel", () => ({
   useHomeWorkoutViewModel: () => ({
     router: { push: vi.fn() },
     editLog: vi.fn(),
     chatStore: mockChatStore,
+    hasActivePlan: ref(true),
     isRestDay: false,
+    isCoachRestDay: false,
     isWorkoutComplete: mockIsWorkoutComplete,
     allWorkoutGroups: mockAllWorkoutGroups,
     currentSessionElapsedText: null,
@@ -87,6 +97,26 @@ vi.mock("@/views/composables/useHomeWorkoutViewModel", () => ({
     openGoogleSearch: vi.fn(),
     restTimerStore: mockRestTimerStore,
     requestOffDayWorkout: vi.fn(),
+    isDeloadActive: ref(false),
+    deloadDaysRemaining: ref(0),
+    deloadProgressPercent: ref(0),
+    deloadEndsAt: ref(null),
+    canCompleteDeloadEarly: ref(false),
+    canExtendDeload: ref(false),
+    deloadRecommendationKind: ref(null),
+    accumulatedWeeks: ref(0),
+    thresholdWeeks: ref(6),
+    showPostDeloadTransition: ref(false),
+    isCoachLocked: ref(false),
+    startDeloadFromHome: vi.fn(),
+    snoozeDeloadFromHome: vi.fn(),
+    dismissDeloadPrompt: vi.fn(),
+    completeDeloadEarly: vi.fn(),
+    extendDeload: vi.fn(),
+    cancelDeload: vi.fn(),
+    continueCurrentPlanFromTransition: vi.fn(),
+    buildNewMesocycleWithCoach: vi.fn(),
+    dismissPostDeloadTransition: vi.fn(),
   }),
 }));
 

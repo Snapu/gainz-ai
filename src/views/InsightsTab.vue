@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ArrowRight, TrendingDown, TrendingUp } from "@lucide/vue";
+import { ArrowRight, TrendingDown, TrendingUp, X } from "@lucide/vue";
 import { ref } from "vue";
+import { DeloadEndSheet } from "@/modules/deload/presentation";
 import { useInsightsTabViewModel } from "@/modules/trainingInsights/presentation";
 import MuscleActivationMap from "@/shared/presentation/components/MuscleActivationMap.vue";
 import UserProgressCard from "@/shared/presentation/components/UserProgressCard.vue";
@@ -14,7 +15,6 @@ import { formatMediumDate, formatNumber } from "@/shared/presentation/i18n/forma
 
 const {
   userProgress,
-  deloadStore,
   insights,
   acwrValueLabel,
   acwrZone,
@@ -28,9 +28,30 @@ const {
   exerciseStatusNote,
   topImprovingExercises,
   attentionRequiredExercises,
+  isDeloadActive,
+  deloadDaysRemaining,
+  deloadProgressPercent,
+  canCompleteDeloadEarly,
+  canExtendDeload,
+  fatigueRecommendationKind,
+  showManualDeloadTrigger,
+  accumulatedWeeks,
+  thresholdWeeks,
+  showPostDeloadTransition,
+  startReactiveDeload,
+  startProactiveDeload,
+  startManualDeload,
+  snoozeDeloadCheckIn,
+  completeDeloadEarly,
+  extendDeload,
+  cancelDeload,
+  continueCurrentPlan,
+  buildNewMesocycleWithCoach,
+  dismissPostDeloadTransition,
 } = useInsightsTabViewModel();
 
 const isAllExercisesOpen = ref(false);
+const isEndDeloadSheetOpen = ref(false);
 </script>
 
 <template>
@@ -64,14 +85,14 @@ const isAllExercisesOpen = ref(false);
           </div>
 
           <!-- Active Deload Banner -->
-          <div v-if="insights.deloadStatus === 'active'" class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3">
-            <div class="flex justify-between items-center mb-2">
-              <div>
-                <p class="text-micro text-orange-400 font-bold uppercase tracking-wider">{{ t("insights.activeDeload") }}</p>
+          <div v-if="isDeloadActive" class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3">
+            <div class="flex justify-between items-center mb-2 gap-2">
+              <div class="min-w-0">
+                <p class="text-micro text-orange-400 font-bold uppercase tracking-wider">{{ t("deload.activeTitle") }}</p>
                 <p class="text-xs text-foreground/80 mt-0.5">
                   {{
-                    t("insights.deloadRemaining", {
-                      days: deloadStore.daysRemaining ?? 0,
+                    t("deload.daysRemaining", {
+                      days: deloadDaysRemaining,
                       date: insights.deloadEndsAt
                         ? formatMediumDate(new Date(insights.deloadEndsAt))
                         : t("common.notAvailable"),
@@ -82,26 +103,116 @@ const isAllExercisesOpen = ref(false);
               <UiButton
                 variant="ghost"
                 size="sm"
-                class="text-xs text-orange-400/80 border border-orange-500/20 hover:text-red-400 hover:border-red-400/30 h-7 px-2.5 active:scale-95"
-                @click="deloadStore.cancelDeload()"
+                data-testid="insights-end-deload-btn"
+                class="text-xs text-orange-400 border border-orange-500/20 hover:bg-white/10 h-7 px-2.5 active:scale-95 shrink-0"
+                @click="isEndDeloadSheetOpen = true"
               >
-                {{ t("common.stop") }}
+                {{ t("deload.endButton") }}
               </UiButton>
             </div>
             <div class="h-1.5 rounded-full bg-orange-900/30 overflow-hidden">
-              <div class="h-full rounded-full bg-orange-400/80 transition-all duration-300" :style="{ width: `${deloadStore.progressPercent ?? 0}%` }"></div>
+              <div class="h-full rounded-full bg-orange-400/80 transition-all duration-300" :style="{ width: `${deloadProgressPercent}%` }"></div>
             </div>
           </div>
 
-          <!-- Deload Advised Alert (when shouldDeload and not yet active) -->
-          <div v-else-if="insights.fatigue.shouldDeload" class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3 flex items-center justify-between gap-3">
-            <div class="flex flex-col">
-              <span class="text-micro text-orange-400 font-bold uppercase tracking-wider">{{ t("insights.deloadAdvised") }}</span>
-              <span class="text-xs text-foreground/80 mt-0.5">{{ t("insights.deloadAdvisedDesc") }}</span>
+          <!-- Reactive Fatigue Alert (high riskScore >= 3) -->
+          <div v-else-if="fatigueRecommendationKind === 'reactive'" class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3 flex flex-col gap-3">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex flex-col">
+                <span class="text-micro text-orange-400 font-bold uppercase tracking-wider">{{ t("deload.reactiveAlertTitle") }}</span>
+                <span class="text-xs text-foreground/80 mt-0.5">{{ t("deload.reactiveAlertDesc") }}</span>
+              </div>
+              <UiBadge variant="warning" class="uppercase tracking-wider shrink-0">
+                {{ t("insights.highLoad") }}
+              </UiBadge>
             </div>
-            <UiBadge variant="warning" class="uppercase tracking-wider shrink-0">
-              {{ t("insights.highLoad") }}
-            </UiBadge>
+            <div class="flex items-center gap-2">
+              <UiButton
+                variant="default"
+                size="xs"
+                data-testid="insights-start-reactive-deload-btn"
+                class="active:scale-95"
+                @click="startReactiveDeload"
+              >
+                {{ t("deload.startDeload") }}
+              </UiButton>
+            </div>
+          </div>
+
+          <!-- Proactive Mesocycle Check-In (accumulated active weeks) -->
+          <div v-else-if="fatigueRecommendationKind === 'proactive'" class="rounded-xl border border-primary/20 bg-primary/10 p-3 flex flex-col gap-3">
+            <div class="flex flex-col">
+              <span class="text-micro text-primary font-bold uppercase tracking-wider">
+                {{ t("deload.proactiveCheckInTitle", { weeks: accumulatedWeeks }) }}
+              </span>
+              <span class="text-xs text-foreground/80 mt-0.5">
+                {{ t("deload.proactiveCheckInDesc", { weeks: accumulatedWeeks, threshold: thresholdWeeks }) }}
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <UiButton
+                variant="default"
+                size="xs"
+                data-testid="insights-start-proactive-deload-btn"
+                class="active:scale-95"
+                @click="startProactiveDeload"
+              >
+                {{ t("deload.startDeload") }}
+              </UiButton>
+              <UiButton
+                variant="secondary"
+                size="xs"
+                data-testid="insights-snooze-deload-btn"
+                class="active:scale-95"
+                @click="snoozeDeloadCheckIn"
+              >
+                {{ t("deload.snoozeCheckIn") }}
+              </UiButton>
+            </div>
+          </div>
+
+          <!-- Post-Deload Transition Card -->
+          <div
+            v-if="showPostDeloadTransition"
+            data-testid="insights-post-deload-transition"
+            class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-3"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <p class="text-micro text-emerald-400 font-bold uppercase tracking-wider">
+                  {{ t("deload.transitionTitle") }}
+                </p>
+                <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                  {{ t("deload.transitionDesc") }}
+                </p>
+              </div>
+              <button
+                type="button"
+                :aria-label="t('common.close')"
+                class="rounded-full p-2.5 bg-white/5 hover:bg-white/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95 text-muted-foreground shrink-0"
+                @click="dismissPostDeloadTransition"
+              >
+                <X class="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <UiButton
+                variant="default"
+                size="xs"
+                class="active:scale-95"
+                @click="continueCurrentPlan"
+              >
+                {{ t("deload.continueCurrentPlan") }}
+              </UiButton>
+              <UiButton
+                variant="secondary"
+                size="xs"
+                class="active:scale-95"
+                @click="buildNewMesocycleWithCoach"
+              >
+                {{ t("deload.buildNewMesocycle") }}
+              </UiButton>
+            </div>
           </div>
 
           <!-- 3-Tile Telemetry Dashboard (keeping separate tiles for distinct KPIs) -->
@@ -209,6 +320,19 @@ const isAllExercisesOpen = ref(false);
                 {{ row.label }}
               </span>
             </div>
+          </div>
+
+          <!-- Anytime Manual Deload Trigger -->
+          <div v-if="showManualDeloadTrigger" class="pt-2 border-t border-white/5 flex justify-end">
+            <UiButton
+              variant="secondary"
+              size="xs"
+              data-testid="insights-manual-deload-btn"
+              class="active:scale-95"
+              @click="startManualDeload"
+            >
+              {{ t("deload.manualTrigger") }}
+            </UiButton>
           </div>
         </UiCard>
       </section>
@@ -369,6 +493,15 @@ const isAllExercisesOpen = ref(false);
         </div>
       </div>
     </UiBottomSheet>
+
+    <DeloadEndSheet
+      v-model:open="isEndDeloadSheetOpen"
+      :can-complete-early="canCompleteDeloadEarly"
+      :can-extend="canExtendDeload"
+      @complete-early="completeDeloadEarly"
+      @cancel-deload="cancelDeload"
+      @extend="extendDeload"
+    />
   </div>
 </template>
 

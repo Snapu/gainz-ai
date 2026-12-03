@@ -7,16 +7,21 @@ import {
   groupWorkout,
   parseFirstRep,
   parseWeight,
-  resolveTodaysCoachWorkout,
+  resolveTodaysCoachWorkoutWithMeta,
   useAiOrchestratorStore,
   useCoachChatStore,
   useTrainingPlanStore,
 } from "@/modules/aiCoach/presentation";
+import { useBillingStore } from "@/modules/billing/presentation";
+import { useDeloadStore } from "@/modules/deload/presentation";
 import { useExerciseMuscleMapStore, useRestTimerStore } from "@/modules/platform/presentation";
 import { exerciseNameKey, isoDateString } from "@/modules/sharedKernel/presentation";
 import {
   getMuscleActivation,
   normalizeExerciseName,
+  projectDeloadWorkout,
+  resolveDeloadRecommendationKind,
+  useTrainingInsightsStore,
 } from "@/modules/trainingInsights/presentation";
 import type { ExerciseLog } from "@/modules/trainingLogs/presentation";
 import {
@@ -96,10 +101,14 @@ export function useHomeWorkoutViewModel() {
   const orchestratorStore = useAiOrchestratorStore();
   const chatStore = useCoachChatStore();
   const planStore = useTrainingPlanStore();
+  const billingStore = useBillingStore();
+  const deloadStore = useDeloadStore();
+  const insightsStore = useTrainingInsightsStore();
 
   const logSheet = useLogSheet();
   const restTimerStore = useRestTimerStore();
   const exerciseMuscleMapStore = useExerciseMuscleMapStore();
+  const isDeloadPromptDismissed = ref(false);
 
   function editLog(log: ExerciseLog) {
     logSheet.openEditLog(log);
@@ -155,21 +164,111 @@ export function useHomeWorkoutViewModel() {
    * prescribed a rest day; `undefined` means no coach message set a workout today
    * (e.g. mid-workout Q&A omits the field), so callers should fall back to the plan.
    */
-  const todaysCoachWorkout = computed<DisplayExercise[] | undefined>(() =>
-    resolveTodaysCoachWorkout({
+  const todaysCoachWorkoutMeta = computed(() =>
+    resolveTodaysCoachWorkoutWithMeta({
       messages: chatStore.messages,
       todayIso: currentSessionDateIso.value,
       plan: planStore.activePlan,
       completedSessions: planStore.completedSessions,
       targetSession: todayTargetSession.value,
+      ignoredWindows: deloadStore.closedDeloadWindows,
     }),
+  );
+
+  const todaysCoachWorkout = computed<DisplayExercise[] | undefined>(
+    () => todaysCoachWorkoutMeta.value?.workout,
   );
 
   const isCoachRestDay = computed<boolean>(() => todaysCoachWorkout.value?.length === 0);
 
-  const activeWorkout = computed<DisplayExercise[] | null>(
-    () => todaysCoachWorkout.value ?? planDerivedWorkout.value,
+  const activeWorkout = computed<DisplayExercise[] | null>(() => {
+    const coachMeta = todaysCoachWorkoutMeta.value;
+    const raw = coachMeta?.workout ?? planDerivedWorkout.value;
+    if (!raw || !deloadStore.active) return raw;
+
+    // Never double-discount a Coach workout already generated during the active deload.
+    if (coachMeta && deloadStore.isTimestampInActiveDeload(coachMeta.timestamp)) {
+      return raw;
+    }
+
+    return projectDeloadWorkout(raw, {
+      logs: logsStore.exerciseLogs,
+      excludeRanges: deloadStore.excludeRanges,
+      overrideMap: exerciseMuscleMapStore.learnedMap,
+      sessionStartBoundaryMs: getSessionStartBoundary(
+        currentSession.value,
+        currentReactiveTime.value.getTime(),
+      ),
+    });
+  });
+
+  const isDeloadActive = computed(() => deloadStore.active);
+  const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
+  const deloadProgressPercent = computed(() => deloadStore.progressPercent ?? 0);
+  const deloadEndsAt = computed(() => deloadStore.phase?.endsAt ?? null);
+  const canCompleteDeloadEarly = computed(() => deloadStore.canCompleteEarly);
+  const canExtendDeload = computed(() => deloadStore.canExtend);
+
+  const deloadRecommendationKind = computed(() => {
+    if (isDeloadPromptDismissed.value) return null;
+    return resolveDeloadRecommendationKind(insightsStore.insights.fatigue, isDeloadActive.value);
+  });
+  const accumulatedWeeks = computed(
+    () => insightsStore.insights.fatigue.deloadCheckIn?.accumulatedWeeks ?? 0,
   );
+  const thresholdWeeks = computed(
+    () => insightsStore.insights.fatigue.deloadCheckIn?.thresholdWeeks ?? 6,
+  );
+  const showPostDeloadTransition = computed(
+    () => deloadStore.showPostDeloadTransition && !isDeloadActive.value,
+  );
+  const isCoachLocked = computed(() => !billingStore.canUseCoach);
+
+  function startDeloadFromHome() {
+    const fatigue = insightsStore.insights.fatigue;
+    const fallback = deloadRecommendationKind.value === "proactive" ? "accumulatedWeeks" : "manual";
+    deloadStore.startDeload(
+      fatigue.riskScore,
+      fatigue.triggeredBy.length > 0 ? fatigue.triggeredBy : [fallback],
+    );
+  }
+
+  function snoozeDeloadFromHome() {
+    deloadStore.snoozeDeloadCheckIn();
+  }
+
+  function dismissDeloadPrompt() {
+    isDeloadPromptDismissed.value = true;
+  }
+
+  function completeDeloadEarly() {
+    deloadStore.completeDeloadEarly();
+  }
+
+  function extendDeload() {
+    deloadStore.extendDeload();
+  }
+
+  function cancelDeload() {
+    deloadStore.cancelDeload();
+  }
+
+  function continueCurrentPlanFromTransition() {
+    planStore.restartCycle();
+    deloadStore.dismissPostDeloadTransition();
+  }
+
+  function buildNewMesocycleWithCoach() {
+    deloadStore.dismissPostDeloadTransition();
+    if (!isCoachLocked.value) {
+      void orchestratorStore.generateNewPlan();
+    }
+    void router.push({ name: "plan" });
+  }
+
+  function dismissPostDeloadTransition() {
+    deloadStore.dismissPostDeloadTransition();
+  }
 
   const completedSetsMap = computed<Map<string, number>>(() => {
     const map = new Map<string, number>();
@@ -482,5 +581,25 @@ export function useHomeWorkoutViewModel() {
     openGoogleSearch,
     requestOffDayWorkout,
     restTimerStore,
+    isDeloadActive,
+    deloadDaysRemaining,
+    deloadProgressPercent,
+    deloadEndsAt,
+    canCompleteDeloadEarly,
+    canExtendDeload,
+    deloadRecommendationKind,
+    accumulatedWeeks,
+    thresholdWeeks,
+    showPostDeloadTransition,
+    isCoachLocked,
+    startDeloadFromHome,
+    snoozeDeloadFromHome,
+    dismissDeloadPrompt,
+    completeDeloadEarly,
+    extendDeload,
+    cancelDeload,
+    continueCurrentPlanFromTransition,
+    buildNewMesocycleWithCoach,
+    dismissPostDeloadTransition,
   };
 }

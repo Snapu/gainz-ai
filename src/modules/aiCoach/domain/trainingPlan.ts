@@ -94,6 +94,11 @@ export class TrainingPlan {
     );
   }
 
+  /** Starts a fresh Week 1 on the existing split anchored at `now`. */
+  public restartCycle(now: Date = new Date()): TrainingPlan {
+    return new TrainingPlan(now.toISOString(), this.cycleWeeks, this.sessions);
+  }
+
   /**
    * Determines whether the plan has aged past its cycle window plus a 7-day grace period.
    * Expired plans stay usable offline as a fallback and trigger regeneration once online.

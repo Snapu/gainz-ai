@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TrainingPlan } from "@/modules/aiCoach/domain";
 import { useCoachChatStore, useTrainingPlanStore } from "@/modules/aiCoach/presentation";
+import { useDeloadStore } from "@/modules/deload/presentation";
 import { useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
 import { useHomeWorkoutViewModel } from "./useHomeWorkoutViewModel";
 
@@ -985,5 +986,292 @@ describe("useHomeWorkoutViewModel", () => {
 
     vm.handleLogExercise(exercise!);
     expect(mockOpenPrefilledLog).toHaveBeenCalledWith(expect.anything(), 150);
+  });
+
+  it("overlays plan-derived and pre-deload coach workouts without double-discounting in-deload coach workouts and restores targets when canceled", () => {
+    const planStore = useTrainingPlanStore();
+    const chatStore = useCoachChatStore();
+    const deloadStore = useDeloadStore();
+    const logsStore = useExerciseLogsStore();
+    const now = new Date();
+    const deloadStartMs = now.getTime() - 60_000;
+
+    logsStore.exerciseLogs = [
+      {
+        id: "hist-1",
+        exerciseName: "Bench Press",
+        reps: 8,
+        weight: 100,
+        rpe: 8,
+        loggedAt: new Date(now.getTime() - 48 * 3600_000),
+      },
+    ];
+
+    planStore.setPlan(
+      TrainingPlan.create("2026-10-29T00:00:00.000Z", 2, [
+        {
+          weekNumber: 1,
+          dayOfWeek: now.getDay(),
+          sessionLabel: "Upper A",
+          focusDescription: "Chest & Back",
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 4,
+              targetReps: "8",
+              targetWeight: "100 kg",
+              targetRpe: 8,
+              restSeconds: 150,
+            },
+          ],
+        },
+      ]),
+    );
+
+    deloadStore.history = [
+      {
+        startedAt: new Date(deloadStartMs).toISOString(),
+        endsAt: new Date(deloadStartMs + 7 * 86_400_000).toISOString(),
+        fatigueRiskScore: 5,
+        triggeredBy: ["sustainedHighRpe"],
+      },
+    ];
+
+    // 1) Plan-derived workout overlaid during active deload + Set 1 prefill RPE 6.5
+    const vm = useHomeWorkoutViewModel();
+    expect(vm.isDeloadActive.value).toBe(true);
+    let bench = vm.allWorkoutGroups.value?.[0]?.exercises[0];
+    expect(bench?.targetSets).toBe(2);
+    expect(bench?.targetWeight).toBe("90kg");
+    expect(bench?.targetRpe).toBe(6.5);
+
+    vm.handleLogExercise(bench!);
+    expect(mockOpenPrefilledLog).toHaveBeenCalledWith(
+      expect.objectContaining({ exerciseName: "Bench Press", weight: 90, rpe: 6.5 }),
+      150,
+    );
+
+    // 2) Pre-deload Coach workout gets overlaid once
+    chatStore.addMessage({
+      id: "user-pre",
+      role: "user",
+      content: "Today workout",
+      timestamp: new Date(deloadStartMs - 120_000).toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+    chatStore.addMessage({
+      id: "coach-pre",
+      role: "coach",
+      content: JSON.stringify({
+        coachMessage: "Normal workout",
+        recommendedWorkout: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 4,
+            targetReps: "8",
+            targetWeight: "100 kg",
+            targetRpe: 8,
+          },
+        ],
+      }),
+      timestamp: new Date(deloadStartMs - 110_000).toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+
+    bench = vm.allWorkoutGroups.value?.[0]?.exercises[0];
+    expect(bench?.targetSets).toBe(2);
+    expect(bench?.targetWeight).toBe("90kg");
+    expect(bench?.targetRpe).toBe(6.5);
+
+    // 3) In-deload Coach workout is NOT double-discounted
+    chatStore.addMessage({
+      id: "user-deload",
+      role: "user",
+      content: "Deload workout",
+      timestamp: new Date(deloadStartMs + 10_000).toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+    chatStore.addMessage({
+      id: "coach-deload",
+      role: "coach",
+      content: JSON.stringify({
+        coachMessage: "Deload session already scaled",
+        recommendedWorkout: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetReps: "8",
+            targetWeight: "85 kg",
+            targetRpe: 6,
+          },
+        ],
+      }),
+      timestamp: new Date(deloadStartMs + 20_000).toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+
+    bench = vm.allWorkoutGroups.value?.[0]?.exercises[0];
+    expect(bench?.targetSets).toBe(2);
+    expect(bench?.targetWeight).toBe("85 kg");
+    expect(bench?.targetRpe).toBe(6);
+
+    // 4) Canceling deload ignores in-deload Coach workout via closedDeloadWindows -> pre-deload targets return immediately
+    vm.cancelDeload();
+    expect(vm.isDeloadActive.value).toBe(false);
+    bench = vm.allWorkoutGroups.value?.[0]?.exercises[0];
+    expect(bench?.targetSets).toBe(4);
+    expect(bench?.targetWeight).toBe("100 kg");
+    expect(bench?.targetRpe).toBe(8);
+  });
+
+  it("surfaces reactive vs proactive home deload prompts and supports snooze and dismiss", () => {
+    const logsStore = useExerciseLogsStore();
+    const deloadStore = useDeloadStore();
+    const vm = useHomeWorkoutViewModel();
+
+    expect(vm.deloadRecommendationKind.value).toBeNull();
+
+    // Seed 8 consecutive completed ISO weeks with >= 2 training days/week -> proactive check-in due
+    const now = new Date();
+    const dayOfWeek = (now.getDay() + 6) % 7; // Mon=0..Sun=6
+    const thisMonday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - dayOfWeek,
+      12,
+      0,
+    );
+    const weeklyLogs = [];
+    for (let w = 1; w <= 8; w++) {
+      const tue = new Date(thisMonday.getTime() - w * 7 * 86_400_000 + 1 * 86_400_000);
+      const thu = new Date(thisMonday.getTime() - w * 7 * 86_400_000 + 3 * 86_400_000);
+      for (const [tag, dt] of [
+        ["tue", tue],
+        ["thu", thu],
+      ] as const) {
+        for (let s = 0; s < 3; s++) {
+          weeklyLogs.push({
+            id: `w-${w}-${tag}-${s}`,
+            exerciseName: "Bench Press",
+            reps: 8,
+            weight: 80,
+            rpe: 7.5,
+            loggedAt: new Date(dt.getTime() + s * 60_000),
+          });
+        }
+      }
+    }
+    logsStore.exerciseLogs = weeklyLogs;
+    expect(vm.deloadRecommendationKind.value).toBe("proactive");
+
+    vm.snoozeDeloadFromHome();
+    expect(deloadStore.snoozedUntil).not.toBeNull();
+    expect(vm.deloadRecommendationKind.value).toBeNull();
+
+    // Add sustained high-RPE + above-MRV recent sets across 4 distinct days -> reactive shouldDeload overrides snooze
+    const highFatigueLogs = [...weeklyLogs];
+    for (let day = 1; day <= 4; day++) {
+      const ts = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day, 18, 0);
+      for (let s = 0; s < 12; s++) {
+        highFatigueLogs.push({
+          id: `hf-${day}-${s}`,
+          exerciseName: "Bench Press",
+          reps: 8,
+          weight: 90,
+          rpe: 9.5,
+          loggedAt: new Date(ts.getTime() + s * 120_000),
+        });
+      }
+    }
+    logsStore.exerciseLogs = highFatigueLogs;
+    expect(vm.deloadRecommendationKind.value).toBe("reactive");
+
+    vm.dismissDeloadPrompt();
+    expect(vm.deloadRecommendationKind.value).toBeNull();
+  });
+
+  it("immediately completes deload early mid-interval, drops deload overlay, and restores pre-deload workout targets", () => {
+    vi.useFakeTimers();
+    try {
+      const base = new Date("2026-06-01T10:00:00.000Z");
+      vi.setSystemTime(base);
+      const planStore = useTrainingPlanStore();
+      const chatStore = useCoachChatStore();
+      const deloadStore = useDeloadStore();
+      const logsStore = useExerciseLogsStore();
+
+      logsStore.exerciseLogs = [
+        {
+          id: "hist-bw",
+          exerciseName: "Bench Press",
+          reps: 8,
+          weight: 100,
+          rpe: 8,
+          loggedAt: new Date(base.getTime() - 2 * 86_400_000),
+        },
+      ];
+      planStore.setPlan(
+        TrainingPlan.create("2026-05-20T00:00:00.000Z", 2, [
+          {
+            weekNumber: 1,
+            dayOfWeek: base.getDay(),
+            sessionLabel: "Upper A",
+            focusDescription: "Chest & Back",
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 4,
+                targetReps: "8",
+                targetWeight: "100 kg",
+                targetRpe: 8,
+              },
+            ],
+          },
+        ]),
+      );
+
+      const vm = useHomeWorkoutViewModel();
+      deloadStore.startDeload(4, ["sustainedHighRpe"]);
+      expect(vm.isDeloadActive.value).toBe(true);
+      expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.targetWeight).toBe("90kg");
+
+      // Advance 72h + 45s (within 60s polling interval) and add in-deload coach workout
+      const midInterval = new Date(base.getTime() + 72 * 3_600_000 + 45_000);
+      vi.setSystemTime(midInterval);
+      chatStore.addMessage({
+        id: "coach-in-deload",
+        role: "coach",
+        content: JSON.stringify({
+          coachMessage: "Deload targets",
+          recommendedWorkout: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetReps: "8",
+              targetWeight: "85 kg",
+              targetRpe: 6,
+            },
+          ],
+        }),
+        timestamp: midInterval.toISOString(),
+        sessionId: chatStore.currentSessionId,
+        logsCount: 0,
+      });
+
+      vm.completeDeloadEarly();
+
+      expect(vm.isDeloadActive.value).toBe(false);
+      expect(vm.showPostDeloadTransition.value).toBe(true);
+      const restored = vm.allWorkoutGroups.value?.[0]?.exercises[0];
+      expect(restored?.targetSets).toBe(4);
+      expect(restored?.targetWeight).toBe("100 kg");
+      expect(restored?.targetRpe).toBe(8);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

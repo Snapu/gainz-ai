@@ -1,0 +1,17 @@
+# 27: User-Authorized Deload Activation & AI Coach Contract
+
+**Parent:** Deload Lifecycle & Fatigue Detection Overhaul  
+**Labels:** `ready-for-agent`, `tracer-bullet`, `infrastructure`, `edge`, `presentation`  
+**Blocked by:** TICKET-026  
+**Status:** done
+
+**What to build:** Enforce user-authorized deload activation across client ACL, Edge Function schema/prompt/post-processing, and store orchestration (`TrainingPlan` restart/exclusion hygiene), while passing completed deload `excludeRanges`, `isInPostDeloadReentry`, `activeWeeks`, `proactiveDeloadDue`, and `daysSinceDeloadEnd` across the AI boundary.
+
+## Acceptance Criteria
+
+- [x] `src/modules/aiCoach/infrastructure/requestCoachingAdvice.ts` passes `excludeRanges` (`active`/`completed` only) into `computeProgressionPrescription()`, `resolveProgressionStepKgFromLogs()`, AND `collectLatestLogTimestampMsByExercise` / `extractPriorPrescriptions` (ignoring logs & chat prescriptions inside `excludeRanges` so deload targets never poison Week 1 `was:`/`adh:`/`priorTargetRpe` and Day 4 never double-discounts Day 2), wires `isInPostDeloadReentry`, and maps compact scalars (`activeWeeks`, `proactiveDeloadDue` suppressed by snooze, `daysSinceDeloadEnd`) into `CoachActionRequestDto`.
+- [x] `supabase/functions/ai-coach/schemas.ts` adds `"post_deload_reentry"` to `progression.reasonCode`, validates the new `# workload` scalars, narrows `startDeload` docs strictly to explicit athlete requests/confirmations, and passes `allowStartDeload = deloadStatus !== "active" && hasExplicitUserQuestion` into `createCoachingAdviceJsonSchema()` so `startDeload` is omitted from structured decoding on automated/active turns.
+- [x] `supabase/functions/ai-coach/postProcess.ts` & `_shared/betaEvalLog.ts`: NEVER strip `startDeload` on `workoutPhase === "planning"` (pre-workout chat requests use `"planning"`); strip `startDeload` whenever `deloadStatus === "active"`, `!question?.trim()`, or `extractUserQuestion(question) === null` (automated `ensureSessionAdvice` / `generateNewPlan` turns) as well as negated/skeptical questions, recording a typed deload-strip override in widened `GuardrailOverride` / `BetaEvalGuardrailOverride` (no fake `0kg` weights); default omitted `targetRpe` to `6.5` when `deloadStatus === "active" || cleaned.startDeload === true`, `7.5` during `isInPostDeloadReentry`, else `8.5`.
+- [x] `supabase/functions/ai-coach/prompt.ts` removes unconditional `startDeload=true`, instructs the Coach to advise deloading in `coachMessage` + a `suggestedFollowUps` chip when reactive/proactive fatigue triggers, updates deload protocol (`-40–50%` sets, `-10%` load while stopping 1–2 reps shy to hit `RPE 6.0–6.5`; `-15–20%` only for joint/tendon pain), and guides Week 1 re-entry (including `90–95%` for newly swapped exercises) + optional new mesocycle offers when `daysSinceDeloadEnd <= 7`.
+- [x] `src/modules/aiCoach/domain/trainingPlan.ts` & `aiOrchestratorStore.ts` fall back `triggeredBy` to `["manual"]` on chat-initiated deloads, exclude active/completed deload `excludeRanges` from `evaluateCompletedSessions()`, suppress `checkAndRegeneratePlanIfNeeded()` while `deloadStore.active` (or Post-Deload Transition choice) is pending, and add `TrainingPlan.restartCycle(now)` (`createdAt = now` + clear completed sessions) so `"Continue current plan (fresh Week 1)"` never gets immediately wiped by `isExpired()`.
+- [x] `pnpm test:unit`, Deno `ai-coach` tests (`schemas`, `prompt`, `postProcess`, `index`), and `deno check` pass cleanly.

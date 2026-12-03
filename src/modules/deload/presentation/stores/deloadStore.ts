@@ -5,39 +5,83 @@
  * the user is in an active deload week.
  */
 
-import { useDebounceFn } from "@vueuse/core";
+import { useDebounceFn, useIntervalFn, useLocalStorage } from "@vueuse/core";
 import { okAsync, type ResultAsync } from "neverthrow";
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { retryOnAuthError } from "@/modules/auth/presentation";
 import { loadDeloadPhase, saveDeloadPhase } from "@/modules/deload/application";
 import {
+  canCompleteDeloadEarly,
+  canExtendDeload,
+  completeDeloadEarly as completeDeloadEarlyPhase,
   createDeloadPhase,
+  DELOAD_SNOOZE_MS,
+  type DeloadExcludeRange,
   type DeloadPhase,
   type DeloadStatus,
   deloadDaysRemaining,
   deloadProgressPercent,
+  extendDeloadPhase,
+  getClosedDeloadWindows,
+  getDaysSinceDeloadEnd,
+  getDeloadExcludeRanges,
   getDeloadStatus,
+  getLastCompletedDeloadPhase,
+  getLatestDeloadPhase,
   isDeloadActive,
+  isInPostDeloadReentry,
+  isTimestampDuringActiveDeload,
 } from "@/modules/deload/domain";
 import { createDeloadPhaseRepository } from "@/modules/deload/infrastructure";
 import { useSpreadsheetRepositoryFactory } from "@/modules/platform/presentation";
 import type { FatigueTriggerId } from "@/modules/sharedKernel/presentation";
 
-export type { DeloadPhase, DeloadStatus };
+export type { DeloadExcludeRange, DeloadPhase, DeloadStatus };
+
+const SNOOZE_STORAGE_KEY = "deload:checkin-snoozed-until";
+const TRANSITION_DISMISSED_KEY = "deload:transition-dismissed-ends-at";
 
 export const useDeloadStore = defineStore("deload", () => {
-  const phase = ref<DeloadPhase | null>(null);
+  const history = ref<DeloadPhase[]>([]);
   const isLoading = ref(true);
+  const now = ref<Date>(new Date());
+  useIntervalFn(() => {
+    now.value = new Date();
+  }, 60000);
+  const clockNow = computed(() => now.value);
+  const snoozedUntil = useLocalStorage<string | null>(SNOOZE_STORAGE_KEY, null);
+  const dismissedTransitionEndsAt = useLocalStorage<string | null>(TRANSITION_DISMISSED_KEY, null);
+  const pendingPhases = new Map<string, DeloadPhase>();
 
   const { createRepository, getDoc } = useSpreadsheetRepositoryFactory(createDeloadPhaseRepository);
 
-  const status = computed<DeloadStatus>(() => getDeloadStatus(phase.value));
-  const active = computed(() => isDeloadActive(phase.value));
-  const daysRemaining = computed(() => deloadDaysRemaining(phase.value));
-  const progressPercent = computed(() => deloadProgressPercent(phase.value));
+  const phase = computed<DeloadPhase | null>(() => getLatestDeloadPhase(history.value));
+  const status = computed<DeloadStatus>(() => getDeloadStatus(phase.value, now.value));
+  const active = computed(() => isDeloadActive(phase.value, now.value));
+  const daysRemaining = computed(() => deloadDaysRemaining(phase.value, now.value));
+  const progressPercent = computed(() => deloadProgressPercent(phase.value, now.value));
+  const canCompleteEarly = computed(() => canCompleteDeloadEarly(phase.value, now.value));
+  const canExtend = computed(() => canExtendDeload(phase.value, now.value));
+  const lastCompletedPhase = computed(() => getLastCompletedDeloadPhase(history.value, now.value));
+  const isPostDeloadReentry = computed(() => isInPostDeloadReentry(history.value, now.value));
+  const daysSinceDeloadEnd = computed(() => getDaysSinceDeloadEnd(history.value, now.value));
+  const excludeRanges = computed(() => getDeloadExcludeRanges(history.value, now.value));
+  const closedDeloadWindows = computed(() => getClosedDeloadWindows(history.value, now.value));
+  function isTimestampInActiveDeload(timestampIso: string): boolean {
+    return isTimestampDuringActiveDeload(phase.value, timestampIso, now.value);
+  }
+  const isCheckInSnoozed = computed(() => {
+    if (!snoozedUntil.value) return false;
+    const untilMs = Date.parse(snoozedUntil.value);
+    return Number.isFinite(untilMs) && untilMs > now.value.getTime();
+  });
+  const showPostDeloadTransition = computed(() => {
+    if (!isPostDeloadReentry.value || !lastCompletedPhase.value) return false;
+    return dismissedTransitionEndsAt.value !== lastCompletedPhase.value.endsAt;
+  });
 
-  // Automatically load deload phase when spreadsheet document is loaded/ready
+  // Automatically load deload history when spreadsheet document is loaded/ready
   watch(
     () => getDoc(),
     () => {
@@ -49,30 +93,88 @@ export const useDeloadStore = defineStore("deload", () => {
   const debouncedSave = useDebounceFn(async () => {
     const repository = createRepository();
     if (!repository) return;
-    await retryOnAuthError("deload-phase-save", () => saveDeloadPhase(phase.value, repository), {
-      fallbackError: "save-failed",
-    });
+    const queued = Array.from(pendingPhases.entries());
+    for (const [startedAt, entry] of queued) {
+      pendingPhases.delete(startedAt);
+      const result = await retryOnAuthError(
+        "deload-phase-save",
+        () => saveDeloadPhase(entry, repository),
+        { fallbackError: "save-failed" },
+      );
+      result.mapErr((error) => {
+        if (!pendingPhases.has(startedAt)) {
+          pendingPhases.set(startedAt, entry);
+        }
+        console.error("Failed to persist deload phase:", error);
+        return error;
+      });
+    }
   }, 800);
 
-  function queueSave(): void {
+  function queueSave(targetPhase: DeloadPhase): void {
+    pendingPhases.set(targetPhase.startedAt, targetPhase);
     void debouncedSave();
   }
 
+  function replacePhaseInHistory(updated: DeloadPhase): void {
+    const idx = history.value.findIndex((p) => p.startedAt === updated.startedAt);
+    if (idx === -1) {
+      history.value = [...history.value, updated];
+    } else {
+      history.value = history.value.map((p, i) => (i === idx ? updated : p));
+    }
+    queueSave(updated);
+  }
+
   function startDeload(fatigueRiskScore: number, triggeredBy: FatigueTriggerId[]): void {
-    phase.value = createDeloadPhase(fatigueRiskScore, triggeredBy);
-    queueSave();
+    const current = new Date();
+    now.value = current;
+    const created = createDeloadPhase(fatigueRiskScore, triggeredBy, current);
+    history.value = [...history.value, created];
+    snoozedUntil.value = null;
+    queueSave(created);
   }
 
   function cancelDeload(): void {
-    if (!phase.value || !active.value) return;
-    phase.value = { ...phase.value, canceledAt: new Date().toISOString() };
-    queueSave();
+    const current = new Date();
+    now.value = current;
+    if (!phase.value || !isDeloadActive(phase.value, current)) return;
+    const updated: DeloadPhase = { ...phase.value, canceledAt: current.toISOString() };
+    replacePhaseInHistory(updated);
+  }
+
+  function completeDeloadEarly(): void {
+    const current = new Date();
+    now.value = current;
+    if (!phase.value || !isDeloadActive(phase.value, current)) return;
+    const updated = completeDeloadEarlyPhase(phase.value, current);
+    replacePhaseInHistory(updated);
+  }
+
+  function extendDeload(): void {
+    const current = new Date();
+    now.value = current;
+    if (!phase.value || !canExtendDeload(phase.value, current)) return;
+    const updated = extendDeloadPhase(phase.value, current);
+    replacePhaseInHistory(updated);
+  }
+
+  function snoozeDeloadCheckIn(): void {
+    const current = new Date();
+    now.value = current;
+    snoozedUntil.value = new Date(current.getTime() + DELOAD_SNOOZE_MS).toISOString();
+  }
+
+  function dismissPostDeloadTransition(): void {
+    if (lastCompletedPhase.value) {
+      dismissedTransitionEndsAt.value = lastCompletedPhase.value.endsAt;
+    }
   }
 
   function load(): ResultAsync<void, never> {
     const doc = getDoc();
     if (!doc) {
-      phase.value = null;
+      history.value = [];
       isLoading.value = false;
       return okAsync(undefined);
     }
@@ -88,8 +190,8 @@ export const useDeloadStore = defineStore("deload", () => {
     return retryOnAuthError("deload-phase-load", () => loadDeloadPhase(repository), {
       fallbackError: "load-failed",
     })
-      .andTee((loadedPhase) => {
-        phase.value = loadedPhase;
+      .andTee((loadedHistory) => {
+        history.value = loadedHistory;
       })
       .map(() => undefined)
       .orElse(() => okAsync(undefined))
@@ -99,14 +201,31 @@ export const useDeloadStore = defineStore("deload", () => {
   }
 
   return {
+    history,
     phase,
     isLoading,
     status,
     active,
     daysRemaining,
     progressPercent,
+    canCompleteEarly,
+    canExtend,
+    lastCompletedPhase,
+    isPostDeloadReentry,
+    daysSinceDeloadEnd,
+    excludeRanges,
+    closedDeloadWindows,
+    isTimestampInActiveDeload,
+    clockNow,
+    snoozedUntil,
+    isCheckInSnoozed,
+    showPostDeloadTransition,
     startDeload,
     cancelDeload,
+    completeDeloadEarly,
+    extendDeload,
+    snoozeDeloadCheckIn,
+    dismissPostDeloadTransition,
     load,
   };
 });

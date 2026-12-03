@@ -1,6 +1,8 @@
 import { storeToRefs } from "pinia";
 import { computed, onMounted, watch } from "vue";
-import { useAiOrchestratorStore } from "@/modules/aiCoach/presentation";
+import { useRouter } from "vue-router";
+import { useAiOrchestratorStore, useTrainingPlanStore } from "@/modules/aiCoach/presentation";
+import { useBillingStore } from "@/modules/billing/presentation";
 import { useDeloadStore } from "@/modules/deload/presentation";
 import { useExerciseMuscleMapStore, useUserProgressStore } from "@/modules/platform/presentation";
 import { useMetricsStore } from "@/modules/profile/presentation";
@@ -8,6 +10,7 @@ import { getLocalDayIndex, type MuscleGroup } from "@/modules/sharedKernel/domai
 import {
   MAX_FATIGUE_RISK_SCORE,
   normalizeExerciseName,
+  resolveDeloadRecommendationKind,
   useTrainingInsightsStore,
 } from "@/modules/trainingInsights/presentation";
 import { t } from "@/shared/presentation/i18n";
@@ -35,15 +38,91 @@ type ExerciseMetric = {
 };
 
 export function useInsightsTabViewModel() {
+  const router = useRouter();
   const muscleMapStore = useExerciseMuscleMapStore();
   const userProgressStore = useUserProgressStore();
   const deloadStore = useDeloadStore();
   const orchestratorStore = useAiOrchestratorStore();
+  const planStore = useTrainingPlanStore();
+  const billingStore = useBillingStore();
   const trainingInsightsStore = useTrainingInsightsStore();
   const metricsStore = useMetricsStore();
   const { insights } = storeToRefs(trainingInsightsStore);
 
   const userProgress = computed(() => userProgressStore.userProgress);
+  const isDeloadActive = computed(() => deloadStore.active);
+  const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
+  const deloadProgressPercent = computed(() => deloadStore.progressPercent ?? 0);
+  const canCompleteDeloadEarly = computed(() => deloadStore.canCompleteEarly);
+  const canExtendDeload = computed(() => deloadStore.canExtend);
+  const showPostDeloadTransition = computed(
+    () => deloadStore.showPostDeloadTransition && !deloadStore.active,
+  );
+  const isCoachLocked = computed(() => !billingStore.canUseCoach);
+
+  const fatigueRecommendationKind = computed(() =>
+    resolveDeloadRecommendationKind(insights.value.fatigue, deloadStore.active),
+  );
+  const showManualDeloadTrigger = computed(
+    () => !deloadStore.active && fatigueRecommendationKind.value === null,
+  );
+  const accumulatedWeeks = computed(
+    () => insights.value.fatigue.deloadCheckIn?.accumulatedWeeks ?? 0,
+  );
+  const thresholdWeeks = computed(() => insights.value.fatigue.deloadCheckIn?.thresholdWeeks ?? 6);
+
+  function triggerDeload(fallback: "manual" | "accumulatedWeeks") {
+    const fatigue = insights.value.fatigue;
+    deloadStore.startDeload(
+      fatigue.riskScore,
+      fatigue.triggeredBy.length > 0 ? fatigue.triggeredBy : [fallback],
+    );
+  }
+
+  function startReactiveDeload() {
+    triggerDeload("manual");
+  }
+
+  function startProactiveDeload() {
+    triggerDeload("accumulatedWeeks");
+  }
+
+  function startManualDeload() {
+    triggerDeload("manual");
+  }
+
+  function snoozeDeloadCheckIn() {
+    deloadStore.snoozeDeloadCheckIn();
+  }
+
+  function completeDeloadEarly() {
+    deloadStore.completeDeloadEarly();
+  }
+
+  function extendDeload() {
+    deloadStore.extendDeload();
+  }
+
+  function cancelDeload() {
+    deloadStore.cancelDeload();
+  }
+
+  function continueCurrentPlan() {
+    planStore.restartCycle();
+    deloadStore.dismissPostDeloadTransition();
+  }
+
+  function buildNewMesocycleWithCoach() {
+    deloadStore.dismissPostDeloadTransition();
+    if (!isCoachLocked.value) {
+      void orchestratorStore.generateNewPlan();
+    }
+    void router.push({ name: "plan" });
+  }
+
+  function dismissPostDeloadTransition() {
+    deloadStore.dismissPostDeloadTransition();
+  }
 
   onMounted(() => {
     void orchestratorStore.classifyExercisesIfNeeded();
@@ -292,7 +371,6 @@ export function useInsightsTabViewModel() {
 
   return {
     userProgress,
-    deloadStore,
     insights,
     acwrValueLabel,
     acwrZone,
@@ -306,5 +384,26 @@ export function useInsightsTabViewModel() {
     exerciseStatusNote,
     topImprovingExercises,
     attentionRequiredExercises,
+    isDeloadActive,
+    deloadDaysRemaining,
+    deloadProgressPercent,
+    canCompleteDeloadEarly,
+    canExtendDeload,
+    fatigueRecommendationKind,
+    showManualDeloadTrigger,
+    accumulatedWeeks,
+    thresholdWeeks,
+    showPostDeloadTransition,
+    isCoachLocked,
+    startReactiveDeload,
+    startProactiveDeload,
+    startManualDeload,
+    snoozeDeloadCheckIn,
+    completeDeloadEarly,
+    extendDeload,
+    cancelDeload,
+    continueCurrentPlan,
+    buildNewMesocycleWithCoach,
+    dismissPostDeloadTransition,
   };
 }

@@ -180,15 +180,13 @@ describe("calculateTrainingInsights", () => {
         undefined,
       );
 
-      // Both completed and canceled should exclude the light deload logs and match the pure trend
+      // Completed deloads exclude light deload sets; canceled deloads do NOT exclude sets.
       expect(withCompletedDeload.e1rm.Squat?.e1rm).toBeCloseTo(
         withoutDeloadPhase.e1rm.Squat?.e1rm ?? 0,
         0,
       );
-      expect(withCanceledDeload.e1rm.Squat?.e1rm).toBeCloseTo(
-        withoutDeloadPhase.e1rm.Squat?.e1rm ?? 0,
-        0,
-      );
+      expect(withCompletedDeload.e1rm.Squat?.trend).toHaveLength(2);
+      expect(withCanceledDeload.e1rm.Squat?.trend).toHaveLength(3);
     });
 
     it("deloadEndsAt and deloadTimeRemainingMs are set during active deload", () => {

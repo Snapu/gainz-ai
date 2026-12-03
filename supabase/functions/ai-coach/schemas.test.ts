@@ -198,25 +198,33 @@ describe("aiCoachRequestDtoSchema", () => {
 });
 
 describe("createCoachingAdviceJsonSchema", () => {
-  it("sets explicit propertyOrdering with coachMessage first and conditionally includes trainingPlan", () => {
-    const execNoPlan = createCoachingAdviceJsonSchema(["Chest"], "execution", false);
+  it("sets explicit propertyOrdering with coachMessage first and conditionally includes trainingPlan and startDeload", () => {
+    const execNoPlan = createCoachingAdviceJsonSchema(["Chest"], "execution", false, false);
     const execNoPlanProps = execNoPlan.properties as Record<string, unknown>;
     const propKeys = Object.keys(execNoPlanProps);
     expect(propKeys[0]).toBe("coachMessage");
     expect(propKeys.indexOf("scratchpad")).toBeGreaterThan(propKeys.indexOf("coachMessage"));
     expect(execNoPlanProps.trainingPlan).toBeUndefined();
+    expect(execNoPlanProps.startDeload).toBeUndefined();
     expect(execNoPlan.propertyOrdering).toEqual([
       "coachMessage",
       "scratchpad",
-      "startDeload",
       "suggestedFollowUps",
       "recommendedWorkout",
     ]);
 
-    const execWithPlan = createCoachingAdviceJsonSchema(["Chest"], "execution", true);
-    expect((execWithPlan.properties as Record<string, unknown>).trainingPlan).toBeDefined();
-    expect(execWithPlan.required).not.toContain("trainingPlan");
-    expect(execWithPlan.propertyOrdering).toEqual([
+    const execWithPlanAndDeload = createCoachingAdviceJsonSchema(
+      ["Chest"],
+      "execution",
+      true,
+      true,
+    );
+    expect(
+      (execWithPlanAndDeload.properties as Record<string, unknown>).trainingPlan,
+    ).toBeDefined();
+    expect((execWithPlanAndDeload.properties as Record<string, unknown>).startDeload).toBeDefined();
+    expect(execWithPlanAndDeload.required).not.toContain("trainingPlan");
+    expect(execWithPlanAndDeload.propertyOrdering).toEqual([
       "coachMessage",
       "scratchpad",
       "startDeload",
@@ -225,14 +233,14 @@ describe("createCoachingAdviceJsonSchema", () => {
       "trainingPlan",
     ]);
 
-    const planningSchema = createCoachingAdviceJsonSchema(["Chest"], "planning", false);
+    const planningSchema = createCoachingAdviceJsonSchema(["Chest"], "planning", false, false);
     const planningProps = planningSchema.properties as Record<string, Record<string, unknown>>;
     expect(planningProps.trainingPlan).toBeDefined();
+    expect(planningProps.startDeload).toBeUndefined();
     expect(planningSchema.required).toContain("trainingPlan");
     expect(planningSchema.propertyOrdering).toEqual([
       "coachMessage",
       "scratchpad",
-      "startDeload",
       "suggestedFollowUps",
       "recommendedWorkout",
       "trainingPlan",

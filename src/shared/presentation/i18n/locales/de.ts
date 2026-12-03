@@ -256,6 +256,37 @@ export const de: MessageSchema = {
       log: "Eintragen",
     },
   },
+  deload: {
+    activeTitle: "Deload-Woche aktiv",
+    daysRemaining: "noch {days} T. (endet am {date})",
+    endButton: "Deload beenden",
+    endSheetTitle: "Deload vorzeitig beenden?",
+    endSheetEarlySubtitle:
+      "Weniger als 72 Std. vergangen. Abbrechen verwirft diesen Deload und behält deine aktuelle Wochenserie bei.",
+    endSheetCompleteSubtitle:
+      "Mindestens 72 Std. Entlastung erreicht. Du kannst den Deload jetzt abschließen, um 3 Tage verlängern oder verwerfen.",
+    completeNow: "Deload jetzt abschließen",
+    cancelDeload: "Deload abbrechen",
+    discardDeload: "Deload verwerfen",
+    extend3Days: "Um +3 Tage verlängern",
+    keepDeloading: "Weiter deloaden",
+    reactiveAlertTitle: "Deload empfohlen (hohe Ermüdung)",
+    reactiveAlertDesc: "Leistungsabfall oder hohe Belastung über mehrere Muskelgruppen erkannt.",
+    proactiveCheckInTitle: "{weeks} Wochen Training am Stück",
+    proactiveCheckInDesc:
+      "Geplanter Deload-Check-in ({weeks}/{threshold} Wochen). Baue Ermüdung ab, bevor die Leistung sinkt.",
+    startDeload: "Deload starten",
+    snoozeCheckIn: "Alles fit (+1 Woche)",
+    manualTrigger: "Deload-Woche starten",
+    overlayNote: "Deload-Ziele aktiv (-45 % Sätze, -10 % Gewicht, RPE 6,5).",
+    restDayDesc:
+      "Aktive Deload-Woche: Sowohl reduzierte Einheiten als auch komplette Ruhetage fördern die Erholung.",
+    transitionTitle: "Deload abgeschlossen — Woche-1-Wiedereinstieg",
+    transitionDesc:
+      "Starte deinen aktuellen Plan frisch ab Woche 1 (~95–100 % Last, RPE 7,5) oder erstelle einen neuen Mesozyklus.",
+    continueCurrentPlan: "Aktuellen Plan fortsetzen (frische Woche 1)",
+    buildNewMesocycle: "Neuen Mesozyklus mit Coach erstellen",
+  },
   plan: {
     loading: "Trainingsplan wird geladen...",
     currentCycle: "Aktueller Trainingszyklus",

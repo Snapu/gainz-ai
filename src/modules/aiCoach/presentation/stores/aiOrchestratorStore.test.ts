@@ -139,9 +139,21 @@ vi.mock("@/modules/events/presentation", () => ({
   }),
 }));
 
+const mockDeloadActive = ref(false);
+const mockShowPostDeloadTransition = ref(false);
+const mockDeloadExcludeRanges = ref<Array<{ start: Date; end: Date }>>([]);
+
 vi.mock("@/modules/deload/presentation", () => ({
   useDeloadStore: () => ({
-    active: false,
+    get active() {
+      return mockDeloadActive.value;
+    },
+    get showPostDeloadTransition() {
+      return mockShowPostDeloadTransition.value;
+    },
+    get excludeRanges() {
+      return mockDeloadExcludeRanges.value;
+    },
     startDeload: mockStartDeload,
   }),
 }));
@@ -2423,5 +2435,66 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     expect(billingStore.canUseCoach).toBe(true);
     expect(sentryCaptureMessageMock).not.toHaveBeenCalled();
     expect(sentryCaptureExceptionMock).not.toHaveBeenCalled();
+  });
+
+  it("suppresses automatic plan regeneration while deload is active or post-deload transition is pending, and defaults startDeload trigger to manual", async () => {
+    const planStore = useTrainingPlanStore();
+    planStore.initialize();
+    const expiredPlan = TrainingPlan.create("2026-01-01T00:00:00.000Z", 2, [
+      {
+        weekNumber: 1,
+        dayOfWeek: 1,
+        sessionLabel: "Upper",
+        focusDescription: "Chest",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+      },
+    ]);
+    planStore.setPlan(expiredPlan);
+
+    mockDeloadActive.value = true;
+    mockExerciseLogs.value = [
+      {
+        id: "old-1",
+        exerciseName: "Bench Press",
+        loggedAt: new Date(Date.now() - 5 * 86_400_000),
+        weight: 80,
+        reps: 8,
+      },
+    ];
+
+    try {
+      const orchestrator = useAiOrchestratorStore();
+      await orchestrator.ensureSessionAdvice();
+      // Should NOT trigger generateNewPlan during active deload
+      const planningCalls = mockAsk.mock.calls.filter(
+        (c) => (c[0] as { mode?: string })?.mode === "planning",
+      );
+      expect(planningCalls).toHaveLength(0);
+
+      // Pending post-deload transition also suppresses auto-regeneration
+      mockDeloadActive.value = false;
+      mockShowPostDeloadTransition.value = true;
+      await orchestrator.ensureSessionAdvice();
+      const planningCallsDuringTransition = mockAsk.mock.calls.filter(
+        (c) => (c[0] as { mode?: string })?.mode === "planning",
+      );
+      expect(planningCallsDuringTransition).toHaveLength(0);
+
+      // Chat-initiated startDeload defaults triggeredBy to ["manual"] when fatigue.triggeredBy is empty
+      mockShowPostDeloadTransition.value = false;
+      mockAsk.mockReturnValueOnce(
+        okAsync({
+          advice: {
+            coachMessage: "Starting your deload.",
+            startDeload: true,
+          },
+        }),
+      );
+      await orchestrator.requestAdvice("Start a deload", "execution");
+      expect(mockStartDeload).toHaveBeenCalledWith(0, ["manual"]);
+    } finally {
+      mockDeloadActive.value = false;
+      mockShowPostDeloadTransition.value = false;
+    }
   });
 });

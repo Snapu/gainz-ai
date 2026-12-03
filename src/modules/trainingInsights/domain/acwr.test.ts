@@ -102,4 +102,44 @@ describe("computeEWMAACWR (EWMA)", () => {
     }));
     expect(computeEWMAACWR(logs, BASE_DATE)).toBeNull();
   });
+
+  it("imputes excluded deload days up to 10 days, lets days 11-14 decay, filters synthetic logs, and preserves same-day post-end sets", () => {
+    const pre = Array.from({ length: 10 }, (_, i) => createLog(18 + i, 100, 8, 8.5));
+    const deloadStart = new Date(BASE_DATE.getTime() - 12 * 86_400_000);
+    const deloadEnd = new Date(BASE_DATE.getTime() - 1 * 86_400_000); // 11-day extended deload
+
+    const synthetic: ExerciseLog = {
+      id: "synth",
+      exerciseName: "Squat",
+      loggedAt: new Date(BASE_DATE.getTime() - 2 * 86_400_000),
+      weight: 200,
+      reps: 10,
+      rpe: 10,
+      synthetic: true,
+    };
+
+    const withExclude = computeEWMAACWR([...pre, synthetic], BASE_DATE, undefined, undefined, [
+      { start: deloadStart, end: deloadEnd },
+    ]);
+    const withoutExclude = computeEWMAACWR([...pre, synthetic], BASE_DATE);
+
+    expect(withExclude).not.toBeNull();
+    expect(withoutExclude).not.toBeNull();
+    // Imputing the first 10 deload days keeps acute closer to chronic instead of bottoming out
+    expect(withExclude!).toBeGreaterThan(withoutExclude!);
+
+    // Same-day post-range.end set on BASE_DATE-1 should not be wiped
+    const sameDayPostEnd: ExerciseLog = {
+      id: "post-end",
+      exerciseName: "Squat",
+      loggedAt: new Date(deloadEnd.getTime() + 3 * 3600_000),
+      weight: 100,
+      reps: 8,
+      rpe: 10,
+    };
+    const withPostEnd = computeEWMAACWR([...pre, sameDayPostEnd], BASE_DATE, undefined, undefined, [
+      { start: deloadStart, end: deloadEnd },
+    ]);
+    expect(withPostEnd).toBeGreaterThanOrEqual(withExclude!);
+  });
 });

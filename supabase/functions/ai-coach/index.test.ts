@@ -284,6 +284,56 @@ describe("handleAiCoachRequest", () => {
     expect(await response.json()).toEqual({ error: "unauthorized" });
   });
 
+  it("omits startDeload from schema and strips startDeload on automated turns while allowing explicit request", async () => {
+    const streamSpy = vi.fn(async (_options: { responseJsonSchema?: unknown }) => ({
+      data: { coachMessage: "Normal workout", startDeload: true },
+      model: "gemini-3.8-flash",
+    }));
+    const automatedDeps = createDeps({
+      streamWithFallback: streamSpy as unknown as NonNullable<
+        AiCoachHandlerDeps["streamWithFallback"]
+      >,
+    });
+
+    const resAutomated = await handleAiCoachRequest(
+      createJsonRequest(createValidCoachDto({ mode: "execution" })),
+      automatedDeps.deps,
+    );
+    expect(resAutomated.status).toBe(200);
+    const automatedSchema = streamSpy.mock.calls[0]?.[0]?.responseJsonSchema as
+      | { properties?: Record<string, unknown>; propertyOrdering?: string[] }
+      | undefined;
+    expect(automatedSchema?.properties?.startDeload).toBeUndefined();
+    expect(automatedSchema?.propertyOrdering).not.toContain("startDeload");
+
+    const autoRes = await handleAiCoachRequest(
+      createJsonRequest(
+        createValidCoachDto({
+          mode: "execution",
+          question: "Please generate a new 2-week mesocycle plan.",
+        }),
+      ),
+      automatedDeps.deps,
+    );
+    const autoEvents = await readSseEvents(autoRes);
+    const autoComplete = autoEvents.find((e) => e.event === "complete")?.data as {
+      advice?: { startDeload?: boolean };
+    };
+    expect(autoComplete?.advice?.startDeload).toBeUndefined();
+
+    const explicitRes = await handleAiCoachRequest(
+      createJsonRequest(
+        createValidCoachDto({ mode: "execution", question: "Start a deload week please" }),
+      ),
+      automatedDeps.deps,
+    );
+    const explicitEvents = await readSseEvents(explicitRes);
+    const explicitComplete = explicitEvents.find((e) => e.event === "complete")?.data as {
+      advice?: { startDeload?: boolean };
+    };
+    expect(explicitComplete?.advice?.startDeload).toBe(true);
+  });
+
   it("streams SSE with security headers and uses thinkingLevel low without trainingPlan schema for routine execution chat", async () => {
     const { deps, streamSpy } = createDeps();
     const response = await handleAiCoachRequest(
@@ -2257,7 +2307,7 @@ describe("TICKET-019 token usage metering and cost caps", () => {
               progressionIncrementKg: 2.5,
               progression: {
                 action: "hold",
-                reasonCode: "reps_incomplete",
+                reasonCode: "working_within_range",
                 lastWeightKg: 78,
                 lastReps: [6, 5, 5],
                 lastMaxRpe: 9.5,
@@ -2334,7 +2384,7 @@ describe("TICKET-019 token usage metering and cost caps", () => {
           originalWeightKg: 80.5,
           clampedWeightKg: 78,
           action: "hold",
-          reasonCode: "reps_incomplete",
+          reasonCode: "working_within_range",
         },
       ],
     });

@@ -1,5 +1,8 @@
 import { exerciseNameKey } from "@/modules/sharedKernel/domain";
-import type { PriorPrescriptionTarget } from "@/modules/trainingInsights/domain";
+import type {
+  DeloadExcludeRange,
+  PriorPrescriptionTarget,
+} from "@/modules/trainingInsights/domain";
 import type { TrainingPlan } from "./trainingPlan";
 import type { CoachingMessage } from "./types";
 
@@ -123,18 +126,31 @@ function recordExerciseTargetIfMissing(
   }
 }
 
+function isTimestampExcluded(
+  msgTimestampMs: number,
+  excludeRanges?: readonly DeloadExcludeRange[],
+): boolean {
+  if (!excludeRanges || excludeRanges.length === 0 || !Number.isFinite(msgTimestampMs))
+    return false;
+  return excludeRanges.some(
+    (range) => msgTimestampMs >= range.start.getTime() && msgTimestampMs <= range.end.getTime(),
+  );
+}
+
 function collectSessionPrescriptions(
   messages: readonly CoachingMessage[] | undefined,
   sessionDate: string,
   beforeSessionId: string,
   latestLogTimestampMsByExercise: Record<string, number> | undefined,
   result: Record<string, PriorPrescriptionTarget>,
+  excludeRanges?: readonly DeloadExcludeRange[],
 ): void {
   if (!Array.isArray(messages)) return;
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     if (msg?.role !== "coach") continue;
     const msgTimestampMs = Date.parse(msg.timestamp);
+    if (isTimestampExcluded(msgTimestampMs, excludeRanges)) continue;
     for (const ex of parseRecommendedWorkout(msg.content)) {
       recordExerciseTargetIfMissing(result, ex, {
         sessionDate,
@@ -150,13 +166,15 @@ function collectSessionPrescriptions(
  * Extracts the most recent prescribed workout target per canonical exercise key
  * from past coach chat sessions timestamped on or before the exercise's latest logged set
  * (or strictly before `beforeSessionId` when no log timestamp map is provided),
- * falling back to `activePlan` targets when no matching chat prescription exists.
+ * skipping prescriptions written inside deload exclusion windows,
+ * and falling back to `activePlan` targets when no matching chat prescription exists.
  */
 export function extractPriorPrescriptions(
   sessionsByDate: Record<string, CoachingMessage[]>,
   beforeSessionId: string,
   activePlan?: TrainingPlan | null,
   latestLogTimestampMsByExercise?: Record<string, number>,
+  excludeRanges?: readonly DeloadExcludeRange[],
 ): Record<string, PriorPrescriptionTarget> {
   const result: Record<string, PriorPrescriptionTarget> = {};
 
@@ -171,6 +189,7 @@ export function extractPriorPrescriptions(
       beforeSessionId,
       latestLogTimestampMsByExercise,
       result,
+      excludeRanges,
     );
   }
 

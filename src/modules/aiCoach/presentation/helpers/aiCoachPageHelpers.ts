@@ -107,19 +107,31 @@ interface TodayCoachWorkoutEntry {
   isStale: boolean;
 }
 
+function isTimestampInWindows(
+  timestamp: string,
+  windows?: readonly { start: Date; end: Date }[],
+): boolean {
+  if (!windows || windows.length === 0) return false;
+  const tsMs = Date.parse(timestamp);
+  if (!Number.isFinite(tsMs)) return false;
+  return windows.some((w) => tsMs >= w.start.getTime() && tsMs <= w.end.getTime());
+}
+
 function* iterateTodayCoachWorkouts(options: {
   messages: readonly CoachingMessage[];
   todayIso: string;
   plan?: TrainingPlan | null;
   completedSessions: ReadonlySet<string>;
   targetSession?: PlannedSession;
+  ignoredWindows?: readonly { start: Date; end: Date }[];
 }): Generator<TodayCoachWorkoutEntry> {
-  const { messages, todayIso, plan, completedSessions, targetSession } = options;
+  const { messages, todayIso, plan, completedSessions, targetSession, ignoredWindows } = options;
 
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     if (msg?.role !== "coach") continue;
     if (isoDateString(new Date(msg.timestamp)) !== todayIso) break;
+    if (isTimestampInWindows(msg.timestamp, ignoredWindows)) continue;
 
     const workout = tryParseCoachingAdvice(msg.content)?.recommendedWorkout as
       | DisplayExercise[]
@@ -164,6 +176,26 @@ export function findStaleTodayMessageIds(options: {
 }
 
 /**
+ * Extracts today's latest valid coach-prescribed workout and creation timestamp,
+ * skipping stale completed sessions and any messages created inside closed deload windows.
+ */
+export function resolveTodaysCoachWorkoutWithMeta(options: {
+  messages: readonly CoachingMessage[];
+  todayIso: string;
+  plan?: TrainingPlan | null;
+  completedSessions: ReadonlySet<string>;
+  targetSession?: PlannedSession;
+  ignoredWindows?: readonly { start: Date; end: Date }[];
+}): { workout: DisplayExercise[]; timestamp: string } | undefined {
+  for (const { msg, workout, isStale } of iterateTodayCoachWorkouts(options)) {
+    if (!isStale) {
+      return { workout, timestamp: msg.timestamp };
+    }
+  }
+  return undefined;
+}
+
+/**
  * Extracts today's latest valid coach-prescribed workout from the message history,
  * skipping automated responses that prescribed an already-completed session.
  */
@@ -173,13 +205,9 @@ export function resolveTodaysCoachWorkout(options: {
   plan?: TrainingPlan | null;
   completedSessions: ReadonlySet<string>;
   targetSession?: PlannedSession;
+  ignoredWindows?: readonly { start: Date; end: Date }[];
 }): DisplayExercise[] | undefined {
-  for (const { workout, isStale } of iterateTodayCoachWorkouts(options)) {
-    if (!isStale) {
-      return workout;
-    }
-  }
-  return undefined;
+  return resolveTodaysCoachWorkoutWithMeta(options)?.workout;
 }
 
 // ---------------------------------------------------------------------------

@@ -16,14 +16,19 @@
  * - Gabbett TJ (2016). Br J Sports Med, 50(5), 273-280.
  */
 
+import type { FitnessLevel } from "@/modules/profile/domain";
 import type { MuscleGroup } from "@/modules/sharedKernel/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import { computeEWMAACWR } from "./acwr";
 import {
   type DeloadPhase,
   type DeloadStatus,
+  getDaysSinceDeloadEnd,
+  getDeloadExcludeRanges,
   getDeloadStatus,
+  getLatestDeloadPhase,
   isDeloadActive,
+  isInPostDeloadReentry,
 } from "./deloadPhase";
 import { calculateE1RMInsights, type ExerciseE1RM } from "./e1rm";
 import type { MuscleActivation } from "./exerciseMuscleMap";
@@ -35,6 +40,7 @@ import {
 } from "./volumeLandmarks";
 
 export * from "./acwr";
+export * from "./deloadOverlay";
 export * from "./deloadPhase";
 export * from "./e1rm";
 // Re-export sub-modules so consumers can import types from the barrel.
@@ -76,6 +82,11 @@ function derivePhase(
   return "Maintain";
 }
 
+export interface CalculateTrainingInsightsOptions {
+  fitnessLevel?: FitnessLevel;
+  snoozedUntil?: string | null;
+}
+
 /** Full training insights aggregate returned by calculateTrainingInsights(). */
 export interface TrainingInsights {
   phase: SystemicPhase;
@@ -86,6 +97,8 @@ export interface TrainingInsights {
   deloadStatus: DeloadStatus;
   deloadEndsAt: string | null;
   deloadTimeRemainingMs: number | null;
+  isInPostDeloadReentry: boolean;
+  daysSinceDeloadEnd: number | null;
   /** True when e1RM trend tracking is suppressed due to active deload. */
   e1rmPaused: boolean;
   /** True when plateau detection is suppressed due to active deload. */
@@ -101,41 +114,53 @@ export interface TrainingInsights {
  * @param targetDate - Reference date (defaults to now)
  * @param overrideMap - Learned muscle-group overrides from AI classification
  * @param bodyWeightKg - Optional body weight (reserved for relative-load metrics)
- * @param deloadPhase - Active deload phase record, if any
+ * @param deloadPhaseOrHistory - Active/latest DeloadPhase or full append-only DeloadPhase[] history
+ * @param personalMetrics - Discovered per-muscle MAV/MRV overrides
+ * @param options - Profile fitness level & check-in snooze metadata
  */
 export function calculateTrainingInsights(
   logs: ExerciseLog[],
   targetDate: Date = new Date(),
   overrideMap?: Record<string, MuscleActivation>,
   _bodyWeightKg?: number,
-  deloadPhase?: DeloadPhase | null,
+  deloadPhaseOrHistory?: DeloadPhase | readonly DeloadPhase[] | null,
   personalMetrics?: Partial<Record<MuscleGroup, PersonalLandmarkOverride>>,
+  options?: CalculateTrainingInsightsOptions,
 ): TrainingInsights {
-  const phase = deloadPhase ?? null;
+  const history: readonly DeloadPhase[] = Array.isArray(deloadPhaseOrHistory)
+    ? deloadPhaseOrHistory
+    : deloadPhaseOrHistory
+      ? [deloadPhaseOrHistory]
+      : [];
+  const phase = getLatestDeloadPhase(history);
   const deloadActive = isDeloadActive(phase, targetDate);
   const deloadStatus = getDeloadStatus(phase, targetDate);
+  const reentryActive = isInPostDeloadReentry(history, targetDate);
+  const daysSinceEnd = getDaysSinceDeloadEnd(history, targetDate);
 
-  // Exclude the deload window from e1RM so reduced loads don't warp strength trends.
-  // We must exclude it even if the deload is completed, otherwise the recently
-  // finished light workouts will flood into the 8-session trend and crash the e1RM.
-  const excludeRanges = phase
-    ? [{ start: new Date(phase.startedAt), end: new Date(phase.canceledAt ?? phase.endsAt) }]
-    : undefined;
+  // Only active and completed phases form exclusion windows; canceled deloads remain excluded from masking.
+  const excludeRanges = getDeloadExcludeRanges(history, targetDate);
 
   const e1rm = calculateE1RMInsights(logs, excludeRanges, targetDate);
-
-  // Suppress fatigue detection while deload is active to prevent re-triggering.
-  // Pass excludeRanges so fatigueDetection can fill the deload gap with baseline averages,
-  // preventing a false volume spike when training resumes.
-  const fatigue = calculateFatigueInsight(logs, e1rm, deloadActive, targetDate, excludeRanges);
-  const acwr = computeEWMAACWR(logs, targetDate);
+  const acwr = computeEWMAACWR(logs, targetDate, undefined, undefined, excludeRanges);
   const muscleGroups = calculateMuscleGroupInsights(
     logs,
     targetDate,
     overrideMap,
     e1rm,
     personalMetrics,
+    excludeRanges,
   );
+  // Evaluate muscleGroups BEFORE fatigue so above_MRV signals flow cleanly into fatigueDetection.
+  const fatigue = calculateFatigueInsight(logs, e1rm, deloadActive, targetDate, excludeRanges, {
+    muscleGroups,
+    overrideMap,
+    personalMetrics,
+    deloadHistory: history,
+    fitnessLevel: options?.fitnessLevel,
+    snoozedUntil: options?.snoozedUntil,
+    isInPostDeloadReentry: reentryActive,
+  });
   const systemicPhase = derivePhase(acwr, fatigue.shouldDeload, deloadStatus, muscleGroups);
 
   const deloadEndsAt = phase?.endsAt ?? null;
@@ -158,6 +183,8 @@ export function calculateTrainingInsights(
     deloadStatus,
     deloadEndsAt,
     deloadTimeRemainingMs,
+    isInPostDeloadReentry: reentryActive,
+    daysSinceDeloadEnd: daysSinceEnd,
     e1rmPaused: deloadActive,
     plateauPaused: deloadActive,
     deloadTriggerSnapshot,

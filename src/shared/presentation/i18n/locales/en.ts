@@ -250,6 +250,37 @@ export const en = {
       log: "Log",
     },
   },
+  deload: {
+    activeTitle: "Deload Week Active",
+    daysRemaining: "{days}d remaining (Ends {date})",
+    endButton: "End Deload",
+    endSheetTitle: "End Deload Early?",
+    endSheetEarlySubtitle:
+      "Under 72h elapsed. Canceling discards this deload and keeps your current week streak intact.",
+    endSheetCompleteSubtitle:
+      "At least 72h washout completed. You can mark it complete now, extend by 3 days, or discard it.",
+    completeNow: "Complete deload now",
+    cancelDeload: "Cancel deload",
+    discardDeload: "Discard deload",
+    extend3Days: "Extend +3 days",
+    keepDeloading: "Keep deloading",
+    reactiveAlertTitle: "Deload Recommended (High Fatigue)",
+    reactiveAlertDesc: "Performance decline or recovery strain detected across muscle groups.",
+    proactiveCheckInTitle: "{weeks} Weeks Active Training",
+    proactiveCheckInDesc:
+      "Scheduled deload check-in ({weeks}/{threshold} weeks). Reduce fatigue before performance dips.",
+    startDeload: "Start Deload",
+    snoozeCheckIn: "Feel great (+1 week)",
+    manualTrigger: "Start Deload Week",
+    overlayNote: "Deload targets applied (-45% sets, -10% load, RPE 6.5).",
+    restDayDesc:
+      "Active deload week: both reduced-volume sessions and full rest days count toward recovery.",
+    transitionTitle: "Deload Complete — Week 1 Re-Entry",
+    transitionDesc:
+      "Restart your current split from fresh Week 1 (~95–100% load, RPE 7.5) or build a new mesocycle.",
+    continueCurrentPlan: "Continue current plan (fresh Week 1)",
+    buildNewMesocycle: "Build new mesocycle with Coach",
+  },
   plan: {
     loading: "Loading your plan...",
     currentCycle: "Current Training Cycle",

@@ -5,6 +5,7 @@ import { TrainingPlan } from "@/modules/aiCoach/domain";
 import { useAiOrchestratorStore, useTrainingPlanStore } from "@/modules/aiCoach/presentation";
 import { useAuthStore } from "@/modules/auth/presentation";
 import { useBillingStore } from "@/modules/billing/presentation";
+import { useDeloadStore } from "@/modules/deload/presentation";
 import { getCurrentLocale, setLocale } from "@/shared/presentation/i18n";
 import { usePlanTabViewModel } from "./usePlanTabViewModel";
 
@@ -217,5 +218,95 @@ describe("usePlanTabViewModel", () => {
       description: "Failed to copy training plan.",
       variant: "destructive",
     });
+  });
+
+  it("overlays displayedSessions during active deload while keeping activePlan and copyPlan un-overlaid", async () => {
+    setLocale("en");
+    const planStore = useTrainingPlanStore();
+    const deloadStore = useDeloadStore();
+    planStore.setPlan(
+      TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Upper A",
+          focusDescription: "Push & Pull",
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 4,
+              targetReps: "8",
+              targetWeight: "100 kg",
+              targetRpe: 8,
+            },
+          ],
+        },
+      ]),
+    );
+    deloadStore.startDeload(4, ["sustainedHighRpe"]);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const vm = usePlanTabViewModel();
+    expect(vm.isDeloadActive.value).toBe(true);
+    expect(vm.displayedSessions.value[0]?.exercises[0]?.targetSets).toBe(2);
+    expect(vm.displayedSessions.value[0]?.exercises[0]?.targetWeight).toBe("90kg");
+    expect(vm.displayedSessions.value[0]?.exercises[0]?.targetRpe).toBe(6.5);
+    expect(vm.activePlan.value?.sessions[0]?.exercises[0]?.targetSets).toBe(4);
+    expect(vm.activePlan.value?.sessions[0]?.exercises[0]?.targetWeight).toBe("100 kg");
+
+    await vm.copyPlan();
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("4 × 8 · 100 kg · RPE 8"));
+  });
+
+  it("supports offline continueCurrentPlan restartCycle and guards buildNewMesocycle when coach locked", async () => {
+    const planStore = useTrainingPlanStore();
+    const deloadStore = useDeloadStore();
+    const billingStore = useBillingStore();
+    const orchestrator = useAiOrchestratorStore();
+    const generateSpy = vi
+      .spyOn(orchestrator, "generateNewPlan")
+      .mockReturnValue(errAsync("payment-required"));
+
+    planStore.setPlan(
+      TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Upper A",
+          focusDescription: "Push & Pull",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        },
+      ]),
+    );
+    planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+    expect(planStore.completedSessions.size).toBe(1);
+
+    const dismissSpy = vi.spyOn(deloadStore, "dismissPostDeloadTransition");
+    const vm = usePlanTabViewModel();
+
+    vm.continueCurrentPlan();
+    expect(planStore.completedSessions.size).toBe(0);
+    expect(dismissSpy).toHaveBeenCalledTimes(1);
+    expect(generateSpy).not.toHaveBeenCalled();
+
+    billingStore.applyEntitlement({
+      source: "free_allowance",
+      canUseCoach: false,
+      canUseClassify: true,
+      evaluatedAt: "2026-11-26T12:00:00.000Z",
+      freeAllowance: { coachUsed: 30, coachLimit: 30, classifyUsed: 0, classifyLimit: 40 },
+      subscription: null,
+      inviteGrant: null,
+      hasCustomerPortal: false,
+    });
+
+    await vm.buildNewMesocycle();
+    expect(dismissSpy).toHaveBeenCalledTimes(2);
+    expect(generateSpy).not.toHaveBeenCalled();
   });
 });

@@ -341,4 +341,52 @@ describe("computeProgressionPrescription", () => {
     );
     expect(stepKg).toBe(1);
   });
+
+  it("ignores logs inside deload excludeRanges for prescription and progression step lookup", () => {
+    const deloadStart = new Date("2026-11-22T08:00:00Z");
+    const deloadEnd = new Date("2026-11-29T08:00:00Z");
+    const logs = [
+      makeLog("Bench Press", "2026-11-18T10:00:00Z", 80, 10, 8.5),
+      makeLog("Bench Press", "2026-11-18T10:03:00Z", 80, 10, 8.5),
+      makeLog("Bench Press", "2026-11-25T10:00:00Z", 60, 8, 6), // during deload -> excluded!
+    ];
+
+    const reentry = computeProgressionPrescription({
+      exerciseName: "Bench Press",
+      category: "upper-compound",
+      logs,
+      excludeRanges: [{ start: deloadStart, end: deloadEnd }],
+      isInPostDeloadReentry: true,
+      now: new Date("2026-11-30T10:00:00Z"), // > 10d gap since Nov 18 (12d) -> -5% step-back
+    });
+
+    expect(reentry?.reasonCode).toBe("post_deload_reentry");
+    expect(reentry?.allowWeightIncrease).toBe(false);
+    expect(reentry?.targetRpe).toBe(7.5);
+    expect(reentry?.lastWeightKg).toBe(80); // Ignored 60kg deload sets
+    expect(reentry?.prescribedWeightKg).toBe(75); // -5% quantized from 80kg after >= 10d gap
+  });
+
+  it("prescribes -10% quantized deload load and holds light isolations where min step > 15% of load", () => {
+    const benchLogs = [makeLog("Bench Press", "2026-11-28T10:00:00Z", 100, 8, 8.5)];
+    const benchDeload = computeProgressionPrescription({
+      exerciseName: "Bench Press",
+      category: "upper-compound",
+      logs: benchLogs,
+      deloadActive: true,
+    });
+    expect(benchDeload?.prescribedWeightKg).toBe(90); // -10% of 100kg
+    expect(benchDeload?.targetRpe).toBe(6.5);
+
+    // Dumbbell Lateral Raise at 12kg total (min pair step 2kg -> 2/12 = 16.7% > 15%) -> hold 12kg
+    const lateralLogs = [makeLog("Dumbbell Lateral Raise", "2026-11-28T10:00:00Z", 12, 12, 8.5)];
+    const lateralDeload = computeProgressionPrescription({
+      exerciseName: "Dumbbell Lateral Raise",
+      category: "isolation",
+      logs: lateralLogs,
+      deloadActive: true,
+    });
+    expect(lateralDeload?.prescribedWeightKg).toBe(12);
+    expect(lateralDeload?.targetRpe).toBe(6.5);
+  });
 });

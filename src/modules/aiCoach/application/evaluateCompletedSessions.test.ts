@@ -283,4 +283,30 @@ describe("evaluateCompletedSessions", () => {
     expect(result.newCompletedSessions.has(TrainingPlan.sessionKey(1, 1))).toBe(true);
     expect(result.isPlanFullyCompleted).toBe(true);
   });
+
+  it("ignores logs falling inside active/completed deload excludeRanges", () => {
+    const deloadStart = new Date("2026-01-05T08:00:00Z");
+    const deloadEnd = new Date("2026-01-12T08:00:00Z");
+    const logs = [
+      { loggedAt: new Date("2026-01-05T10:00:00Z"), exerciseName: "Squat" },
+      { loggedAt: new Date("2026-01-05T10:05:00Z"), exerciseName: "Squat" },
+      { loggedAt: new Date("2026-01-05T10:10:00Z"), exerciseName: "Squat" },
+      { loggedAt: new Date("2026-01-05T10:15:00Z"), exerciseName: "Bench Press" },
+      { loggedAt: new Date("2026-01-05T10:20:00Z"), exerciseName: "Bench Press" },
+      { loggedAt: new Date("2026-01-05T10:25:00Z"), exerciseName: "Bench Press" },
+    ];
+
+    const result = evaluateCompletedSessions(
+      plan,
+      new Set(),
+      logs,
+      normalize,
+      resolveMuscle,
+      new Date("2026-01-05T12:00:00Z"),
+      [{ start: deloadStart, end: deloadEnd }],
+    );
+
+    expect(result.newCompletedSessions.size).toBe(0);
+    expect(result.isPlanFullyCompleted).toBe(false);
+  });
 });

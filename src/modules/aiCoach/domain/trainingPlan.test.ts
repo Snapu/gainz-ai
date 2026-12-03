@@ -328,5 +328,16 @@ describe("TrainingPlan", () => {
       const emptyCreatedPlan = TrainingPlan.create("", 2, [dummySession]);
       expect(emptyCreatedPlan.isExpired(new Date("2026-01-15T00:00:00.000Z"))).toBe(false);
     });
+
+    it("restartCycle anchors createdAt to now so an expired plan becomes fresh Week 1 again", () => {
+      const expired = TrainingPlan.create("2026-01-01T12:00:00.000Z", 2, [dummySession]);
+      const now = new Date("2026-02-01T10:00:00.000Z");
+      expect(expired.isExpired(now)).toBe(true);
+
+      const restarted = expired.restartCycle(now);
+      expect(restarted.createdAt).toBe(now.toISOString());
+      expect(restarted.isExpired(now)).toBe(false);
+      expect(restarted.getCurrentWeekNumber(now)).toBe(1);
+    });
   });
 });

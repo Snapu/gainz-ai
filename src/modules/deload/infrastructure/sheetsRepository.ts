@@ -35,10 +35,7 @@ function deserialize(raw: Record<string, string>): DeloadPhase | null {
   };
 }
 
-function serialize(phase: DeloadPhase | null): Record<string, string> {
-  if (!phase) {
-    return { startedAt: "", endsAt: "", fatigueRiskScore: "", triggeredBy: "", canceledAt: "" };
-  }
+function serialize(phase: DeloadPhase): Record<string, string> {
   return {
     startedAt: phase.startedAt,
     endsAt: phase.endsAt,
@@ -62,18 +59,22 @@ function mapSaveError(error: unknown): DeloadPhaseSaveError {
 
 export function loadDeloadPhaseInfra(
   doc: GoogleSpreadsheet,
-): ResultAsync<DeloadPhase | null, DeloadPhaseLoadError> {
+): ResultAsync<DeloadPhase[], DeloadPhaseLoadError> {
   return ResultAsync.fromThrowable(async () => {
     const sheet = await getOrCreateSheet(doc, SHEET_NAME, HEADERS);
     await ensureSheetHeaders(sheet, HEADERS);
     const rows = await sheet.getRows();
-    if (rows.length === 0) return null;
-    return deserialize(rows[0]?.toObject());
+    const phases: DeloadPhase[] = [];
+    for (const row of rows) {
+      const parsed = deserialize(row.toObject());
+      if (parsed) phases.push(parsed);
+    }
+    return phases.sort((a, b) => new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime());
   }, mapLoadError)();
 }
 
 export function saveDeloadPhaseInfra(
-  phase: DeloadPhase | null,
+  phase: DeloadPhase,
   doc: GoogleSpreadsheet,
 ): ResultAsync<void, DeloadPhaseSaveError> {
   return ResultAsync.fromThrowable(async () => {
@@ -81,12 +82,29 @@ export function saveDeloadPhaseInfra(
     await ensureSheetHeaders(sheet, HEADERS);
     const rows = await sheet.getRows();
     const data = serialize(phase);
-    if (rows.length > 0) {
-      rows[0]?.assign(data);
-      await rows[0]?.save();
-    } else {
-      await sheet.addRow(data);
+
+    // Upsert by startedAt from newest to oldest so edits/cancellations/extensions update in-place
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (!row) continue;
+      if (row.toObject().startedAt === phase.startedAt) {
+        row.assign(data);
+        await row.save();
+        return;
+      }
     }
+
+    // Overwrite legacy single blank row emitted by historical serialize(null)
+    if (rows.length === 1) {
+      const firstObj = rows[0]?.toObject();
+      if (!firstObj?.startedAt && !firstObj?.endsAt) {
+        rows[0]?.assign(data);
+        await rows[0]?.save();
+        return;
+      }
+    }
+
+    await sheet.addRow(data);
   }, mapSaveError)();
 }
 

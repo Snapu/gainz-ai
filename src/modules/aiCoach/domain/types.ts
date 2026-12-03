@@ -1,7 +1,11 @@
 import type { Entitlement } from "@/modules/billing/domain";
 import type { Event } from "@/modules/events/domain";
 import type { UserProfile } from "@/modules/profile/domain";
-import type { PriorPrescriptionTarget, TrainingInsights } from "@/modules/trainingInsights/domain";
+import type {
+  DeloadExcludeRange,
+  PriorPrescriptionTarget,
+  TrainingInsights,
+} from "@/modules/trainingInsights/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import type { TrainingSummary } from "@/modules/trainingSummary/domain";
 import type { TrainingPlan } from "./trainingPlan";
@@ -28,6 +32,7 @@ export interface CoachingAdviceRequest {
   activePlan?: TrainingPlan | null;
   completedSessionKeys?: ReadonlySet<string>;
   priorPrescriptions?: Record<string, PriorPrescriptionTarget>;
+  deloadExcludeRanges?: readonly DeloadExcludeRange[];
   onStreamPreview?: (textSoFar: string) => void;
   onEntitlementUpdate?: (entitlement: Entitlement) => void;
 }
@@ -115,7 +120,7 @@ export function sanitizeSuggestedFollowUps(items: unknown): SuggestedFollowUp[] 
 export interface CoachingAdvice {
   scratchpad?: string;
   coachMessage: string;
-  /** Set to true by AI when fatigue detection signals shouldDeload=true. App auto-starts the deload. */
+  /** Set to true only when the athlete explicitly requests or confirms starting a deload phase. */
   startDeload?: boolean;
   suggestedFollowUps?: SuggestedFollowUp[];
   recommendedWorkout?: {

@@ -1,6 +1,8 @@
 import { getLocalDayIndex } from "@/modules/sharedKernel/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
+import type { DeloadExcludeRange } from "./deloadPhase";
 import { computeEwma, DEFAULT_EWMA_LAMBDA_ACUTE, DEFAULT_EWMA_LAMBDA_CHRONIC } from "./ewma";
+import { getImputableDeloadDays } from "./exerciseMuscleMap";
 
 /**
  * Calculates the internal load of a single set for ACWR purposes.
@@ -18,18 +20,36 @@ function calculateSetLoad(log: ExerciseLog): number {
 }
 
 /**
- * Aggregates exercise logs into a map of { dayKey → total volume load }.
- * dayKey = floor(timestamp / MS_PER_DAY), i.e. the UTC day index.
+ * Aggregates non-synthetic exercise logs into a map of { dayKey → total volume load }.
  * Logs dated after `targetDate` are excluded.
  */
-function buildDailyLoadMap(logs: ExerciseLog[], targetDate: Date): Map<number, number> {
+function buildDailyLoadMap(
+  logs: ExerciseLog[],
+  targetDate: Date,
+  excludeRanges?: readonly DeloadExcludeRange[],
+): Map<number, number> {
   const targetDay = getLocalDayIndex(targetDate);
   const dailyLoads = new Map<number, number>();
 
   for (const log of logs) {
+    if (log.synthetic) continue;
     const dayKey = getLocalDayIndex(log.loggedAt);
     if (dayKey > targetDay) continue; // Ignore future logs
     dailyLoads.set(dayKey, (dailyLoads.get(dayKey) ?? 0) + calculateSetLoad(log));
+  }
+
+  if (excludeRanges && excludeRanges.length > 0) {
+    for (const range of excludeRanges) {
+      const rangeStartDay = getLocalDayIndex(range.start);
+      let preSum = 0;
+      for (let d = rangeStartDay - 21; d < rangeStartDay; d++) {
+        preSum += dailyLoads.get(d) ?? 0;
+      }
+      const avgLoad = preSum / 21;
+      for (const dayIdx of getImputableDeloadDays(logs, range, targetDay, 10)) {
+        dailyLoads.set(dayIdx, avgLoad);
+      }
+    }
   }
 
   return dailyLoads;
@@ -72,11 +92,12 @@ export function computeEWMAACWR(
   targetDate: Date,
   lambdaAcute = DEFAULT_EWMA_LAMBDA_ACUTE,
   lambdaChronic = DEFAULT_EWMA_LAMBDA_CHRONIC,
+  excludeRanges?: readonly DeloadExcludeRange[],
 ): number | null {
   if (logs.length === 0) return null;
 
   const targetDay = getLocalDayIndex(targetDate);
-  const dailyLoads = buildDailyLoadMap(logs, targetDate);
+  const dailyLoads = buildDailyLoadMap(logs, targetDate, excludeRanges);
 
   const ewmaResult = computeEwma(dailyLoads, targetDay, lambdaAcute, lambdaChronic, 7);
   return ewmaResult?.ratio ?? null;

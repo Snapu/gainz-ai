@@ -48,8 +48,9 @@ describe("Volume Landmarks", () => {
       it("forces at_MEV when improving but below table MEV", () => {
         expect(classifyLandmark(5, "Chest", "improving")).toBe("at_MEV"); // Chest MEV = 8
       });
-      it("forces above_MRV when dropping and volume is high", () => {
-        expect(classifyLandmark(12, "Chest", "dropping")).toBe("above_MRV"); // Chest mavLow = 12
+      it("forces above_MRV when dropping and volume is >= mavHigh, keeping moderate volume at_MAV", () => {
+        expect(classifyLandmark(12, "Chest", "dropping")).toBe("at_MAV"); // Chest mavLow = 12, mavHigh = 18
+        expect(classifyLandmark(18, "Chest", "dropping")).toBe("above_MRV");
       });
       it("forces below_MEV when dropping and volume is low (detraining)", () => {
         expect(classifyLandmark(10, "Chest", "dropping")).toBe("below_MEV"); // Chest mavLow = 12
@@ -522,6 +523,70 @@ describe("Volume Landmarks", () => {
 
       expect(withoutOverride.Chest?.landmark).toBe("at_MAV");
       expect(withPersonalMRV.Chest?.landmark).toBe("above_MRV");
+    });
+
+    it("requires 2-session >=4% e1RM drop for dropping and isolates EWMA excludeRanges from isoWeek/frequency/recovery", () => {
+      const target = new Date("2026-05-10T18:00:00Z"); // Sunday
+      const deloadStart = new Date("2026-05-01T09:00:00Z");
+      const deloadEnd = new Date("2026-05-08T09:00:00Z");
+
+      // Heavy pre-deload sets (Chest = 15 sets/wk across 3 days) + synthetic log ignored
+      const logs: ExerciseLog[] = [
+        {
+          id: "synth",
+          exerciseName: "Bench Press",
+          loggedAt: new Date("2026-05-09T10:00:00Z"),
+          weight: 100,
+          reps: 8,
+          synthetic: true,
+        },
+        ...Array.from({ length: 36 }, (_, i) => ({
+          id: `pre-${i}`,
+          exerciseName: "Bench Press",
+          loggedAt: new Date(deloadStart.getTime() - (1 + (i % 18)) * 86_400_000),
+          weight: 100,
+          reps: 8,
+        })),
+        // Post-deload same-day session AFTER range.end on 2026-05-08
+        {
+          id: "post-end-day",
+          exerciseName: "Bench Press",
+          loggedAt: new Date("2026-05-08T18:00:00Z"),
+          weight: 100,
+          reps: 8,
+        },
+      ];
+
+      // Single 4% drop should NOT mark trendStatus as dropping (needs 2 consecutive sessions)
+      const singleDropE1RM = {
+        "Bench Press": {
+          e1rm: 114,
+          trend: [120, 120, 120, 114],
+          trendDates: [target, target, target, target],
+          plateau: false,
+          rpeOverloadReady: false,
+          unit: "kg" as const,
+          targetWeightHyp: null,
+          targetWeightStr: null,
+          swapRecommended: false,
+        },
+      };
+
+      const insights = calculateMuscleGroupInsights(
+        logs,
+        target,
+        undefined,
+        singleDropE1RM,
+        undefined,
+        [{ start: deloadStart, end: deloadEnd }],
+      );
+
+      expect(insights.Chest?.trendStatus).toBe("stable");
+      // Synthetic ignored + only real post-deload session counts for ISO week (Mon May 4 -> Sun May 10)
+      expect(insights.Chest?.isoWeekSets).toBe(1);
+      expect(insights.Chest?.frequencyPerWeek).toBe(1);
+      // EWMA imputed sets remain preserved near pre-deload chronic volume (> 1)
+      expect(insights.Chest?.sets).toBeGreaterThan(2);
     });
   });
 });

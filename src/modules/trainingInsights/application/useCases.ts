@@ -1,6 +1,10 @@
 import type { DeloadPhase } from "@/modules/deload/domain";
 import type { MuscleGroup } from "@/modules/sharedKernel/domain";
-import type { MuscleActivation, PersonalLandmarkOverride } from "@/modules/trainingInsights/domain";
+import type {
+  CalculateTrainingInsightsOptions,
+  MuscleActivation,
+  PersonalLandmarkOverride,
+} from "@/modules/trainingInsights/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import { calculateTrainingInsights, type TrainingInsights } from "../domain";
 
@@ -16,15 +20,17 @@ export function calculateInsights(
   targetDate: Date = new Date(),
   overrideMap?: Record<string, MuscleActivation>,
   bodyWeightKg?: number,
-  deloadPhase?: DeloadPhase | null,
+  deloadPhaseOrHistory?: DeloadPhase | readonly DeloadPhase[] | null,
   personalMetrics?: Partial<Record<MuscleGroup, PersonalLandmarkOverride>>,
+  options?: CalculateTrainingInsightsOptions,
 ): TrainingInsights {
   return calculateTrainingInsights(
     logs,
     targetDate,
     overrideMap,
     bodyWeightKg,
-    deloadPhase,
+    deloadPhaseOrHistory,
     personalMetrics,
+    options,
   );
 }

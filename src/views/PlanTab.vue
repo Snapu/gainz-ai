@@ -1,23 +1,26 @@
 <script setup lang="ts">
-import { Calendar as CalendarIcon, CheckCircle2, Copy, RotateCw } from "@lucide/vue";
-import { computed } from "vue";
+import { Calendar as CalendarIcon, CheckCircle2, Copy, RotateCw, X } from "@lucide/vue";
+import { computed, ref } from "vue";
 import {
   shouldShowWeekBadge,
   usePlanTabViewModel,
   WorkoutExerciseList,
 } from "@/modules/aiCoach/presentation";
 import { PastDueGraceBanner, UpgradeCard } from "@/modules/billing/presentation";
+import { DeloadEndSheet } from "@/modules/deload/presentation";
 import EmptyState from "@/shared/presentation/components/EmptyState.vue";
 import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
 import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
 import UiTelemetryLoader from "@/shared/presentation/components/ui/UiTelemetryLoader.vue";
 import { t } from "@/shared/presentation/i18n";
+import { formatMediumDate } from "@/shared/presentation/i18n/formatters";
 
 const {
   isLoading,
   isRegenerating,
   activePlan,
+  displayedSessions,
   activeSessionIndex,
   showStarterBadge,
   starterRemainingCount,
@@ -25,11 +28,25 @@ const {
   isCoachLocked,
   isInPastDueGrace,
   isPollingCheckout,
-
   isPlanSessionCompleted,
   regeneratePlan,
   copyPlan,
+  isDeloadActive,
+  deloadDaysRemaining,
+  deloadEndsAt,
+  deloadProgressPercent,
+  canCompleteDeloadEarly,
+  canExtendDeload,
+  showPostDeloadTransition,
+  completeDeloadEarly,
+  extendDeload,
+  cancelDeload,
+  continueCurrentPlan,
+  buildNewMesocycle,
+  dismissPostDeloadTransition,
 } = usePlanTabViewModel();
+
+const isEndDeloadSheetOpen = ref(false);
 
 const isPlanLoading = computed(
   () => (isLoading.value && !activePlan.value) || isRegenerating.value,
@@ -69,6 +86,94 @@ const showContentContainer = computed(
 
         <template v-if="!isPlanLoading && activePlan">
           <div class="flex flex-col gap-4">
+            <!-- Active Deload Banner -->
+            <div
+              v-if="isDeloadActive"
+              data-testid="plan-deload-banner"
+              class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3 flex flex-col gap-2"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="text-micro text-orange-400 font-bold uppercase tracking-wider">
+                    {{ t("deload.activeTitle") }}
+                  </p>
+                  <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                    {{
+                      t("deload.daysRemaining", {
+                        days: deloadDaysRemaining,
+                        date: deloadEndsAt
+                          ? formatMediumDate(new Date(deloadEndsAt))
+                          : t("common.notAvailable"),
+                      })
+                    }}
+                  </p>
+                </div>
+                <UiButton
+                  variant="ghost"
+                  size="xs"
+                  data-testid="plan-end-deload-btn"
+                  class="shrink-0 text-orange-400 border border-orange-500/20 hover:bg-white/10 active:scale-95"
+                  @click="isEndDeloadSheetOpen = true"
+                >
+                  {{ t("deload.endButton") }}
+                </UiButton>
+              </div>
+              <div class="h-1.5 rounded-full bg-orange-900/30 overflow-hidden">
+                <div
+                  class="h-full rounded-full bg-orange-400/80 transition-all duration-300"
+                  :style="{ width: `${deloadProgressPercent}%` }"
+                ></div>
+              </div>
+              <p class="text-xs font-medium text-muted-foreground">{{ t("deload.overlayNote") }}</p>
+            </div>
+
+            <!-- Post-Deload Transition Card -->
+            <div
+              v-else-if="showPostDeloadTransition"
+              data-testid="plan-post-deload-transition"
+              class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-3"
+            >
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="text-micro text-emerald-400 font-bold uppercase tracking-wider">
+                    {{ t("deload.transitionTitle") }}
+                  </p>
+                  <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                    {{ t("deload.transitionDesc") }}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  :aria-label="t('common.close')"
+                  class="rounded-full p-2.5 bg-white/5 hover:bg-white/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95 text-muted-foreground shrink-0"
+                  @click="dismissPostDeloadTransition"
+                >
+                  <X class="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <UiButton
+                  variant="default"
+                  size="xs"
+                  data-testid="plan-continue-plan-btn"
+                  class="active:scale-95"
+                  @click="continueCurrentPlan"
+                >
+                  {{ t("deload.continueCurrentPlan") }}
+                </UiButton>
+                <UiButton
+                  variant="secondary"
+                  size="xs"
+                  data-testid="plan-build-mesocycle-btn"
+                  :disabled="isLoading || isRegenerating || isCoachLocked"
+                  class="active:scale-95"
+                  @click="buildNewMesocycle"
+                >
+                  {{ t("deload.buildNewMesocycle") }}
+                </UiButton>
+              </div>
+            </div>
+
             <div class="flex items-center justify-between gap-4">
               <div class="flex items-center gap-2">
                 <h3 class="text-sm font-bold text-foreground">{{ t("plan.currentCycle") }}</h3>
@@ -88,7 +193,7 @@ const showContentContainer = computed(
             
             <div class="flex flex-col gap-4 w-full">
               <UiCard
-                v-for="(session, sIdx) in activePlan.sessions"
+                v-for="(session, sIdx) in displayedSessions"
                 :key="`${session.weekNumber}-${session.dayOfWeek}-${sIdx}`" 
                 class="p-0 transition-all overflow-hidden" 
                 :class="[ 
@@ -161,6 +266,15 @@ const showContentContainer = computed(
         </template>
       </div>
     </main>
+
+    <DeloadEndSheet
+      v-model:open="isEndDeloadSheetOpen"
+      :can-complete-early="canCompleteDeloadEarly"
+      :can-extend="canExtendDeload"
+      @complete-early="completeDeloadEarly"
+      @cancel-deload="cancelDeload"
+      @extend="extendDeload"
+    />
   </div>
 </template>
 

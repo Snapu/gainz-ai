@@ -38,11 +38,66 @@ describe("postProcessCoachingAdvice", () => {
     expect(result.coachMessage).toBe("Here is your workout.");
   });
 
-  it("removes startDeload only when deload is active", () => {
+  it("enforces user-authorized startDeload boundaries and records typed deload_strip overrides", () => {
+    const activeOverrides: GuardrailOverride[] = [];
     expect(
-      postProcessCoachingAdvice(baseResponse, "planning", "active").startDeload,
+      postProcessCoachingAdvice(baseResponse, "planning", "active", new Set(), undefined, {
+        question: "Start a deload please",
+        overridesOut: activeOverrides,
+      }).startDeload,
     ).toBeUndefined();
-    expect(postProcessCoachingAdvice(baseResponse, "planning", "none").startDeload).toBe(true);
+    expect(activeOverrides).toEqual([{ kind: "deload_strip", reasonCode: "active_deload" }]);
+
+    // Automated/missing question even when workoutPhase === "planning" -> strip unsolicited startDeload
+    const unsolicitedOverrides: GuardrailOverride[] = [];
+    expect(
+      postProcessCoachingAdvice(baseResponse, "planning", "none", new Set(), undefined, {
+        overridesOut: unsolicitedOverrides,
+      }).startDeload,
+    ).toBeUndefined();
+    expect(unsolicitedOverrides).toEqual([
+      { kind: "deload_strip", reasonCode: "unsolicited_start_deload" },
+    ]);
+
+    // Pre-workout user chat message uses workoutPhase === "planning" -> explicit deload request MUST NOT be stripped!
+    const preWorkoutConsent = postProcessCoachingAdvice(
+      {
+        coachMessage: "Starting your deload.",
+        recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        startDeload: true,
+      },
+      "planning",
+      "none",
+      new Set(),
+      undefined,
+      { question: "Yes, let's start a deload week today" },
+    );
+    expect(preWorkoutConsent.startDeload).toBe(true);
+    expect(preWorkoutConsent.recommendedWorkout?.[0]?.targetRpe).toBe(6.5);
+
+    // Negated or skeptical question -> stripped with typed override
+    const negatedOverrides: GuardrailOverride[] = [];
+    expect(
+      postProcessCoachingAdvice(baseResponse, "mid-workout", "none", new Set(), undefined, {
+        question: "Why should I deload right now?",
+        overridesOut: negatedOverrides,
+      }).startDeload,
+    ).toBeUndefined();
+    expect(negatedOverrides).toEqual([
+      { kind: "deload_strip", reasonCode: "negated_or_skeptical_deload" },
+    ]);
+  });
+
+  it("defaults omitted targetRpe to 6.5 during deload, 7.5 during post_deload_reentry, and 8.5 normally", () => {
+    const workoutAdvice: CoachingAdvice = {
+      coachMessage: "Workout",
+      recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+    };
+    expect(
+      postProcessCoachingAdvice(workoutAdvice, "planning", "completed", new Set(), undefined, {
+        isInPostDeloadReentry: true,
+      }).recommendedWorkout?.[0]?.targetRpe,
+    ).toBe(7.5);
   });
 
   it("clamps rest periods based on rep ranges while respecting isolations and metabolic protocols", () => {
@@ -267,7 +322,7 @@ describe("postProcessCoachingAdvice", () => {
   it("clamps disallowed weight increases when progression.allowWeightIncrease is false, even on skeptical questions", () => {
     const progression = {
       action: "hold" as const,
-      reasonCode: "floor_breach_hold",
+      reasonCode: "floor_breach_hold" as const,
       lastWeightKg: 78,
       lastReps: [6, 5, 5],
       lastMaxRpe: 9.5,
@@ -396,7 +451,7 @@ describe("postProcessCoachingAdvice", () => {
   it("rejects negations/questions in bypass check, scopes explicit overrides to the named exercise, parses pair weights, and preserves trainingPlan Week 2+ progression", () => {
     const benchProg = {
       action: "hold" as const,
-      reasonCode: "floor_breach_hold",
+      reasonCode: "floor_breach_hold" as const,
       lastWeightKg: 78,
       lastReps: [6, 5, 5],
       targetRepMin: 6,
@@ -524,7 +579,7 @@ describe("postProcessCoachingAdvice", () => {
   it("handles weighted bodyweight (BW + 25kg), polite questions, substring scoping (Incline Bench Press vs Bench Press), and German isolations", () => {
     const baseProg = {
       action: "hold" as const,
-      reasonCode: "floor_breach_hold",
+      reasonCode: "floor_breach_hold" as const,
       lastWeightKg: 20,
       lastReps: [6, 5, 5],
       targetRepMin: 6,

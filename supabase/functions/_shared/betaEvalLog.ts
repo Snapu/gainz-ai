@@ -7,13 +7,21 @@ export type BetaCoachRequestKind = Exclude<TokenRequestKind, "classify">;
 export type BetaEvalCoachingMode = "planning" | "execution";
 export type BetaEvalWorkoutPhase = "planning" | "mid-workout" | "post-workout";
 
-export interface BetaEvalGuardrailOverride {
+export interface WeightClampGuardrailOverride {
+  kind?: "weight_clamp";
   exerciseName: string;
   originalWeightKg: number;
   clampedWeightKg: number;
   action: string;
   reasonCode: string;
 }
+
+export interface DeloadStripGuardrailOverride {
+  kind: "deload_strip";
+  reasonCode: "active_deload" | "unsolicited_start_deload" | "negated_or_skeptical_deload";
+}
+
+export type BetaEvalGuardrailOverride = WeightClampGuardrailOverride | DeloadStripGuardrailOverride;
 
 export interface BetaEvalSourceDto {
   mode: BetaEvalCoachingMode;

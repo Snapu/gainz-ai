@@ -33,7 +33,12 @@ import {
   type TokenRequestKind,
 } from "../_shared/tokenCost.ts";
 import { executeClassifyAction } from "./classify.ts";
-import { type GuardrailOverride, postProcessCoachingAdvice } from "./postProcess.ts";
+import {
+  type GuardrailOverride,
+  hasExplicitUserQuestion,
+  isNegatedOrSkepticalDeloadQuestion,
+  postProcessCoachingAdvice,
+} from "./postProcess.ts";
 import {
   assembleCoachingPrompt,
   buildBoundedConversationContents,
@@ -126,6 +131,10 @@ async function executeCoachAction(
   onAttemptUsage?: (usage: AttemptTokenUsage) => void,
 ) {
   const allowPlanUpdate = shouldAllowPlanUpdate(dto.mode, dto.question);
+  const allowStartDeload =
+    dto.insights.deloadStatus !== "active" &&
+    hasExplicitUserQuestion(dto.question) &&
+    !isNegatedOrSkepticalDeloadQuestion(dto.question);
   const thinkingLevel = dto.mode === "planning" ? "medium" : "low";
   const maxOutputTokens = dto.mode === "planning" || allowPlanUpdate ? 8192 : 4096;
   const isPlanningTimeout =
@@ -139,7 +148,12 @@ async function executeCoachAction(
     models: COACHING_MODELS,
     contents,
     systemInstruction: buildSystemInstruction(dto.mode),
-    responseJsonSchema: createCoachingAdviceJsonSchema(dto.muscleGroups, dto.mode, allowPlanUpdate),
+    responseJsonSchema: createCoachingAdviceJsonSchema(
+      dto.muscleGroups,
+      dto.mode,
+      allowPlanUpdate,
+      allowStartDeload,
+    ),
     temperature: 0.7,
     topP: 0.9,
     thinkingConfig: { level: thinkingLevel, includeThoughts: false },
@@ -160,7 +174,12 @@ async function executeCoachAction(
     dto.insights.deloadStatus,
     completedSessionKeys,
     dto.activePlan,
-    { e1rm: dto.insights.e1rm, question: dto.question, overridesOut: guardrailOverrides },
+    {
+      e1rm: dto.insights.e1rm,
+      question: dto.question,
+      isInPostDeloadReentry: dto.insights.isInPostDeloadReentry,
+      overridesOut: guardrailOverrides,
+    },
   );
   if (guardrailOverrides.length > 0) {
     console.info("[ai-coach] guardrail_overrides", { count: guardrailOverrides.length });

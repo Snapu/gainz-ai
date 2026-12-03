@@ -1,5 +1,5 @@
 import { computed, getCurrentInstance, onMounted, ref } from "vue";
-import { TrainingPlan } from "@/modules/aiCoach/domain";
+import { type PlannedSession, TrainingPlan } from "@/modules/aiCoach/domain";
 import {
   formatTrainingPlanForShare,
   getAiErrorDescription,
@@ -8,6 +8,10 @@ import {
   useTrainingPlanStore,
 } from "@/modules/aiCoach/presentation";
 import { useBillingStore } from "@/modules/billing/presentation";
+import { useDeloadStore } from "@/modules/deload/presentation";
+import { useExerciseMuscleMapStore } from "@/modules/platform/presentation";
+import { projectDeloadWorkout } from "@/modules/trainingInsights/presentation";
+import { useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
 import { useToast } from "@/shared/presentation/composables/useToast";
 import { t } from "@/shared/presentation/i18n";
 
@@ -16,9 +20,34 @@ export function usePlanTabViewModel() {
   const chatStore = useCoachChatStore();
   const planStore = useTrainingPlanStore();
   const billingStore = useBillingStore();
+  const deloadStore = useDeloadStore();
+  const logsStore = useExerciseLogsStore();
+  const muscleMapStore = useExerciseMuscleMapStore();
   const { toast } = useToast();
 
   const activePlan = computed(() => planStore.activePlan);
+  const displayedSessions = computed<PlannedSession[]>(() => {
+    const plan = planStore.activePlan;
+    if (!plan) return [];
+    if (!deloadStore.active) return plan.sessions;
+    return plan.sessions.map((session) => ({
+      ...session,
+      exercises: projectDeloadWorkout(session.exercises, {
+        logs: logsStore.exerciseLogs,
+        excludeRanges: deloadStore.excludeRanges,
+        overrideMap: muscleMapStore.learnedMap,
+      }),
+    }));
+  });
+  const isDeloadActive = computed(() => deloadStore.active);
+  const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
+  const deloadEndsAt = computed(() => deloadStore.phase?.endsAt ?? null);
+  const deloadProgressPercent = computed(() => deloadStore.progressPercent ?? 0);
+  const canCompleteDeloadEarly = computed(() => deloadStore.canCompleteEarly);
+  const canExtendDeload = computed(() => deloadStore.canExtend);
+  const showPostDeloadTransition = computed(
+    () => deloadStore.showPostDeloadTransition && !deloadStore.active,
+  );
   const isLoading = computed(() => chatStore.isLoading);
   const showStarterBadge = computed<boolean>(
     () => billingStore.isFreeAllowance && billingStore.canUseCoach,
@@ -93,6 +122,32 @@ export function usePlanTabViewModel() {
     }
   }
 
+  function completeDeloadEarly() {
+    deloadStore.completeDeloadEarly();
+  }
+
+  function extendDeload() {
+    deloadStore.extendDeload();
+  }
+
+  function cancelDeload() {
+    deloadStore.cancelDeload();
+  }
+
+  function continueCurrentPlan() {
+    planStore.restartCycle();
+    deloadStore.dismissPostDeloadTransition();
+  }
+
+  async function buildNewMesocycle() {
+    deloadStore.dismissPostDeloadTransition();
+    await regeneratePlan();
+  }
+
+  function dismissPostDeloadTransition() {
+    deloadStore.dismissPostDeloadTransition();
+  }
+
   if (getCurrentInstance()) {
     onMounted(() => {
       orchestratorStore.initialize();
@@ -103,6 +158,7 @@ export function usePlanTabViewModel() {
     planStore,
     isLoading,
     activePlan,
+    displayedSessions,
     activeSessionIndex,
     showStarterBadge,
     starterRemainingCount,
@@ -114,5 +170,18 @@ export function usePlanTabViewModel() {
     isRegenerating,
     regeneratePlan,
     copyPlan,
+    isDeloadActive,
+    deloadDaysRemaining,
+    deloadEndsAt,
+    deloadProgressPercent,
+    canCompleteDeloadEarly,
+    canExtendDeload,
+    showPostDeloadTransition,
+    completeDeloadEarly,
+    extendDeload,
+    cancelDeload,
+    continueCurrentPlan,
+    buildNewMesocycle,
+    dismissPostDeloadTransition,
   };
 }

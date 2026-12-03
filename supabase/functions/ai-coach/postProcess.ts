@@ -1,3 +1,4 @@
+import type { BetaEvalGuardrailOverride } from "../_shared/betaEvalLog.ts";
 import type {
   CoachActionRequestDto,
   CoachingAdvice,
@@ -66,17 +67,12 @@ export function upcastLegacyExercise<
   return ex;
 }
 
-export interface GuardrailOverride {
-  exerciseName: string;
-  originalWeightKg: number;
-  clampedWeightKg: number;
-  action: string;
-  reasonCode: string;
-}
+export type GuardrailOverride = BetaEvalGuardrailOverride;
 
 export interface PostProcessContext {
   e1rm?: CoachActionRequestDto["insights"]["e1rm"];
   question?: string;
+  isInPostDeloadReentry?: boolean;
   overridesOut?: GuardrailOverride[];
 }
 
@@ -93,6 +89,51 @@ const SKEPTICAL_QUESTION_RE =
 const POLITE_REQUEST_RE =
   /\b(?:can|could|may|shall|kann|kannst|k[öo]nn(?:en|test|ten)|darf|wollen)\s+(?:i|we|you|ich|wir|du)\b/i;
 const NEGATION_REJECT_RE = /\b(?:not|don't|dont|never|no|nicht|kein\w*)\b/i;
+const DELOAD_TERM_RE = /\bdeload\w*\b/i;
+const STANDALONE_NEGATION_RE = /^(?:no|nope|nah|nein|nö)\b/i;
+const AUTOMATED_PLAN_QUESTION = "Please generate a new 2-week mesocycle plan.";
+
+/** Extracts the human-written prompt text from raw or assembled prompt strings, or null for automated turns. */
+export function extractHumanUserQuestion(content?: string | null): string | null {
+  if (!content) return null;
+  const trimmed = content.trim();
+  if (!trimmed || trimmed === "AI request" || trimmed === AUTOMATED_PLAN_QUESTION) {
+    return null;
+  }
+
+  if (
+    (trimmed.startsWith("# session\n") || trimmed.startsWith("# session\r\n")) &&
+    (/(?:^|\r?\n)(?:date|mode|phase|status):/m.test(trimmed) ||
+      /(?:^|\r?\n)# (?:workload|muscles|exercises|e1rm|today|program|events|history|logs|update|profile)/m.test(
+        trimmed,
+      ))
+  ) {
+    const match = trimmed.match(
+      /(?:^|\r?\n)# question\r?\n([\s\S]*?)(?=(?:\r?\n){1,2}# (?:workload|muscles|exercises|e1rm|update|plan|profile|goals|today|program|events|history|logs|\d+d|all)(?:\r?\n|$)|$)/,
+    );
+    if (!match?.[1]) return null;
+    const q = match[1].trim();
+    if (!q || q === "AI request" || q === AUTOMATED_PLAN_QUESTION) return null;
+    return q;
+  }
+
+  return trimmed;
+}
+
+/** True only when the turn carries an explicit athlete-written prompt/question (never automated turns). */
+export function hasExplicitUserQuestion(question?: string | null): boolean {
+  return extractHumanUserQuestion(question) !== null;
+}
+
+/** True when a user message rejects, negates, or questions starting a deload rather than consenting to it. */
+export function isNegatedOrSkepticalDeloadQuestion(question?: string | null): boolean {
+  const extracted = extractHumanUserQuestion(question);
+  if (!extracted) return false;
+  if (SKEPTICAL_QUESTION_RE.test(extracted) || STANDALONE_NEGATION_RE.test(extracted)) return true;
+  return extracted
+    .split(/[.!?;,\n]+/)
+    .some((clause) => DELOAD_TERM_RE.test(clause) && NEGATION_REJECT_RE.test(clause));
+}
 const EXACT_BODYWEIGHT_TARGET_RE = /^(?:bodyweight|bw|körpergewicht|eigengewicht|eigengew\.?)$/i;
 const WEIGHTED_BODYWEIGHT_TARGET_RE =
   /^(?:bodyweight|bw|körpergewicht|eigengewicht|eigengew\.?)\s*\+\s*(\d+(?:[.,]\d+)?)/i;
@@ -205,6 +246,8 @@ function clampRestSeconds(
 
 interface NormalizeExerciseContext {
   deloadStatus: DeloadStatus;
+  startingDeload: boolean;
+  isInPostDeloadReentry: boolean;
   progressionLookup: ReadonlyMap<string, ExerciseProgressionDto>;
   applyWeightClamp: boolean;
   question?: string;
@@ -269,7 +312,12 @@ function normalizeExerciseParameters<
   if (targetRpe != null) {
     targetRpe = Math.max(6, Math.min(10, Math.round(targetRpe * 2) / 2));
   } else if (ex.targetReps && !ex.targetDurationSeconds && !ex.targetDistanceMeters) {
-    targetRpe = ctx.deloadStatus === "active" ? 6.5 : 8.5;
+    targetRpe =
+      ctx.deloadStatus === "active" || ctx.startingDeload
+        ? 6.5
+        : ctx.isInPostDeloadReentry
+          ? 7.5
+          : 8.5;
   }
 
   let restSeconds = ex.restSeconds;
@@ -378,9 +426,31 @@ export function postProcessCoachingAdvice(
     delete cleaned.recommendedWorkout;
   }
 
+  let deloadStripReason:
+    | "active_deload"
+    | "unsolicited_start_deload"
+    | "negated_or_skeptical_deload"
+    | null = null;
   if (deloadStatus === "active") {
+    deloadStripReason = "active_deload";
+  } else if (!hasExplicitUserQuestion(context?.question)) {
+    deloadStripReason = "unsolicited_start_deload";
+  } else if (isNegatedOrSkepticalDeloadQuestion(context?.question)) {
+    deloadStripReason = "negated_or_skeptical_deload";
+  }
+
+  if (deloadStripReason) {
+    if (cleaned.startDeload === true) {
+      context?.overridesOut?.push({
+        kind: "deload_strip",
+        reasonCode: deloadStripReason,
+      });
+    }
     delete cleaned.startDeload;
   }
+
+  const startingDeload = cleaned.startDeload === true;
+  const isInPostDeloadReentry = context?.isInPostDeloadReentry === true;
 
   if (cleaned.trainingPlan?.sessions) {
     cleaned.trainingPlan.sessions = normalizePlanSessions(cleaned.trainingPlan.sessions).map(
@@ -389,6 +459,8 @@ export function postProcessCoachingAdvice(
         exercises: session.exercises.map((ex) =>
           normalizeExerciseParameters(ex, {
             deloadStatus,
+            startingDeload,
+            isInPostDeloadReentry,
             progressionLookup,
             applyWeightClamp: false,
           }),
@@ -417,6 +489,8 @@ export function postProcessCoachingAdvice(
     cleaned.recommendedWorkout = workoutExercises.map((ex) =>
       normalizeExerciseParameters(ex, {
         deloadStatus,
+        startingDeload,
+        isInPostDeloadReentry,
         progressionLookup,
         applyWeightClamp: true,
         question: context?.question,
