@@ -658,5 +658,33 @@ describe("buildBoundedConversationContents", () => {
     );
     expect(canceledPrompt).toContain("status: canceled");
     expect(canceledPrompt).not.toContain("ended: 2026-12-20");
+
+    const activeDay3Prompt = assembleCoachingPrompt(
+      createPromptDto({
+        insights: {
+          ...createPromptDto().insights,
+          deloadStatus: "active",
+          deloadEndsAt: "2026-11-18T10:00:00.000Z",
+          deloadTimeRemainingMs: 4 * 86_400_000,
+        },
+      }),
+    );
+    expect(activeDay3Prompt).toContain("targetEnd: 2026-11-18");
+    expect(activeDay3Prompt).toContain("daysLeft: 4");
+    expect(activeDay3Prompt).not.toContain("ended:");
+
+    const activeDay9Prompt = assembleCoachingPrompt(
+      createPromptDto({
+        insights: {
+          ...createPromptDto().insights,
+          deloadStatus: "active",
+          deloadEndsAt: "2026-11-18T10:00:00.000Z",
+          deloadTimeRemainingMs: 0,
+        },
+      }),
+    );
+    expect(activeDay9Prompt).toContain("targetReached: true");
+    expect(activeDay9Prompt).not.toContain("ended:");
+    expect(activeDay9Prompt).not.toContain("daysLeft: 0");
   });
 });

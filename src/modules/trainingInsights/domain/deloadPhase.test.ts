@@ -1,21 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   canCompleteDeloadEarly,
-  canExtendDeload,
   completeDeloadEarly,
   createDeloadPhase,
   DELOAD_DURATION_MS,
   DELOAD_MAX_DURATION_MS,
+  deloadCurrentDay,
   deloadDaysRemaining,
   deloadProgressPercent,
-  extendDeloadPhase,
   getClosedDeloadWindows,
   getDaysSinceDeloadEnd,
   getDeloadExcludeRanges,
   getDeloadStatus,
+  getDeloadTargetEndsAt,
   getLastCompletedDeloadPhase,
   getLatestDeloadPhase,
   isDeloadActive,
+  isDeloadReadyToComplete,
   isInPostDeloadReentry,
   isTimestampDuringActiveDeload,
 } from "./deloadPhase";
@@ -28,11 +29,12 @@ function makePhase(offsetFromNowMs = 0) {
 }
 
 describe("createDeloadPhase", () => {
-  it("sets endsAt exactly 7 days after startedAt", () => {
+  it("sets endsAt to 14-day hard-cap safety net while 7-day target stays derived", () => {
     const now = new Date("2026-01-01T10:00:00Z");
     const phase = createDeloadPhase(3, ["volumeSpike"], now);
     const ms = new Date(phase.endsAt).getTime() - new Date(phase.startedAt).getTime();
-    expect(ms).toBe(DELOAD_DURATION_MS);
+    expect(ms).toBe(DELOAD_MAX_DURATION_MS);
+    expect(getDeloadTargetEndsAt(phase).getTime() - now.getTime()).toBe(DELOAD_DURATION_MS);
   });
 
   it("serialises triggeredBy", () => {
@@ -47,7 +49,7 @@ describe("createDeloadPhase", () => {
   });
 });
 
-describe("lifecycle helpers (early complete, extend, re-entry, excludeRanges)", () => {
+describe("lifecycle helpers (early complete, ready-to-complete, re-entry, excludeRanges)", () => {
   const baseNow = new Date("2026-05-10T12:00:00.000Z");
 
   it("enforces 72h minimum washout for early completion and cancels earlier exits", () => {
@@ -68,29 +70,38 @@ describe("lifecycle helpers (early complete, extend, re-entry, excludeRanges)", 
     expect(earlyComplete.canceledAt).toBeUndefined();
   });
 
-  it("extends active deload by +3 days on any active day up to 14d ceiling", () => {
+  it("stays active past Day 7 with isDeloadReadyToComplete until confirmed or 14d hard-cap", () => {
     const phase = createDeloadPhase(0, ["manual"], baseNow);
-    expect(canExtendDeload(phase, baseNow)).toBe(true);
+    const day6 = new Date(baseNow.getTime() + 6 * DAY);
+    const day8 = new Date(baseNow.getTime() + 8 * DAY);
+    const day14 = new Date(baseNow.getTime() + 14 * DAY);
 
-    const ext1 = extendDeloadPhase(phase, baseNow); // 10d
-    expect(new Date(ext1.endsAt).getTime() - baseNow.getTime()).toBe(10 * DAY);
-    expect(canExtendDeload(ext1, baseNow)).toBe(true);
+    expect(isDeloadActive(phase, day6)).toBe(true);
+    expect(isDeloadReadyToComplete(phase, day6)).toBe(false);
+    expect(deloadCurrentDay(phase, day6)).toBe(7);
 
-    const ext2 = extendDeloadPhase(ext1, baseNow); // 13d
-    expect(new Date(ext2.endsAt).getTime() - baseNow.getTime()).toBe(13 * DAY);
-    expect(canExtendDeload(ext2, baseNow)).toBe(true);
+    expect(isDeloadActive(phase, day8)).toBe(true);
+    expect(isDeloadReadyToComplete(phase, day8)).toBe(true);
+    expect(deloadCurrentDay(phase, day8)).toBe(9);
+    expect(deloadDaysRemaining(phase, day8)).toBe(0);
+    expect(deloadProgressPercent(phase, day8)).toBe(100);
 
-    const ext3 = extendDeloadPhase(ext2, baseNow); // capped at 14d
-    expect(new Date(ext3.endsAt).getTime() - baseNow.getTime()).toBe(DELOAD_MAX_DURATION_MS);
-    expect(canExtendDeload(ext3, baseNow)).toBe(false);
+    // Athlete confirms completion on Day 8 -> immediately completed
+    const confirmed = completeDeloadEarly(phase, day8);
+    expect(getDeloadStatus(confirmed, day8)).toBe("completed");
+    expect(isDeloadReadyToComplete(confirmed, day8)).toBe(false);
+
+    // Unconfirmed reaches 14d hard-cap safety net
+    expect(getDeloadStatus(phase, day14)).toBe("completed");
+    expect(isDeloadReadyToComplete(phase, day14)).toBe(false);
   });
 
   it("excludes only active/completed phases and tracks post-deload 7d re-entry window", () => {
-    const completed = createDeloadPhase(
-      4,
-      ["performanceDecline"],
-      new Date(baseNow.getTime() - 10 * DAY),
-    ); // ended 3d ago
+    const start10dAgo = new Date(baseNow.getTime() - 10 * DAY);
+    const completed = {
+      ...createDeloadPhase(4, ["performanceDecline"], start10dAgo),
+      endsAt: new Date(start10dAgo.getTime() + DELOAD_DURATION_MS).toISOString(), // ended 3d ago
+    };
     const canceled = {
       ...createDeloadPhase(2, ["manual"], new Date(baseNow.getTime() - 1 * DAY)),
       canceledAt: baseNow.toISOString(),
@@ -117,13 +128,13 @@ describe("getDeloadStatus", () => {
     expect(getDeloadStatus(null)).toBe("none");
   });
 
-  it("returns 'active' within the 7-day window", () => {
+  it("returns 'active' within the active window before hard-cap endsAt", () => {
     const phase = makePhase(-DAY); // started 1 day ago
     expect(getDeloadStatus(phase)).toBe("active");
   });
 
   it("returns 'completed' after endsAt", () => {
-    const phase = makePhase(-8 * DAY); // started 8 days ago → already past endsAt
+    const phase = makePhase(-15 * DAY); // started 15 days ago -> past 14d hard cap
     expect(getDeloadStatus(phase)).toBe("completed");
   });
 
@@ -139,7 +150,7 @@ describe("isDeloadActive", () => {
   });
 
   it("returns false after completion", () => {
-    expect(isDeloadActive(makePhase(-8 * DAY))).toBe(false);
+    expect(isDeloadActive(makePhase(-15 * DAY))).toBe(false);
   });
 
   it("returns false on cancel", () => {
@@ -151,18 +162,18 @@ describe("isDeloadActive", () => {
 describe("deloadDaysRemaining", () => {
   it("returns null when not active", () => {
     expect(deloadDaysRemaining(null)).toBeNull();
-    expect(deloadDaysRemaining(makePhase(-8 * DAY))).toBeNull();
+    expect(deloadDaysRemaining(makePhase(-15 * DAY))).toBeNull();
   });
 
-  it("returns ceiling of remaining ms as days", () => {
-    // Started 1 day ago → ~6 days remain
+  it("returns ceiling of remaining ms toward 7-day target", () => {
+    // Started 1 day ago -> ~6 days remain until 7-day target
     const result = deloadDaysRemaining(makePhase(-DAY));
     expect(result).toBeGreaterThanOrEqual(5);
     expect(result).toBeLessThanOrEqual(7);
   });
 
-  it("returns 1 on the last day", () => {
-    // Started 6.5 days ago → ~0.5 days remain → ceil = 1
+  it("returns 1 on Day 7 before target ends", () => {
+    // Started 6.5 days ago -> ~0.5 days remain -> ceil = 1
     const phase = makePhase(-6.5 * DAY);
     const result = deloadDaysRemaining(phase);
     expect(result).toBe(1);
@@ -174,7 +185,7 @@ describe("deloadProgressPercent", () => {
     expect(deloadProgressPercent(null)).toBeNull();
   });
 
-  it("returns ~14% after 1 day of a 7-day deload", () => {
+  it("returns ~14% after 1 day of a 7-day target", () => {
     const phase = makePhase(-DAY);
     const pct = deloadProgressPercent(phase);
     expect(pct).toBeGreaterThanOrEqual(13);
@@ -189,13 +200,11 @@ describe("deloadProgressPercent", () => {
   });
 
   it("clamps to 100 at completion time", () => {
-    const phase = makePhase(-8 * DAY); // completed — but we pass the exact endsAt time
+    const phase = makePhase(-15 * DAY); // completed — test right before 14d hard-cap
     const end = new Date(phase.endsAt);
-    // At the endsAt boundary it's still "active" per our logic check, so test at endsAt - 1ms
     const atEnd = new Date(end.getTime() - 1);
     const pct = deloadProgressPercent(phase, atEnd);
-    expect(pct).toBeLessThanOrEqual(100);
-    expect(pct).toBeGreaterThan(99);
+    expect(pct).toBe(100);
   });
 });
 

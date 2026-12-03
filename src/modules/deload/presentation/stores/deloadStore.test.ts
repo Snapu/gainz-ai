@@ -113,7 +113,7 @@ describe("useDeloadStore", () => {
     expect(store.phase?.startedAt).toBe("2026-02-01T00:00:00.000Z");
   });
 
-  it("supports lifecycle actions: start, extend, complete/cancel, snooze, and preserves prior completed history", () => {
+  it("supports lifecycle actions: start, ready-to-complete past Day 7, complete/cancel, snooze, and preserves prior completed history", () => {
     const repository = { id: "repo" };
     createRepositoryMock.mockReturnValue(repository);
     getDocMock.mockReturnValue({ id: "doc" });
@@ -137,17 +137,46 @@ describe("useDeloadStore", () => {
     expect(store.isCheckInSnoozed).toBe(false);
     expect(store.phase?.triggeredBy).toEqual(["manual"]);
     expect(store.canCompleteEarly).toBe(false);
-    expect(store.canExtend).toBe(true);
-
-    store.extendDeload();
-    expect(store.daysRemaining).toBeGreaterThanOrEqual(10);
-    expect(store.daysRemaining).toBeLessThanOrEqual(11);
+    expect(store.isReadyToComplete).toBe(false);
+    expect(store.currentDay).toBe(1);
+    expect(store.daysRemaining).toBe(7);
 
     // Cancel < 72h preserves the earlier completed row in history
     store.cancelDeload();
     expect(store.status).toBe("canceled");
     expect(store.history).toHaveLength(2);
     expect(store.lastCompletedPhase).not.toBeNull();
+  });
+
+  it("stays active past Day 7 with isReadyToComplete=true until confirmed or 14d hard-cap", () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date("2026-05-24T10:00:00.000Z");
+      vi.setSystemTime(new Date(start.getTime() + 8 * 86_400_000)); // Day 9
+      setActivePinia(createPinia());
+      const store = useDeloadStore();
+      store.history = [
+        {
+          startedAt: start.toISOString(),
+          endsAt: new Date(start.getTime() + 14 * 86_400_000).toISOString(),
+          fatigueRiskScore: 4,
+          triggeredBy: ["sustainedHighRpe"],
+        },
+      ];
+
+      expect(store.active).toBe(true);
+      expect(store.isReadyToComplete).toBe(true);
+      expect(store.currentDay).toBe(9);
+      expect(store.daysRemaining).toBe(0);
+      expect(store.progressPercent).toBe(100);
+
+      store.completeDeloadEarly();
+      expect(store.active).toBe(false);
+      expect(store.status).toBe("completed");
+      expect(store.showPostDeloadTransition).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("synchronizes reactive clock immediately on completeDeloadEarly inside the 60s tick window", () => {

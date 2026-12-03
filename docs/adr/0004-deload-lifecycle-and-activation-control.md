@@ -27,8 +27,8 @@ Consistent athletes training steadily near `MAV` or `MRV` never triggered a delo
 ## 3. Decision
 
 1. **Append-Only Multi-Row `DeloadPhase` Persistence**:
-   - `startDeload` appends a new row to the `DeloadPhase` sheet using the existing columns (`startedAt`, `endsAt`, `fatigueRiskScore`, `triggeredBy`, `canceledAt`), overwriting any legacy blank `rows[0]` written by `serialize(null)`.
-   - `completeDeloadEarly` (`canCompleteDeloadEarly(phase, now)` requiring `elapsedMs >= 3 * 86_400_000` / `>= 72h` for physiological washout; earlier exits become `canceled`), `cancelDeload`, and `extendDeload` (+3d up to 14 total days, available on any active day) update the matching latest row in-place by `startedAt` (upsert-by-`startedAt` prevents duplicate rows on edits or retries).
+   - `startDeload` appends a new row to the `DeloadPhase` sheet using the existing columns (`startedAt`, `endsAt`, `fatigueRiskScore`, `triggeredBy`, `canceledAt`), overwriting any legacy blank `rows[0]` written by `serialize(null)`. New phases store `startedAt + 14d` (`DELOAD_MAX_DURATION_MS`) in `endsAt` as a safety-net hard cap while targeting 7 days (`getDeloadTargetEndsAt`).
+   - Instead of expiring silently after 7 days or offering an awkward mid-deload "+3d extend" button, reaching Day 7 flips the phase into a UI **Ready to Complete** state (`isDeloadReadyToComplete`) so the athlete confirms completion when recovered — or simply continues deloading up to the 14-day safety cap. `completeDeloadEarly` (`canCompleteDeloadEarly(phase, now)` requiring `elapsedMs >= 3 * 86_400_000` / `>= 72h` for physiological washout; earlier exits become `canceled`) and `cancelDeload` update the matching latest row in-place by `startedAt` (upsert-by-`startedAt` prevents duplicate rows on edits or retries).
    - `loadDeloadPhase` returns the full `DeloadPhase[]` history so `getDeloadExcludeRanges(history)` exposes only `active` and `completed` phases (never `canceled` phases) for `e1rm`, `acwr`, `volumeLandmarks`, `fatigueDetection`, and `progression`, with same-day guards preserving sets logged after `range.end`.
 
 2. **Log-Derived Active-Week & Break Counting (No `events` Coupling)**:

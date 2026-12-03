@@ -252,17 +252,20 @@ export const en = {
   },
   deload: {
     activeTitle: "Deload Week Active",
-    daysRemaining: "{days}d remaining (Ends {date})",
+    daysRemaining: "{days}d left (7-day target: {date})",
+    readyToCompleteTitle: "Deload Goal Reached · Day {day}",
+    readyToCompleteDesc:
+      "7 days completed. Confirm to finish and return to normal targets — or keep deloading if you still feel fatigued (auto-ends after 14 days).",
+    completeButton: "Complete Deload",
     endButton: "End Deload",
     endSheetTitle: "End Deload Early?",
     endSheetEarlySubtitle:
       "Under 72h elapsed. Canceling discards this deload and keeps your current week streak intact.",
     endSheetCompleteSubtitle:
-      "At least 72h washout completed. You can mark it complete now, extend by 3 days, or discard it.",
+      "At least 72h of deload reached. Complete it now to start Week 1 re-entry, or discard it.",
     completeNow: "Complete deload now",
     cancelDeload: "Cancel deload",
     discardDeload: "Discard deload",
-    extend3Days: "Extend +3 days",
     keepDeloading: "Keep deloading",
     reactiveAlertTitle: "Deload Recommended (High Fatigue)",
     reactiveAlertDesc: "Performance decline or recovery strain detected across muscle groups.",

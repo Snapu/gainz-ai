@@ -12,13 +12,12 @@ const routerPushMock = vi.fn();
 const startDeloadMock = vi.fn();
 const snoozeDeloadCheckInMock = vi.fn();
 const completeDeloadEarlyMock = vi.fn();
-const extendDeloadMock = vi.fn();
 const cancelDeloadMock = vi.fn();
 const dismissPostDeloadTransitionMock = vi.fn();
 
 const mockDeloadActive = ref(false);
 const mockCanCompleteEarly = ref(false);
-const mockCanExtend = ref(true);
+const mockIsReadyToComplete = ref(false);
 const mockShowPostDeloadTransition = ref(false);
 const mockCanUseCoach = ref(true);
 
@@ -77,9 +76,10 @@ vi.mock("@/modules/deload/presentation", () => ({
     get canCompleteEarly() {
       return mockCanCompleteEarly.value;
     },
-    get canExtend() {
-      return mockCanExtend.value;
+    get isReadyToComplete() {
+      return mockIsReadyToComplete.value;
     },
+    currentDay: 1,
     get showPostDeloadTransition() {
       return mockShowPostDeloadTransition.value;
     },
@@ -88,7 +88,6 @@ vi.mock("@/modules/deload/presentation", () => ({
     startDeload: startDeloadMock,
     snoozeDeloadCheckIn: snoozeDeloadCheckInMock,
     completeDeloadEarly: completeDeloadEarlyMock,
-    extendDeload: extendDeloadMock,
     cancelDeload: cancelDeloadMock,
     dismissPostDeloadTransition: dismissPostDeloadTransitionMock,
   }),
@@ -199,7 +198,7 @@ describe("useInsightsTabViewModel", () => {
     mockMetricsLoading.value = true;
     mockDeloadActive.value = false;
     mockCanCompleteEarly.value = false;
-    mockCanExtend.value = true;
+    mockIsReadyToComplete.value = false;
     mockShowPostDeloadTransition.value = false;
     mockCanUseCoach.value = true;
     mockFatigueShouldDeload.value = false;

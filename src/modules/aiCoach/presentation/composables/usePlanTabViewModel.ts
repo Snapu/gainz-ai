@@ -41,10 +41,11 @@ export function usePlanTabViewModel() {
   });
   const isDeloadActive = computed(() => deloadStore.active);
   const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
-  const deloadEndsAt = computed(() => deloadStore.phase?.endsAt ?? null);
+  const deloadEndsAt = computed(() => deloadStore.targetEndsAt);
   const deloadProgressPercent = computed(() => deloadStore.progressPercent ?? 0);
+  const deloadCurrentDay = computed(() => deloadStore.currentDay);
+  const isDeloadReadyToComplete = computed(() => deloadStore.isReadyToComplete);
   const canCompleteDeloadEarly = computed(() => deloadStore.canCompleteEarly);
-  const canExtendDeload = computed(() => deloadStore.canExtend);
   const showPostDeloadTransition = computed(
     () => deloadStore.showPostDeloadTransition && !deloadStore.active,
   );
@@ -126,10 +127,6 @@ export function usePlanTabViewModel() {
     deloadStore.completeDeloadEarly();
   }
 
-  function extendDeload() {
-    deloadStore.extendDeload();
-  }
-
   function cancelDeload() {
     deloadStore.cancelDeload();
   }
@@ -174,11 +171,11 @@ export function usePlanTabViewModel() {
     deloadDaysRemaining,
     deloadEndsAt,
     deloadProgressPercent,
+    deloadCurrentDay,
+    isDeloadReadyToComplete,
     canCompleteDeloadEarly,
-    canExtendDeload,
     showPostDeloadTransition,
     completeDeloadEarly,
-    extendDeload,
     cancelDeload,
     continueCurrentPlan,
     buildNewMesocycle,

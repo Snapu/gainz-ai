@@ -18,8 +18,9 @@ const activePlanRef = ref<TrainingPlan | null>(samplePlan);
 const isDeloadActiveRef = ref(false);
 const deloadDaysRemainingRef = ref(0);
 const deloadProgressPercentRef = ref(0);
+const deloadCurrentDayRef = ref(1);
+const isDeloadReadyToCompleteRef = ref(false);
 const canCompleteDeloadEarlyRef = ref(false);
-const canExtendDeloadRef = ref(true);
 const showPostDeloadTransitionRef = ref(false);
 
 const mockPlanVm = {
@@ -41,11 +42,11 @@ const mockPlanVm = {
   deloadDaysRemaining: deloadDaysRemainingRef,
   deloadEndsAt: ref<Date | null>(null),
   deloadProgressPercent: deloadProgressPercentRef,
+  deloadCurrentDay: deloadCurrentDayRef,
+  isDeloadReadyToComplete: isDeloadReadyToCompleteRef,
   canCompleteDeloadEarly: canCompleteDeloadEarlyRef,
-  canExtendDeload: canExtendDeloadRef,
   showPostDeloadTransition: showPostDeloadTransitionRef,
   completeDeloadEarly: vi.fn(),
-  extendDeload: vi.fn(),
   cancelDeload: vi.fn(),
   continueCurrentPlan: vi.fn(),
   buildNewMesocycle: vi.fn(),
@@ -60,7 +61,7 @@ vi.mock("@/modules/aiCoach/presentation", () => ({
 
 vi.mock("@/modules/deload/presentation", () => ({
   DeloadEndSheet: defineComponent({
-    props: ["open", "canCompleteEarly", "canExtend"],
+    props: ["open", "canCompleteEarly"],
     template: '<div data-testid="deload-end-sheet" />',
   }),
 }));
@@ -216,6 +217,34 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
       mockPlanVm.isLoading.value = false;
       mockPlanVm.isPollingCheckout.value = false;
       overlapMount.unmount();
+    }
+  });
+
+  it("renders Ready-to-Complete banner on Day 7+ with 1-tap complete and discard actions", () => {
+    setLocale("en");
+    isDeloadActiveRef.value = true;
+    isDeloadReadyToCompleteRef.value = true;
+    deloadCurrentDayRef.value = 9;
+    mockPlanVm.completeDeloadEarly.mockClear();
+
+    const mounted = mountPlanTab();
+    try {
+      const readyBanner = mounted.host.querySelector('[data-testid="plan-deload-ready-banner"]');
+      expect(readyBanner).not.toBeNull();
+      expect(readyBanner?.textContent).toContain("Day 9");
+      expect(mounted.host.querySelector('[data-testid="plan-discard-deload-btn"]')).not.toBeNull();
+
+      const completeBtn = mounted.host.querySelector<HTMLButtonElement>(
+        '[data-testid="plan-complete-deload-btn"]',
+      );
+      expect(completeBtn).not.toBeNull();
+      completeBtn?.click();
+      expect(mockPlanVm.completeDeloadEarly).toHaveBeenCalledTimes(1);
+    } finally {
+      isDeloadActiveRef.value = false;
+      isDeloadReadyToCompleteRef.value = false;
+      deloadCurrentDayRef.value = 1;
+      mounted.unmount();
     }
   });
 });

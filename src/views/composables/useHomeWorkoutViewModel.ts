@@ -205,9 +205,10 @@ export function useHomeWorkoutViewModel() {
   const isDeloadActive = computed(() => deloadStore.active);
   const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
   const deloadProgressPercent = computed(() => deloadStore.progressPercent ?? 0);
-  const deloadEndsAt = computed(() => deloadStore.phase?.endsAt ?? null);
+  const deloadEndsAt = computed(() => deloadStore.targetEndsAt);
+  const deloadCurrentDay = computed(() => deloadStore.currentDay);
+  const isDeloadReadyToComplete = computed(() => deloadStore.isReadyToComplete);
   const canCompleteDeloadEarly = computed(() => deloadStore.canCompleteEarly);
-  const canExtendDeload = computed(() => deloadStore.canExtend);
 
   const deloadRecommendationKind = computed(() => {
     if (isDeloadPromptDismissed.value) return null;
@@ -243,10 +244,6 @@ export function useHomeWorkoutViewModel() {
 
   function completeDeloadEarly() {
     deloadStore.completeDeloadEarly();
-  }
-
-  function extendDeload() {
-    deloadStore.extendDeload();
   }
 
   function cancelDeload() {
@@ -585,8 +582,9 @@ export function useHomeWorkoutViewModel() {
     deloadDaysRemaining,
     deloadProgressPercent,
     deloadEndsAt,
+    deloadCurrentDay,
+    isDeloadReadyToComplete,
     canCompleteDeloadEarly,
-    canExtendDeload,
     deloadRecommendationKind,
     accumulatedWeeks,
     thresholdWeeks,
@@ -596,7 +594,6 @@ export function useHomeWorkoutViewModel() {
     snoozeDeloadFromHome,
     dismissDeloadPrompt,
     completeDeloadEarly,
-    extendDeload,
     cancelDeload,
     continueCurrentPlanFromTransition,
     buildNewMesocycleWithCoach,

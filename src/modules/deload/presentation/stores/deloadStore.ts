@@ -13,23 +13,24 @@ import { retryOnAuthError } from "@/modules/auth/presentation";
 import { loadDeloadPhase, saveDeloadPhase } from "@/modules/deload/application";
 import {
   canCompleteDeloadEarly,
-  canExtendDeload,
   completeDeloadEarly as completeDeloadEarlyPhase,
   createDeloadPhase,
   DELOAD_SNOOZE_MS,
   type DeloadExcludeRange,
   type DeloadPhase,
   type DeloadStatus,
+  deloadCurrentDay,
   deloadDaysRemaining,
   deloadProgressPercent,
-  extendDeloadPhase,
   getClosedDeloadWindows,
   getDaysSinceDeloadEnd,
   getDeloadExcludeRanges,
   getDeloadStatus,
+  getDeloadTargetEndsAt,
   getLastCompletedDeloadPhase,
   getLatestDeloadPhase,
   isDeloadActive,
+  isDeloadReadyToComplete,
   isInPostDeloadReentry,
   isTimestampDuringActiveDeload,
 } from "@/modules/deload/domain";
@@ -61,8 +62,12 @@ export const useDeloadStore = defineStore("deload", () => {
   const active = computed(() => isDeloadActive(phase.value, now.value));
   const daysRemaining = computed(() => deloadDaysRemaining(phase.value, now.value));
   const progressPercent = computed(() => deloadProgressPercent(phase.value, now.value));
+  const targetEndsAt = computed(() =>
+    phase.value ? getDeloadTargetEndsAt(phase.value).toISOString() : null,
+  );
+  const currentDay = computed(() => deloadCurrentDay(phase.value, now.value) ?? 1);
+  const isReadyToComplete = computed(() => isDeloadReadyToComplete(phase.value, now.value));
   const canCompleteEarly = computed(() => canCompleteDeloadEarly(phase.value, now.value));
-  const canExtend = computed(() => canExtendDeload(phase.value, now.value));
   const lastCompletedPhase = computed(() => getLastCompletedDeloadPhase(history.value, now.value));
   const isPostDeloadReentry = computed(() => isInPostDeloadReentry(history.value, now.value));
   const daysSinceDeloadEnd = computed(() => getDaysSinceDeloadEnd(history.value, now.value));
@@ -151,14 +156,6 @@ export const useDeloadStore = defineStore("deload", () => {
     replacePhaseInHistory(updated);
   }
 
-  function extendDeload(): void {
-    const current = new Date();
-    now.value = current;
-    if (!phase.value || !canExtendDeload(phase.value, current)) return;
-    const updated = extendDeloadPhase(phase.value, current);
-    replacePhaseInHistory(updated);
-  }
-
   function snoozeDeloadCheckIn(): void {
     const current = new Date();
     now.value = current;
@@ -208,8 +205,10 @@ export const useDeloadStore = defineStore("deload", () => {
     active,
     daysRemaining,
     progressPercent,
+    targetEndsAt,
+    currentDay,
+    isReadyToComplete,
     canCompleteEarly,
-    canExtend,
     lastCompletedPhase,
     isPostDeloadReentry,
     daysSinceDeloadEnd,
@@ -223,7 +222,6 @@ export const useDeloadStore = defineStore("deload", () => {
     startDeload,
     cancelDeload,
     completeDeloadEarly,
-    extendDeload,
     snoozeDeloadCheckIn,
     dismissPostDeloadTransition,
     load,

@@ -46,8 +46,9 @@ const {
   deloadDaysRemaining,
   deloadProgressPercent,
   deloadEndsAt,
+  deloadCurrentDay,
+  isDeloadReadyToComplete,
   canCompleteDeloadEarly,
-  canExtendDeload,
   deloadRecommendationKind,
   accumulatedWeeks,
   thresholdWeeks,
@@ -56,7 +57,6 @@ const {
   snoozeDeloadFromHome,
   dismissDeloadPrompt,
   completeDeloadEarly,
-  extendDeload,
   cancelDeload,
   continueCurrentPlanFromTransition,
   buildNewMesocycleWithCoach,
@@ -317,9 +317,45 @@ onActivated(() => {
 
       <!-- TODAY'S WORKOUT SECTION -->
       <section v-else class="w-full max-w-2xl mx-auto px-4 pb-6 flex flex-col gap-5">
-        <!-- Slim Active Deload Strip (outside stickyHeaderRef to preserve scroll offsets) -->
+        <!-- Active Deload Banner / Ready-to-Complete Confirmation (outside stickyHeaderRef) -->
         <div
-          v-if="isDeloadActive"
+          v-if="isDeloadActive && isDeloadReadyToComplete"
+          data-testid="home-deload-ready-banner"
+          class="mt-2 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-2"
+        >
+          <div class="min-w-0">
+            <p class="text-micro text-emerald-400 font-bold uppercase tracking-wider">
+              {{ t("deload.readyToCompleteTitle", { day: deloadCurrentDay }) }}
+            </p>
+            <p class="text-xs font-medium text-foreground/80 mt-0.5">
+              {{ t("deload.readyToCompleteDesc") }}
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <UiButton
+              variant="default"
+              size="xs"
+              data-testid="home-complete-deload-btn"
+              class="active:scale-95"
+              @click="completeDeloadEarly"
+            >
+              {{ t("deload.completeButton") }}
+            </UiButton>
+            <UiButton
+              variant="ghost"
+              size="xs"
+              data-testid="home-discard-deload-btn"
+              class="text-muted-foreground active:scale-95"
+              @click="isEndDeloadSheetOpen = true"
+            >
+              {{ t("deload.discardDeload") }}
+            </UiButton>
+          </div>
+          <p class="text-xs font-medium text-muted-foreground">{{ t("deload.overlayNote") }}</p>
+        </div>
+
+        <div
+          v-else-if="isDeloadActive"
           data-testid="home-deload-banner"
           class="mt-2 rounded-xl border border-orange-500/20 bg-orange-500/10 p-3 flex flex-col gap-2"
         >
@@ -687,10 +723,8 @@ onActivated(() => {
     <DeloadEndSheet
       v-model:open="isEndDeloadSheetOpen"
       :can-complete-early="canCompleteDeloadEarly"
-      :can-extend="canExtendDeload"
       @complete-early="completeDeloadEarly"
       @cancel-deload="cancelDeload"
-      @extend="extendDeload"
     />
   </div>
 </template>

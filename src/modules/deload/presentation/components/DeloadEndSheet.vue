@@ -6,14 +6,12 @@ import { t } from "@/shared/presentation/i18n";
 defineProps<{
   open: boolean;
   canCompleteEarly: boolean;
-  canExtend: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "update:open", val: boolean): void;
   (e: "completeEarly"): void;
   (e: "cancelDeload"): void;
-  (e: "extend"): void;
 }>();
 
 function close() {
@@ -27,11 +25,6 @@ function handleCompleteEarly() {
 
 function handleCancelDeload() {
   emit("cancelDeload");
-  close();
-}
-
-function handleExtend() {
-  emit("extend");
   close();
 }
 </script>
@@ -53,16 +46,6 @@ function handleExtend() {
         @click="handleCompleteEarly"
       >
         {{ t("deload.completeNow") }}
-      </UiButton>
-
-      <UiButton
-        v-if="canExtend"
-        variant="secondary"
-        size="default"
-        class="w-full rounded-xl active:scale-95"
-        @click="handleExtend"
-      >
-        {{ t("deload.extend3Days") }}
       </UiButton>
 
       <UiButton

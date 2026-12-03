@@ -258,17 +258,20 @@ export const de: MessageSchema = {
   },
   deload: {
     activeTitle: "Deload-Woche aktiv",
-    daysRemaining: "noch {days} T. (endet am {date})",
+    daysRemaining: "noch {days} T. (7-Tage-Ziel: {date})",
+    readyToCompleteTitle: "Deload-Ziel erreicht · Tag {day}",
+    readyToCompleteDesc:
+      "7 Tage absolviert. Bestätige zum Beenden für normale Trainingsziele — oder deload weiter, falls du noch Erholung brauchst (Auto-Ende nach 14 Tagen).",
+    completeButton: "Deload abschließen",
     endButton: "Deload beenden",
     endSheetTitle: "Deload vorzeitig beenden?",
     endSheetEarlySubtitle:
       "Weniger als 72 Std. vergangen. Abbrechen verwirft diesen Deload und behält deine aktuelle Wochenserie bei.",
     endSheetCompleteSubtitle:
-      "Mindestens 72 Std. Entlastung erreicht. Du kannst den Deload jetzt abschließen, um 3 Tage verlängern oder verwerfen.",
+      "Mindestens 72 Std. Entlastung erreicht. Schließe den Deload jetzt für Woche-1-Wiedereinstieg ab oder verwirf ihn.",
     completeNow: "Deload jetzt abschließen",
     cancelDeload: "Deload abbrechen",
     discardDeload: "Deload verwerfen",
-    extend3Days: "Um +3 Tage verlängern",
     keepDeloading: "Weiter deloaden",
     reactiveAlertTitle: "Deload empfohlen (hohe Ermüdung)",
     reactiveAlertDesc: "Leistungsabfall oder hohe Belastung über mehrere Muskelgruppen erkannt.",

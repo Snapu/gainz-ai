@@ -26,6 +26,7 @@ import {
   getDaysSinceDeloadEnd,
   getDeloadExcludeRanges,
   getDeloadStatus,
+  getDeloadTargetEndsAt,
   getLatestDeloadPhase,
   isDeloadActive,
   isInPostDeloadReentry,
@@ -163,10 +164,14 @@ export function calculateTrainingInsights(
   });
   const systemicPhase = derivePhase(acwr, fatigue.shouldDeload, deloadStatus, muscleGroups);
 
-  const deloadEndsAt = phase?.endsAt ?? null;
+  const deloadEndsAt = phase
+    ? deloadActive
+      ? getDeloadTargetEndsAt(phase).toISOString()
+      : phase.endsAt
+    : null;
   const deloadTimeRemainingMs =
     deloadActive && phase
-      ? Math.max(0, new Date(phase.endsAt).getTime() - targetDate.getTime())
+      ? Math.max(0, getDeloadTargetEndsAt(phase).getTime() - targetDate.getTime())
       : null;
 
   const deloadTriggerSnapshot =

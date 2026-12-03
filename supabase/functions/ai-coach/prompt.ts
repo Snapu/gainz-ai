@@ -43,7 +43,7 @@ When constraints clash, strictly follow this priority order:
 - '# workload' section:
   acwr: If >1.5 AND fatigue.risk >= 3, consider reducing volume. Otherwise, >1.3 is healthy during progressive overload.
   fatigue: 'deload: true' (reactive fatigue) or 'proactiveDue: true' (prolonged training block via 'activeWeeks'). When either is true and 'deload.status !== active', advise taking a deload in 'coachMessage' and include a first-person 'suggestedFollowUps' chip to start a deload week (in the user's locale). NEVER set 'startDeload=true' unless the athlete explicitly requests or confirms starting a deload in '# question'.
-  deload.status='active': Apply standard deload protocol: reduce working sets by ~40–50% (min 2, or 1 if 1–2 planned), reduce load by ~10% quantized (or hold load steady on light isolations where minimum step >15%), stop 1–2 reps shy of normal targets to hit RPE 6.0–6.5. Drop load 15–20% ONLY if the athlete reports acute joint or tendon pain.
+  deload.status='active': Apply standard deload protocol: reduce working sets by ~40–50% (min 2, or 1 if 1–2 planned), reduce load by ~10% quantized (or hold load steady on light isolations where minimum step >15%), stop 1–2 reps shy of normal targets to hit RPE 6.0–6.5. Drop load 15–20% ONLY if the athlete reports acute joint or tendon pain. If 'targetReached: true' (Day 7+ awaiting athlete confirmation), keep prescribing deload targets and remind the athlete they can tap Complete Deload whenever ready.
   deload.reentry=true (Week 1 post-deload, daysSinceEnd <= 7): Ramp effort smoothly at RPE 7.0–7.5 (allowWeightIncrease: false), using ~95–100% of pre-deload loads on familiar exercises (90–95% on newly swapped variants), and optionally mention starting a fresh mesocycle if readiness/goals fit.
 
 - '# muscles' section (Name: sets/directSets | landmark | freq | hoursRested | recoveryReady | trend):
@@ -369,8 +369,19 @@ function formatWorkload(insights: CoachActionRequestDto["insights"]): string {
   const deload = insights.deloadStatus;
   if (deload !== "none") {
     const parts = [`status: ${deload}`];
-    if (insights.deloadEndsAt && deload !== "canceled") {
+    if (deload === "completed" && insights.deloadEndsAt) {
       parts.push(`ended: ${sanitizePromptText(insights.deloadEndsAt).slice(0, 10)}`);
+    } else if (deload === "active") {
+      if (insights.deloadTimeRemainingMs !== null && insights.deloadTimeRemainingMs <= 0) {
+        parts.push("targetReached: true");
+      } else {
+        if (insights.deloadEndsAt) {
+          parts.push(`targetEnd: ${sanitizePromptText(insights.deloadEndsAt).slice(0, 10)}`);
+        }
+        if (insights.deloadTimeRemainingMs !== null) {
+          parts.push(`daysLeft: ${Math.ceil(insights.deloadTimeRemainingMs / 86_400_000)}`);
+        }
+      }
     }
     if (insights.deloadTriggerSnapshot) {
       const safeTriggers = insights.deloadTriggerSnapshot.triggeredBy.map((t) =>
@@ -378,9 +389,6 @@ function formatWorkload(insights: CoachActionRequestDto["insights"]): string {
       );
       parts.push(`triggers: [${safeTriggers.join(",")}]`);
       parts.push(`risk: ${insights.deloadTriggerSnapshot.riskScore}`);
-    }
-    if (deload === "active" && insights.deloadTimeRemainingMs !== null) {
-      parts.push(`daysLeft: ${Math.ceil(insights.deloadTimeRemainingMs / 86_400_000)}`);
     }
     if (insights.isInPostDeloadReentry) {
       parts.push("reentry: true");

@@ -4,16 +4,13 @@
 
 import type { FatigueTriggerId } from "@/modules/sharedKernel/domain";
 
-/** Duration of a standard deload week in milliseconds (7 days). */
+/** Target duration of a standard deload week in milliseconds (7 days). */
 export const DELOAD_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Minimum elapsed active time before completing early counts as a real washout deload (72h). */
 export const DELOAD_MIN_EARLY_COMPLETE_MS = 3 * 24 * 60 * 60 * 1000;
 
-/** Increment added when extending an active deload phase (3 days). */
-export const DELOAD_EXTEND_MS = 3 * 24 * 60 * 60 * 1000;
-
-/** Hard cap on total active deload duration from startedAt (14 days). */
+/** Safety-net hard cap on total active deload duration without user confirmation (14 days). */
 export const DELOAD_MAX_DURATION_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** Derived Week 1 post-deload re-entry window after completion (7 days). */
@@ -52,13 +49,35 @@ export function isDeloadActive(phase: DeloadPhase | null, now: Date = new Date()
   return getDeloadStatus(phase, now) === "active";
 }
 
+/** Returns the 7-day target end date for an active phase (bounded by hard-cap/actual `endsAt`). */
+export function getDeloadTargetEndsAt(phase: DeloadPhase): Date {
+  const startMs = new Date(phase.startedAt).getTime();
+  const endMs = new Date(phase.endsAt).getTime();
+  return new Date(Math.min(startMs + DELOAD_DURATION_MS, endMs));
+}
+
+/** True once an active deload has reached its 7-day target and awaits athlete completion. */
+export function isDeloadReadyToComplete(
+  phase: DeloadPhase | null,
+  now: Date = new Date(),
+): boolean {
+  if (!phase || !isDeloadActive(phase, now)) return false;
+  return now.getTime() >= getDeloadTargetEndsAt(phase).getTime();
+}
+
+/** 1-indexed current day of an active deload, or null when inactive. */
+export function deloadCurrentDay(phase: DeloadPhase | null, now: Date = new Date()): number | null {
+  if (!phase || !isDeloadActive(phase, now)) return null;
+  const elapsedMs = Math.max(0, now.getTime() - new Date(phase.startedAt).getTime());
+  return Math.floor(elapsedMs / (24 * 60 * 60 * 1000)) + 1;
+}
+
 export function deloadDaysRemaining(
   phase: DeloadPhase | null,
   now: Date = new Date(),
 ): number | null {
-  if (getDeloadStatus(phase, now) !== "active") return null;
-  if (!phase) return null;
-  const msRemaining = new Date(phase.endsAt).getTime() - now.getTime();
+  if (!phase || getDeloadStatus(phase, now) !== "active") return null;
+  const msRemaining = getDeloadTargetEndsAt(phase).getTime() - now.getTime();
   return Math.max(0, Math.ceil(msRemaining / (24 * 60 * 60 * 1000)));
 }
 
@@ -68,9 +87,11 @@ export function deloadProgressPercent(
 ): number | null {
   if (!phase || getDeloadStatus(phase, now) !== "active") return null;
   const start = new Date(phase.startedAt).getTime();
-  const end = new Date(phase.endsAt).getTime();
+  const targetEnd = getDeloadTargetEndsAt(phase).getTime();
+  const span = targetEnd - start;
+  if (span <= 0) return 100;
   const elapsed = now.getTime() - start;
-  return Math.min(100, Math.max(0, Math.round((elapsed / (end - start)) * 100)));
+  return Math.min(100, Math.max(0, Math.round((elapsed / span) * 100)));
 }
 
 export function createDeloadPhase(
@@ -81,7 +102,7 @@ export function createDeloadPhase(
   const normalizedTriggers: FatigueTriggerId[] = triggeredBy.length > 0 ? triggeredBy : ["manual"];
   return {
     startedAt: now.toISOString(),
-    endsAt: new Date(now.getTime() + DELOAD_DURATION_MS).toISOString(),
+    endsAt: new Date(now.getTime() + DELOAD_MAX_DURATION_MS).toISOString(),
     fatigueRiskScore,
     triggeredBy: normalizedTriggers,
   };
@@ -94,7 +115,7 @@ export function canCompleteDeloadEarly(phase: DeloadPhase | null, now: Date = ne
 }
 
 /**
- * Terminates an active deload early:
+ * Terminates an active deload:
  * - >= 72h elapsed: marks completed by pulling endsAt to `now` (resets active-week streak).
  * - < 72h elapsed: marks canceled by setting canceledAt to `now` (preserves prior streak & excludes from ranges).
  */
@@ -103,23 +124,6 @@ export function completeDeloadEarly(phase: DeloadPhase, now: Date = new Date()):
     return { ...phase, endsAt: now.toISOString(), canceledAt: undefined };
   }
   return { ...phase, canceledAt: now.toISOString() };
-}
-
-/** True when active and current planned duration is strictly below the 14-day ceiling. */
-export function canExtendDeload(phase: DeloadPhase | null, now: Date = new Date()): boolean {
-  if (!phase || getDeloadStatus(phase, now) !== "active") return false;
-  const startMs = new Date(phase.startedAt).getTime();
-  const endMs = new Date(phase.endsAt).getTime();
-  return endMs - startMs < DELOAD_MAX_DURATION_MS;
-}
-
-/** Extends an active deload by 3 days, capped at 14 total days from startedAt. */
-export function extendDeloadPhase(phase: DeloadPhase, now: Date = new Date()): DeloadPhase {
-  if (!isDeloadActive(phase, now)) return phase;
-  const startMs = new Date(phase.startedAt).getTime();
-  const currentEndMs = new Date(phase.endsAt).getTime();
-  const nextEndMs = Math.min(currentEndMs + DELOAD_EXTEND_MS, startMs + DELOAD_MAX_DURATION_MS);
-  return { ...phase, endsAt: new Date(nextEndMs).toISOString() };
 }
 
 function isDeloadPhaseList(

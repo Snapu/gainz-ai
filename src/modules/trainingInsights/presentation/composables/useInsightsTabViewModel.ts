@@ -53,8 +53,9 @@ export function useInsightsTabViewModel() {
   const isDeloadActive = computed(() => deloadStore.active);
   const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
   const deloadProgressPercent = computed(() => deloadStore.progressPercent ?? 0);
+  const deloadCurrentDay = computed(() => deloadStore.currentDay);
+  const isDeloadReadyToComplete = computed(() => deloadStore.isReadyToComplete);
   const canCompleteDeloadEarly = computed(() => deloadStore.canCompleteEarly);
-  const canExtendDeload = computed(() => deloadStore.canExtend);
   const showPostDeloadTransition = computed(
     () => deloadStore.showPostDeloadTransition && !deloadStore.active,
   );
@@ -97,10 +98,6 @@ export function useInsightsTabViewModel() {
 
   function completeDeloadEarly() {
     deloadStore.completeDeloadEarly();
-  }
-
-  function extendDeload() {
-    deloadStore.extendDeload();
   }
 
   function cancelDeload() {
@@ -387,8 +384,9 @@ export function useInsightsTabViewModel() {
     isDeloadActive,
     deloadDaysRemaining,
     deloadProgressPercent,
+    deloadCurrentDay,
+    isDeloadReadyToComplete,
     canCompleteDeloadEarly,
-    canExtendDeload,
     fatigueRecommendationKind,
     showManualDeloadTrigger,
     accumulatedWeeks,
@@ -400,7 +398,6 @@ export function useInsightsTabViewModel() {
     startManualDeload,
     snoozeDeloadCheckIn,
     completeDeloadEarly,
-    extendDeload,
     cancelDeload,
     continueCurrentPlan,
     buildNewMesocycleWithCoach,

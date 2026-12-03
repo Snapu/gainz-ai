@@ -57,11 +57,15 @@ const mockChatStore = reactive({ isLoading: false });
 const mockSelectSupersetExercise = vi.fn((name: string) => {
   mockSelectedSupersetExerciseName.value = name;
 });
+const mockIsDeloadActive = ref(false);
+const mockIsDeloadReadyToComplete = ref(false);
+const mockDeloadCurrentDay = ref(1);
+const mockCompleteDeloadEarly = vi.fn();
 
 vi.mock("@/modules/deload/presentation", () => ({
   DeloadEndSheet: {
     name: "DeloadEndSheet",
-    props: ["open", "canCompleteEarly", "canExtend"],
+    props: ["open", "canCompleteEarly"],
     template: '<div data-testid="deload-end-sheet-stub" />',
   },
 }));
@@ -97,12 +101,13 @@ vi.mock("@/views/composables/useHomeWorkoutViewModel", () => ({
     openGoogleSearch: vi.fn(),
     restTimerStore: mockRestTimerStore,
     requestOffDayWorkout: vi.fn(),
-    isDeloadActive: ref(false),
+    isDeloadActive: mockIsDeloadActive,
     deloadDaysRemaining: ref(0),
     deloadProgressPercent: ref(0),
     deloadEndsAt: ref(null),
+    deloadCurrentDay: mockDeloadCurrentDay,
+    isDeloadReadyToComplete: mockIsDeloadReadyToComplete,
     canCompleteDeloadEarly: ref(false),
-    canExtendDeload: ref(false),
     deloadRecommendationKind: ref(null),
     accumulatedWeeks: ref(0),
     thresholdWeeks: ref(6),
@@ -111,8 +116,7 @@ vi.mock("@/views/composables/useHomeWorkoutViewModel", () => ({
     startDeloadFromHome: vi.fn(),
     snoozeDeloadFromHome: vi.fn(),
     dismissDeloadPrompt: vi.fn(),
-    completeDeloadEarly: vi.fn(),
-    extendDeload: vi.fn(),
+    completeDeloadEarly: mockCompleteDeloadEarly,
     cancelDeload: vi.fn(),
     continueCurrentPlanFromTransition: vi.fn(),
     buildNewMesocycleWithCoach: vi.fn(),
@@ -132,6 +136,10 @@ describe("HomeTab Stepper Highlights", () => {
     mockRestTimerStore.isResting = false;
     mockRestTimerStore.formattedTime = "00:00";
     mockRestTimerStore.isOvertime = false;
+    mockIsDeloadActive.value = false;
+    mockIsDeloadReadyToComplete.value = false;
+    mockDeloadCurrentDay.value = 1;
+    mockCompleteDeloadEarly.mockClear();
     mockAllWorkoutGroups.value = [
       {
         id: "g-0",
@@ -767,6 +775,31 @@ describe("HomeTab Stepper Highlights", () => {
       expect(mainEl?.classList.contains("pt-4")).toBe(false);
       expect(mainEl?.classList.contains("max-w-2xl")).toBe(false);
       expect(mainEl?.firstElementChild).toBe(loader);
+
+      app.unmount();
+    });
+
+    it("renders Ready-to-Complete banner on Day 7+ with 1-tap complete and discard actions", async () => {
+      mockIsDeloadActive.value = true;
+      mockIsDeloadReadyToComplete.value = true;
+      mockDeloadCurrentDay.value = 9;
+
+      const container = document.createElement("div");
+      const app = createApp(HomeTab);
+      app.mount(container);
+      await nextTick();
+
+      const banner = container.querySelector('[data-testid="home-deload-ready-banner"]');
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain("Day 9");
+      expect(container.querySelector('[data-testid="home-discard-deload-btn"]')).not.toBeNull();
+
+      const completeBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="home-complete-deload-btn"]',
+      );
+      expect(completeBtn).not.toBeNull();
+      completeBtn?.click();
+      expect(mockCompleteDeloadEarly).toHaveBeenCalledTimes(1);
 
       app.unmount();
     });

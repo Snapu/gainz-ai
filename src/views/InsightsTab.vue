@@ -31,8 +31,9 @@ const {
   isDeloadActive,
   deloadDaysRemaining,
   deloadProgressPercent,
+  deloadCurrentDay,
+  isDeloadReadyToComplete,
   canCompleteDeloadEarly,
-  canExtendDeload,
   fatigueRecommendationKind,
   showManualDeloadTrigger,
   accumulatedWeeks,
@@ -43,7 +44,6 @@ const {
   startManualDeload,
   snoozeDeloadCheckIn,
   completeDeloadEarly,
-  extendDeload,
   cancelDeload,
   continueCurrentPlan,
   buildNewMesocycleWithCoach,
@@ -84,8 +84,43 @@ const isEndDeloadSheetOpen = ref(false);
             </UiBadge>
           </div>
 
-          <!-- Active Deload Banner -->
-          <div v-if="isDeloadActive" class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3">
+          <!-- Active Deload Banner / Ready-to-Complete Confirmation -->
+          <div
+            v-if="isDeloadActive && isDeloadReadyToComplete"
+            data-testid="insights-deload-ready-banner"
+            class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-2"
+          >
+            <div class="min-w-0">
+              <p class="text-micro text-emerald-400 font-bold uppercase tracking-wider">
+                {{ t("deload.readyToCompleteTitle", { day: deloadCurrentDay }) }}
+              </p>
+              <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                {{ t("deload.readyToCompleteDesc") }}
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <UiButton
+                variant="default"
+                size="xs"
+                data-testid="insights-complete-deload-btn"
+                class="active:scale-95"
+                @click="completeDeloadEarly"
+              >
+                {{ t("deload.completeButton") }}
+              </UiButton>
+              <UiButton
+                variant="ghost"
+                size="xs"
+                data-testid="insights-discard-deload-btn"
+                class="text-muted-foreground active:scale-95"
+                @click="isEndDeloadSheetOpen = true"
+              >
+                {{ t("deload.discardDeload") }}
+              </UiButton>
+            </div>
+          </div>
+
+          <div v-else-if="isDeloadActive" class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3">
             <div class="flex justify-between items-center mb-2 gap-2">
               <div class="min-w-0">
                 <p class="text-micro text-orange-400 font-bold uppercase tracking-wider">{{ t("deload.activeTitle") }}</p>
@@ -497,10 +532,8 @@ const isEndDeloadSheetOpen = ref(false);
     <DeloadEndSheet
       v-model:open="isEndDeloadSheetOpen"
       :can-complete-early="canCompleteDeloadEarly"
-      :can-extend="canExtendDeload"
       @complete-early="completeDeloadEarly"
       @cancel-deload="cancelDeload"
-      @extend="extendDeload"
     />
   </div>
 </template>
