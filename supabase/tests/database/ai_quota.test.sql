@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 
-select plan(34);
+select plan(36);
 
 do $$
 begin
@@ -18,6 +18,7 @@ begin
   delete from public.user_subscriptions;
   delete from public.processed_webhook_events;
   delete from public.pending_subscription_cancellations;
+  delete from public.beta_coach_eval_logs;
 end $$;
 
 -- 1. RLS enabled on all backend tables
@@ -38,11 +39,12 @@ select is(
         'invite_redeem_attempts',
         'user_subscriptions',
         'processed_webhook_events',
-        'pending_subscription_cancellations'
+        'pending_subscription_cancellations',
+        'beta_coach_eval_logs'
       )
       and c.relrowsecurity = true
   ),
-  11,
+  12,
   'all backend tables have row level security enabled'
 );
 
@@ -65,14 +67,15 @@ select is(
         'invite_redeem_attempts',
         'user_subscriptions',
         'processed_webhook_events',
-        'pending_subscription_cancellations'
+        'pending_subscription_cancellations',
+        'beta_coach_eval_logs'
       )
   ),
-  11,
+  12,
   'all backend tables define service_role_full_access RLS policy'
 );
 
--- 3. Table & analytics view privileges restricted to service_role only (verified individually for all 11 tables and 2 views)
+-- 3. Table & analytics view privileges restricted to service_role only (verified individually for all 12 tables and 4 views)
 select ok(
   (
     select bool_and(
@@ -94,7 +97,8 @@ select ok(
       'public.invite_redeem_attempts',
       'public.user_subscriptions',
       'public.processed_webhook_events',
-      'public.pending_subscription_cancellations'
+      'public.pending_subscription_cancellations',
+      'public.beta_coach_eval_logs'
     ]) as tbl
   )
   and (
@@ -105,7 +109,9 @@ select ok(
     )
     from unnest(array[
       'public.v_ai_unit_economics_monthly',
-      'public.v_ai_user_costs'
+      'public.v_ai_user_costs',
+      'public.v_beta_coach_eval_daily',
+      'public.v_beta_coach_eval_transcripts'
     ]) as vw
   ),
   'all backend table and analytics view privileges are restricted to service_role'
@@ -125,9 +131,9 @@ select ok(
       'public.refund_ai_quota(text, text, date, text, boolean)',
       'public.record_ai_token_usage(text, date, text, text, text, boolean, bigint, bigint, bigint, bigint, bigint)',
       'public.check_invite_redeem_rate_limit(text, text, integer, integer, integer)',
-      'public.redeem_invite_code(text, text)',
+      'public.redeem_invite_code(text, text, text)',
       'public.sync_subscription_webhook(text, bigint, text, text, text, text, text, text, boolean, timestamptz)',
-      'public.delete_user_account_data(text, text, text, text)'
+      'public.delete_user_account_data(text, text, text, text, text, text)'
     ]) as fn_sig
   ),
   'all billing, invite, and quota RPC execute privileges restricted to service_role'
@@ -342,19 +348,42 @@ begin
 end $$;
 
 select results_eq(
-  $$ select ok, error_code from public.redeem_invite_code('u_invite', 'beta-test-01') $$,
+  $$
+    select ok, error_code
+    from public.redeem_invite_code('u_invite', 'beta-test-01', '2026-12-beta-v1')
+  $$,
   $$ values (true, null::text) $$,
-  'redeem_invite_code grants entitlement for active invite code'
+  'redeem_invite_code grants entitlement for active invite code with beta eval consent'
 );
 
--- 23. Redeemed InviteGrant admits coach with paid daily limit (15) without consuming FreeAllowance
+-- 23. Redeemed InviteGrant admits coach with paid daily limit (15), no FreeAllowance use, eval logging on
 select results_eq(
   $$
-    select allowed, admitted_source, daily_limit, free_coach_used
+    select allowed, admitted_source, daily_limit, free_coach_used, beta_eval_logging_enabled
     from public.authorize_ai_request('u_invite', 'v1:d_inv', null, 'coach', 15, 5, 100, 5000000)
   $$,
-  $$ values (true, 'invite_grant'::text, 15, 0) $$,
-  'invite_grant uses paid daily limit without consuming FreeAllowance'
+  $$ values (true, 'invite_grant'::text, 15, 0, true) $$,
+  'invite_grant uses paid daily limit and enables beta eval logging'
+);
+
+-- 23a. Redemption without beta eval consent is rejected before touching the code
+select results_eq(
+  $$
+    select ok, error_code, (select used_count from public.invite_codes where code = 'BETA-TEST-01')
+    from public.redeem_invite_code('u_no_consent', 'beta-test-01')
+  $$,
+  $$ values (false, 'beta-consent-required'::text, 1) $$,
+  'redeem_invite_code requires beta eval consent and leaves used_count unchanged'
+);
+
+-- 23b. FreeAllowance requests never enable beta eval logging
+select results_eq(
+  $$
+    select beta_eval_logging_enabled
+    from public.authorize_ai_request('u_free_eval', 'v1:d_free_eval', null, 'classify', 50, 20, 100, 5000000)
+  $$,
+  $$ values (false) $$,
+  'free_allowance requests keep beta eval logging disabled'
 );
 
 -- 24. sync_subscription_webhook creates active subscription
@@ -470,6 +499,15 @@ begin
   insert into public.ai_request_results (user_id, client_request_id, action, status)
   values ('u_gdpr', '00000000-0000-0000-0000-000000000001'::uuid, 'coach', 'completed');
 
+  insert into public.beta_coach_eval_logs (
+    subject_digest, session_date, request_kind, coaching_mode, workout_phase,
+    locale, model, prompt_version, input_snapshot, advice
+  )
+  values
+    ('v1:d_gdpr', current_date, 'chat', 'execution', 'mid-workout', 'de', 'gemini-3.8-flash', 'v1', '{}'::jsonb, '{}'::jsonb),
+    ('v1:d_gdpr_prev', current_date, 'chat', 'execution', 'mid-workout', 'de', 'gemini-3.8-flash', 'v1', '{}'::jsonb, '{}'::jsonb),
+    ('v1:d_other', current_date, 'chat', 'execution', 'mid-workout', 'de', 'gemini-3.8-flash', 'v1', '{}'::jsonb, '{}'::jsonb);
+
   perform public.sync_subscription_webhook(
     'evt_gdpr_sub',
     300,
@@ -489,7 +527,10 @@ begin
 end $$;
 
 select results_eq(
-  $$ select billing_cancellation_pending from public.delete_user_account_data('u_gdpr', 'sub_gdpr_sync', null, null) $$,
+  $$
+    select billing_cancellation_pending
+    from public.delete_user_account_data('u_gdpr', 'sub_gdpr_sync', null, null, 'v1:d_gdpr', 'v1:d_gdpr_prev')
+  $$,
   $$ values (false) $$,
   'delete_user_account_data returns billing_cancellation_pending = false when sub matches canceled ID'
 );
@@ -515,11 +556,13 @@ select results_eq(
       (select coach_used from public.free_allowance_usage where subject_digest = 'v1:d_gdpr'),
       cardinality(oct.keys),
       (oct.keys[1] like 'deleted:%' and oct.anon_ok),
-      (nov.actor_key like 'deleted:%' and nov.is_anonymized and nov.actor_key <> oct.keys[1])
+      (nov.actor_key like 'deleted:%' and nov.is_anonymized and nov.actor_key <> oct.keys[1]),
+      (select count(*)::integer from public.beta_coach_eval_logs where subject_digest in ('v1:d_gdpr', 'v1:d_gdpr_prev')),
+      (select count(*)::integer from public.beta_coach_eval_logs where subject_digest = 'v1:d_other')
     from oct, nov
   $$,
-  $$ values (0, 0, 0, 0, 30, 1, true, true) $$,
-  'erased personal rows stay deleted, FreeAllowance persists, and monthly cost keys are unlinked per month'
+  $$ values (0, 0, 0, 0, 30, 1, true, true, 0, 1) $$,
+  'erased personal rows and beta eval logs stay deleted, FreeAllowance persists, and monthly cost keys are unlinked per month'
 );
 
 -- 32. Concurrent subscription detected under advisory lock creates tombstone
