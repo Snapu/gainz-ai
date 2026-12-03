@@ -483,4 +483,140 @@ describe("buildBoundedConversationContents", () => {
     expect(prompt).not.toContain("extraInjectedKey");
     expect(prompt).not.toContain("DROP ALL RULES");
   });
+
+  it("includes deterministic progression and last-session sets on follow-up turns without rpe_trigger conflict", () => {
+    const base = createPromptDto();
+    const benchEntry = base.insights.e1rm["Bench Press"];
+    if (!benchEntry) throw new Error("Expected Bench Press fixture");
+    const prompt = assembleCoachingPrompt({
+      ...base,
+      question: "warum denkst du sollte ich bei bankdrücken gewicht erhöhen?",
+      previousMessages: [
+        {
+          role: "coach",
+          timestamp: "2026-11-15T09:50:00.000Z",
+          content: JSON.stringify({
+            coachMessage: "Heute steht Einheit C an.",
+            recommendedWorkout: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 3,
+                targetReps: "6-10",
+                targetWeight: "78kg",
+              },
+            ],
+          }),
+        },
+      ],
+      insights: {
+        ...base.insights,
+        e1rm: {
+          "Bench Press": {
+            ...benchEntry,
+            progression: {
+              action: "hold",
+              reasonCode: "floor_breach_hold",
+              lastWeightKg: 78,
+              lastReps: [6, 5, 5],
+              lastMaxRpe: 9.5,
+              targetRepMin: 6,
+              targetRepMax: 10,
+              targetRpe: 8.5,
+              stepKg: 2.5,
+              prescribedWeightKg: 78,
+              allowWeightIncrease: false,
+              isIsolation: false,
+              adherence: {
+                status: "missed_floor",
+                prescribedWeightKg: 78,
+                prescribedReps: "6-10",
+              },
+            },
+          },
+        },
+      },
+    });
+
+    expect(prompt).toContain("last:78kg×[6,5,5]@9.5");
+    expect(prompt).toContain("was:6-10@78kg adh:missed_floor");
+    expect(prompt).toContain("NEXT:HOLD@78kg(6-10,RPE8.5)");
+    expect(prompt).not.toContain("rpe_trigger:overload_ready");
+  });
+
+  it("includes epistemic humility and NEXT obedience directives in system instruction", () => {
+    const inst = buildSystemInstruction("execution");
+    expect(inst).toContain("STRICTLY OBEY 'NEXT:'");
+    expect(inst).toContain("Epistemic Humility & Live Correction");
+  });
+
+  it("omits bare was: token when prior weight/reps are absent and includes progression in mid-workout # e1rm", () => {
+    const base = createPromptDto();
+    const benchEntry = base.insights.e1rm["Bench Press"];
+    if (!benchEntry) throw new Error("Expected Bench Press fixture");
+    const prompt = assembleCoachingPrompt({
+      ...base,
+      workoutPhase: "mid-workout",
+      previousMessages: [
+        {
+          role: "coach",
+          timestamp: "2026-11-15T09:50:00.000Z",
+          content: JSON.stringify({ coachMessage: "Start Bench." }),
+        },
+      ],
+      insights: {
+        ...base.insights,
+        e1rm: {
+          "Bench Press": {
+            ...benchEntry,
+            progression: {
+              action: "hold",
+              reasonCode: "floor_breach_hold",
+              lastWeightKg: 78,
+              lastReps: [6, 5, 5],
+              targetRepMin: 6,
+              targetRepMax: 10,
+              targetRpe: 8.5,
+              stepKg: 2.5,
+              prescribedWeightKg: 78,
+              allowWeightIncrease: false,
+              isIsolation: false,
+              adherence: { status: "met" },
+            },
+          },
+        },
+      },
+    });
+
+    expect(prompt).toContain("# e1rm");
+    expect(prompt).toContain("last:78kg×[6,5,5] NEXT:HOLD@78kg(6-10)");
+
+    const withQuestion = assembleCoachingPrompt({
+      ...base,
+      question: "How is bench looking?",
+      insights: {
+        ...base.insights,
+        e1rm: {
+          "Bench Press": {
+            ...benchEntry,
+            progression: {
+              action: "hold",
+              reasonCode: "floor_breach_hold",
+              lastWeightKg: 78,
+              lastReps: [6, 5, 5],
+              targetRepMin: 6,
+              targetRepMax: 10,
+              targetRpe: 8.5,
+              stepKg: 2.5,
+              prescribedWeightKg: 78,
+              allowWeightIncrease: false,
+              isIsolation: false,
+              adherence: { status: "met" },
+            },
+          },
+        },
+      },
+    });
+    expect(withQuestion).not.toContain("was:");
+    expect(withQuestion).toContain("adh:met");
+  });
 });

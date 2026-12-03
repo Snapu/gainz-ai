@@ -1,4 +1,4 @@
-import { ok, Result, type Result as ResultType } from "neverthrow";
+import { err, ok, Result, type Result as ResultType } from "neverthrow";
 import { isoDateString } from "@/modules/sharedKernel/domain";
 import type { CoachingMessage } from "../domain";
 
@@ -22,9 +22,13 @@ function getSessionsMap(): ResultType<SessionsMap, "load-failed"> {
   )().andThen((stored) => {
     if (!stored) return ok({});
     return Result.fromThrowable(
-      (data: string) => JSON.parse(data) as SessionsMap,
+      (data: string): unknown => JSON.parse(data),
       () => "load-failed" as const,
-    )(stored);
+    )(stored).andThen((parsed) =>
+      parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+        ? ok(parsed as SessionsMap)
+        : err("load-failed" as const),
+    );
   });
 }
 
@@ -38,6 +42,10 @@ function saveSessionsMap(sessionsMap: SessionsMap): ResultType<void, "save-faile
 }
 
 export class LocalStorageMessageRepository {
+  public loadAllSessions(): ResultType<SessionsMap, "load-failed"> {
+    return getSessionsMap();
+  }
+
   public loadMessages(sessionId: string): ResultType<CoachingMessage[], "load-failed"> {
     return getSessionsMap().map((sessionsMap) => {
       const sessionMessages = sessionsMap[sessionId];

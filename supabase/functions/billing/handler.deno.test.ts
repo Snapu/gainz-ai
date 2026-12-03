@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { BETA_EVAL_CONSENT_VERSION } from "../_shared/invite.ts";
 import { type BillingHandlerDeps, handleBillingRequest } from "./handler.ts";
 
 const BILLING_URL = "https://example.supabase.co/functions/v1/billing";
@@ -204,9 +205,46 @@ Deno.test("handleBillingRequest handles redeem-invite rate limiting with HMAC-ha
   assert.deepEqual(await errorRes.json(), { error: "billing-unavailable" });
 });
 
-Deno.test("handleBillingRequest validates redeem-invite codes, maps typed errors, and returns updated invite_grant entitlement", async () => {
+Deno.test("handleBillingRequest validates redeem-invite codes, requires beta eval consent, maps typed errors, and returns updated invite_grant entitlement", async () => {
+  let redeemCalledWithoutConsent = false;
+  const missingConsentRes = await handleBillingRequest(
+    createPostRequest({ action: "redeem-invite", code: "BETA2026" }),
+    createDeps({
+      checkInviteRateLimit: async () => "allowed",
+      redeemInviteCode: async () => {
+        redeemCalledWithoutConsent = true;
+        return { ok: true, inviteExpiresAt: null };
+      },
+    }),
+  );
+  assert.equal(missingConsentRes.status, 400);
+  assert.deepEqual(await missingConsentRes.json(), { error: "beta-consent-required" });
+  assert.equal(redeemCalledWithoutConsent, false);
+
+  const wrongConsentRes = await handleBillingRequest(
+    createPostRequest({
+      action: "redeem-invite",
+      code: "BETA2026",
+      evalConsentVersion: "outdated-v0",
+    }),
+    createDeps({
+      checkInviteRateLimit: async () => "allowed",
+      redeemInviteCode: async () => {
+        redeemCalledWithoutConsent = true;
+        return { ok: true, inviteExpiresAt: null };
+      },
+    }),
+  );
+  assert.equal(wrongConsentRes.status, 400);
+  assert.deepEqual(await wrongConsentRes.json(), { error: "beta-consent-required" });
+  assert.equal(redeemCalledWithoutConsent, false);
+
   const emptyCodeRes = await handleBillingRequest(
-    createPostRequest({ action: "redeem-invite", code: "   " }),
+    createPostRequest({
+      action: "redeem-invite",
+      code: "   ",
+      evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
+    }),
     createDeps({
       checkInviteRateLimit: async () => "allowed",
     }),
@@ -216,7 +254,11 @@ Deno.test("handleBillingRequest validates redeem-invite codes, maps typed errors
 
   let redeemCalledForShort = false;
   const shortCodeRes = await handleBillingRequest(
-    createPostRequest({ action: "redeem-invite", code: "ab" }),
+    createPostRequest({
+      action: "redeem-invite",
+      code: "ab",
+      evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
+    }),
     createDeps({
       checkInviteRateLimit: async () => "allowed",
       redeemInviteCode: async () => {
@@ -231,7 +273,11 @@ Deno.test("handleBillingRequest validates redeem-invite codes, maps typed errors
 
   let redeemCalledForLong = false;
   const longCodeRes = await handleBillingRequest(
-    createPostRequest({ action: "redeem-invite", code: "A".repeat(65) }),
+    createPostRequest({
+      action: "redeem-invite",
+      code: "A".repeat(65),
+      evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
+    }),
     createDeps({
       checkInviteRateLimit: async () => "allowed",
       redeemInviteCode: async () => {
@@ -245,7 +291,11 @@ Deno.test("handleBillingRequest validates redeem-invite codes, maps typed errors
   assert.equal(redeemCalledForLong, false);
 
   const missingEntitlementRes = await handleBillingRequest(
-    createPostRequest({ action: "redeem-invite", code: "BETA2026" }),
+    createPostRequest({
+      action: "redeem-invite",
+      code: "BETA2026",
+      evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
+    }),
     createDeps({
       checkInviteRateLimit: async () => "allowed",
       redeemInviteCode: async () => ({ ok: true, inviteExpiresAt: null }),
@@ -256,7 +306,11 @@ Deno.test("handleBillingRequest validates redeem-invite codes, maps typed errors
   assert.deepEqual(await missingEntitlementRes.json(), { error: "billing-unavailable" });
 
   const unknownErrorRes = await handleBillingRequest(
-    createPostRequest({ action: "redeem-invite", code: "BETA2026" }),
+    createPostRequest({
+      action: "redeem-invite",
+      code: "BETA2026",
+      evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
+    }),
     createDeps({
       checkInviteRateLimit: async () => "allowed",
       redeemInviteCode: async () => ({
@@ -270,6 +324,7 @@ Deno.test("handleBillingRequest validates redeem-invite codes, maps typed errors
 
   const errorStatusMap = [
     ["invite-invalid", 400],
+    ["beta-consent-required", 400],
     ["invite-exhausted", 409],
     ["invite-already-redeemed", 409],
     ["invite-expired", 410],
@@ -278,7 +333,11 @@ Deno.test("handleBillingRequest validates redeem-invite codes, maps typed errors
 
   for (const [errorCode, expectedStatus] of errorStatusMap) {
     const res = await handleBillingRequest(
-      createPostRequest({ action: "redeem-invite", code: "beta2026" }),
+      createPostRequest({
+        action: "redeem-invite",
+        code: "beta2026",
+        evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
+      }),
       createDeps({
         checkInviteRateLimit: async () => "allowed",
         redeemInviteCode: async () => ({ ok: false, error: errorCode }),
@@ -288,9 +347,13 @@ Deno.test("handleBillingRequest validates redeem-invite codes, maps typed errors
     assert.deepEqual(await res.json(), { error: errorCode });
   }
 
-  let redeemedParams: { userId: string; code: string } | null = null;
+  let redeemedParams: { userId: string; code: string; evalConsentVersion: string } | null = null;
   const okRes = await handleBillingRequest(
-    createPostRequest({ action: "redeem-invite", code: " beta2026 " }),
+    createPostRequest({
+      action: "redeem-invite",
+      code: " beta2026 ",
+      evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
+    }),
     createDeps({
       checkInviteRateLimit: async () => "allowed",
       redeemInviteCode: async (_url, _key, params) => {
@@ -312,7 +375,11 @@ Deno.test("handleBillingRequest validates redeem-invite codes, maps typed errors
   );
 
   assert.equal(okRes.status, 200);
-  assert.deepEqual(redeemedParams, { userId: "google-sub-123", code: "BETA2026" });
+  assert.deepEqual(redeemedParams, {
+    userId: "google-sub-123",
+    code: "BETA2026",
+    evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
+  });
   assert.deepEqual(await okRes.json(), {
     entitlement: {
       source: "invite_grant",

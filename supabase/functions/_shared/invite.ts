@@ -2,17 +2,21 @@ import { fetchWithTimeout } from "./http.ts";
 
 const INVITE_RPC_TIMEOUT_MS = 5_000;
 
+export const BETA_EVAL_CONSENT_VERSION = "2026-12-beta-v1";
+
 export type InviteRedeemErrorCode =
   | "invite-invalid"
   | "invite-exhausted"
   | "invite-expired"
-  | "invite-already-redeemed";
+  | "invite-already-redeemed"
+  | "beta-consent-required";
 
 const KNOWN_INVITE_REDEEM_ERRORS: ReadonlySet<string> = new Set<InviteRedeemErrorCode>([
   "invite-invalid",
   "invite-exhausted",
   "invite-expired",
   "invite-already-redeemed",
+  "beta-consent-required",
 ]);
 
 export type InviteRateLimitOutcome = "allowed" | "rate-limited" | "error";
@@ -89,6 +93,7 @@ export async function redeemInviteCode(
   params: {
     userId: string;
     code: string;
+    evalConsentVersion: string;
   },
 ): Promise<RedeemInviteResult> {
   try {
@@ -104,6 +109,7 @@ export async function redeemInviteCode(
         body: JSON.stringify({
           p_user_id: params.userId,
           p_code: params.code,
+          p_eval_consent_version: params.evalConsentVersion,
         }),
       },
       INVITE_RPC_TIMEOUT_MS,

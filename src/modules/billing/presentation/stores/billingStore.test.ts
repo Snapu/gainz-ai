@@ -2,7 +2,7 @@ import { errAsync, okAsync } from "neverthrow";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick, ref } from "vue";
-import type { Entitlement } from "@/modules/billing/domain";
+import { BETA_EVAL_CONSENT_VERSION, type Entitlement } from "@/modules/billing/domain";
 
 const mockIsLoggedIn = ref(true);
 const mockIdToken = ref<string | null>("valid-id-token");
@@ -298,13 +298,23 @@ describe("useBillingStore", () => {
       });
 
     const store = useBillingStore();
-    const okRes = await store.redeemInvite("  beta-2026 ");
+
+    // Missing/wrong beta evaluation consent fails locally with zero network calls
+    const missingConsentRes = await store.redeemInvite("  beta-2026 ", "");
+    expect(missingConsentRes.isErr()).toBe(true);
+    if (missingConsentRes.isErr()) {
+      expect(missingConsentRes.error).toBe("beta-consent-required");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const okRes = await store.redeemInvite("  beta-2026 ", BETA_EVAL_CONSENT_VERSION);
 
     expect(okRes.isOk()).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
       action: "redeem-invite",
       code: "BETA-2026",
+      evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
     });
     expect(store.entitlement).toEqual(inviteEntitlement);
     expect(store.isInviteGrant).toBe(true);
@@ -312,6 +322,7 @@ describe("useBillingStore", () => {
 
     const errorCases = [
       { status: 400, error: "invite-invalid" },
+      { status: 400, error: "beta-consent-required" },
       { status: 409, error: "invite-exhausted" },
       { status: 409, error: "invite-already-redeemed" },
       { status: 410, error: "invite-expired" },
@@ -324,7 +335,7 @@ describe("useBillingStore", () => {
         status: c.status,
         json: async () => ({ error: c.error }),
       });
-      const errRes = await store.redeemInvite("SOME-CODE");
+      const errRes = await store.redeemInvite("SOME-CODE", BETA_EVAL_CONSENT_VERSION);
       expect(errRes.isErr()).toBe(true);
       if (errRes.isErr()) {
         expect(errRes.error).toBe(c.error);
@@ -332,36 +343,41 @@ describe("useBillingStore", () => {
       expect(store.lastError).toBe(c.error);
     }
 
-    const emptyRes = await store.redeemInvite("   ");
+    const emptyRes = await store.redeemInvite("   ", BETA_EVAL_CONSENT_VERSION);
     expect(emptyRes.isErr()).toBe(true);
     if (emptyRes.isErr()) {
       expect(emptyRes.error).toBe("invite-invalid");
     }
   });
 
-  it("redeems captured sessionStorage invite code once authenticated and preserves pending code across offline/transient failures", async () => {
+  it("tracks pendingInviteCode safely without auto-redeem, clearing on consent-gated success or terminal error", async () => {
     sessionStorage.setItem("gainz-pending-invite-code", "TESTER2026");
 
     // Logged out -> preserves pending code and makes zero network calls
     mockIsLoggedIn.value = false;
+    replaceActivePinia();
     const loggedOutStore = useBillingStore();
-    const skipped = await loggedOutStore.redeemPendingInviteIfPresent();
-    expect(skipped).toBeNull();
+    expect(loggedOutStore.pendingInviteCode).toBe("TESTER2026");
+    const skipped = await loggedOutStore.redeemInvite("TESTER2026", BETA_EVAL_CONSENT_VERSION);
+    expect(skipped.isErr()).toBe(true);
+    if (skipped.isErr()) {
+      expect(skipped.error).toBe("unauthorized");
+    }
     expect(sessionStorage.getItem("gainz-pending-invite-code")).toBe("TESTER2026");
     expect(fetchMock).not.toHaveBeenCalled();
 
     // Logged in, transient HTTP 500 -> keeps pending code for later retry
     mockIsLoggedIn.value = true;
     replaceActivePinia();
-    const store = useBillingStore();
+    const freshStore = useBillingStore();
 
     fetchMock.mockResolvedValueOnce({
       ok: false,
       status: 500,
       json: async () => ({ error: "billing-unavailable" }),
     });
-    const transientOutcome = await store.redeemPendingInviteIfPresent();
-    expect(transientOutcome?.isErr()).toBe(true);
+    const transientOutcome = await freshStore.redeemInvite("TESTER2026", BETA_EVAL_CONSENT_VERSION);
+    expect(transientOutcome.isErr()).toBe(true);
     expect(sessionStorage.getItem("gainz-pending-invite-code")).toBe("TESTER2026");
 
     // Logged in, terminal invite error -> clears pending code so it does not loop forever
@@ -370,12 +386,14 @@ describe("useBillingStore", () => {
       status: 410,
       json: async () => ({ error: "invite-expired" }),
     });
-    const terminalOutcome = await store.redeemPendingInviteIfPresent();
-    expect(terminalOutcome?.isErr()).toBe(true);
+    const terminalOutcome = await freshStore.redeemInvite("TESTER2026", BETA_EVAL_CONSENT_VERSION);
+    expect(terminalOutcome.isErr()).toBe(true);
     expect(sessionStorage.getItem("gainz-pending-invite-code")).toBeNull();
+    expect(freshStore.pendingInviteCode).toBeNull();
 
     // Logged in, success -> redeems and clears pending code
     sessionStorage.setItem("gainz-pending-invite-code", "FRESH2026");
+    expect(freshStore.refreshPendingInviteCode()).toBe("FRESH2026");
     const inviteEntitlement = createEntitlement({
       source: "invite_grant",
       inviteGrant: { expiresAt: null },
@@ -385,10 +403,11 @@ describe("useBillingStore", () => {
       status: 200,
       json: async () => ({ entitlement: inviteEntitlement }),
     });
-    const okOutcome = await store.redeemPendingInviteIfPresent();
-    expect(okOutcome?.isOk()).toBe(true);
+    const okOutcome = await freshStore.redeemInvite("FRESH2026", BETA_EVAL_CONSENT_VERSION);
+    expect(okOutcome.isOk()).toBe(true);
     expect(sessionStorage.getItem("gainz-pending-invite-code")).toBeNull();
-    expect(store.isInviteGrant).toBe(true);
+    expect(freshStore.pendingInviteCode).toBeNull();
+    expect(freshStore.isInviteGrant).toBe(true);
   });
 
   it("prevents earlier in-flight fetchEntitlement from overwriting a newly redeemed invite_grant even with identical timestamps", async () => {
@@ -422,7 +441,7 @@ describe("useBillingStore", () => {
     const statusPromise = store.fetchEntitlement();
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
 
-    const redeemRes = await store.redeemInvite("RACEFREE");
+    const redeemRes = await store.redeemInvite("RACEFREE", BETA_EVAL_CONSENT_VERSION);
     expect(redeemRes.isOk()).toBe(true);
     expect(store.entitlement?.source).toBe("invite_grant");
 
@@ -437,7 +456,7 @@ describe("useBillingStore", () => {
     expect(store.isInviteGrant).toBe(true);
   });
 
-  it("deduplicates concurrent pending redemptions, handles offline, and clears sessionStorage on explicit sign-out", async () => {
+  it("handles offline redeemInvite without network calls and clears sessionStorage on explicit sign-out", async () => {
     sessionStorage.setItem("gainz-pending-invite-code", "DEDUP99");
     const hadOwnOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
     let isOnline = false;
@@ -445,7 +464,8 @@ describe("useBillingStore", () => {
 
     try {
       const store = useBillingStore();
-      expect(await store.redeemPendingInviteIfPresent()).toBeNull();
+      const offlineRes = await store.redeemInvite("DEDUP99", BETA_EVAL_CONSENT_VERSION);
+      expect(offlineRes.isErr()).toBe(true);
       expect(fetchMock).not.toHaveBeenCalled();
 
       isOnline = true;
@@ -457,14 +477,14 @@ describe("useBillingStore", () => {
           }),
       );
 
-      const p1 = store.redeemPendingInviteIfPresent();
-      const p2 = store.redeemPendingInviteIfPresent();
+      const p1 = store.redeemInvite("DEDUP99", BETA_EVAL_CONSENT_VERSION);
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
 
-      // Sign-out invalidates in-flight pending redemption and clears stale sessionStorage key
+      // Sign-out invalidates in-flight redemption and clears stale sessionStorage key
       mockIsLoggedIn.value = false;
       await nextTick();
       expect(sessionStorage.getItem("gainz-pending-invite-code")).toBeNull();
+      expect(store.pendingInviteCode).toBeNull();
 
       resolveRedeem({
         ok: true,
@@ -476,9 +496,7 @@ describe("useBillingStore", () => {
           }),
         }),
       });
-      const [r1, r2] = await Promise.all([p1, p2]);
-      expect(r1).toBeNull();
-      expect(r2).toBeNull();
+      await p1;
       expect(store.entitlement).toBeNull();
     } finally {
       if (hadOwnOnLine) Object.defineProperty(navigator, "onLine", hadOwnOnLine);
@@ -518,7 +536,7 @@ describe("useBillingStore", () => {
     const fetch1 = store.fetchEntitlement();
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
 
-    await store.redeemInvite("REDEEM2026");
+    await store.redeemInvite("REDEEM2026", BETA_EVAL_CONSENT_VERSION);
 
     const fetch2 = store.fetchEntitlement();
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
@@ -557,7 +575,7 @@ describe("useBillingStore", () => {
     );
 
     const store = useBillingStore();
-    const pendingPromise = store.redeemPendingInviteIfPresent();
+    const pendingPromise = store.redeemInvite("CODE_A", BETA_EVAL_CONSENT_VERSION);
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
 
     sessionStorage.setItem("gainz-pending-invite-code", "CODE_B");

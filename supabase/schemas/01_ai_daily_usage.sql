@@ -256,7 +256,8 @@ returns table (
   current_period_end timestamptz,
   grace_ends_at timestamptz,
   invite_expires_at timestamptz,
-  has_customer_portal boolean
+  has_customer_portal boolean,
+  beta_eval_logging_enabled boolean
 )
 language plpgsql
 security invoker
@@ -288,6 +289,7 @@ declare
   v_has_active_subscription boolean := false;
   v_has_active_invite boolean := false;
   v_invite_expires_at timestamptz;
+  v_beta_eval_logging_enabled boolean := false;
   v_effective_daily_limit integer;
   v_can_use_coach boolean;
   v_can_use_classify boolean;
@@ -349,8 +351,8 @@ begin
   );
 
   if not v_has_active_subscription then
-    select true, g.expires_at
-    into v_has_active_invite, v_invite_expires_at
+    select true, g.expires_at, (g.eval_consent_at is not null)
+    into v_has_active_invite, v_invite_expires_at, v_beta_eval_logging_enabled
     from public.invite_grants g
     join public.invite_codes c on c.code = g.code
     where g.user_id = p_user_id
@@ -359,10 +361,12 @@ begin
       and (g.expires_at is null or g.expires_at > v_now);
 
     v_has_active_invite := coalesce(v_has_active_invite, false);
+    v_beta_eval_logging_enabled := coalesce(v_beta_eval_logging_enabled, false);
   end if;
 
   if not v_has_active_invite then
     v_invite_expires_at := null;
+    v_beta_eval_logging_enabled := false;
   end if;
 
   v_effective_daily_limit :=
@@ -451,13 +455,17 @@ begin
       v_sub_current_period_end,
       v_sub_grace_ends_at,
       v_invite_expires_at,
-      v_has_customer_portal;
+      v_has_customer_portal,
+      v_beta_eval_logging_enabled;
     return;
   end if;
 
-  -- Probabilistically prune expired request recovery rows (30-minute hard TTL) on coach requests
+  -- Probabilistically prune expired request recovery rows (30-minute hard TTL) and expired beta eval logs (30-day TTL) on coach requests
   if p_kind = 'coach' and random() < 0.05 then
     delete from public.ai_request_results
+    where expires_at <= v_now;
+
+    delete from public.beta_coach_eval_logs
     where expires_at <= v_now;
   end if;
 
@@ -560,7 +568,8 @@ begin
         v_sub_current_period_end,
         v_sub_grace_ends_at,
         null::timestamptz,
-        v_has_customer_portal;
+        v_has_customer_portal,
+        false;
       return;
     end if;
   end if;
@@ -588,7 +597,8 @@ begin
       v_sub_current_period_end,
       v_sub_grace_ends_at,
       v_invite_expires_at,
-      v_has_customer_portal;
+      v_has_customer_portal,
+      v_beta_eval_logging_enabled;
     return;
   end if;
 
@@ -633,7 +643,8 @@ begin
       v_sub_current_period_end,
       v_sub_grace_ends_at,
       v_invite_expires_at,
-      v_has_customer_portal;
+      v_has_customer_portal,
+      v_beta_eval_logging_enabled;
     return;
   end if;
 
@@ -700,7 +711,8 @@ begin
     v_sub_current_period_end,
     v_sub_grace_ends_at,
     v_invite_expires_at,
-    v_has_customer_portal;
+    v_has_customer_portal,
+    v_beta_eval_logging_enabled;
 end;
 $$;
 

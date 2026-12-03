@@ -896,4 +896,138 @@ describe("requestCoachingAdvice", () => {
     const emptyLocale = buildCoachActionRequestDto(createBaseRequest({ locale: "   " }));
     expect(emptyLocale.locale).toBe("en-US");
   });
+
+  it("computes ProgressionPrescription and ExerciseAdherence per exercise and prevents 1.25kg dumbbell increments", () => {
+    const now = new Date("2026-12-03T10:00:00.000Z");
+    const logs = [
+      {
+        id: "1",
+        exerciseName: "Bankdrücken",
+        loggedAt: new Date("2026-11-28T10:00:00.000Z"),
+        weight: 78,
+        reps: 6,
+        rpe: 8.5,
+      },
+      {
+        id: "2",
+        exerciseName: "Bankdrücken",
+        loggedAt: new Date("2026-11-28T10:03:00.000Z"),
+        weight: 78,
+        reps: 5,
+        rpe: 9,
+      },
+      {
+        id: "3",
+        exerciseName: "Bankdrücken",
+        loggedAt: new Date("2026-11-28T10:06:00.000Z"),
+        weight: 78,
+        reps: 5,
+        rpe: 9.5,
+      },
+      {
+        id: "4",
+        exerciseName: "Seitheben mit Kurzhanteln",
+        loggedAt: new Date("2026-11-28T10:20:00.000Z"),
+        weight: 30,
+        reps: 12,
+        rpe: 8.5,
+      },
+    ];
+    localStorage.setItem(
+      "ai-sessions-v1",
+      JSON.stringify({
+        "2026-11-28": [
+          {
+            id: "c1",
+            role: "coach",
+            sessionId: "2026-11-28",
+            timestamp: "2026-11-28T09:50:00.000Z",
+            logsCount: 0,
+            content: JSON.stringify({
+              coachMessage: "Bench today",
+              recommendedWorkout: [
+                {
+                  exerciseName: "Bankdrücken",
+                  targetSets: 3,
+                  targetReps: "6-10",
+                  targetWeight: "78kg",
+                  targetRpe: 8.5,
+                },
+              ],
+            }),
+          },
+        ],
+      }),
+    );
+
+    const insights = calculateTrainingInsights(logs, now);
+    const dto = buildCoachActionRequestDto(
+      createBaseRequest({
+        insights,
+        exerciseLogs: logs,
+      }),
+      undefined,
+      now,
+    );
+
+    expect(dto.insights.e1rm.Bankdrücken?.progression).toMatchObject({
+      action: "hold",
+      reasonCode: "floor_breach_hold",
+      prescribedWeightKg: 78,
+      allowWeightIncrease: false,
+      lastReps: [6, 5, 5],
+      adherence: { status: "missed_floor", prescribedWeightKg: 78, prescribedReps: "6-10" },
+    });
+    expect(dto.insights.e1rm["Seitheben mit Kurzhanteln"]?.progressionIncrementKg).toBe(4);
+    expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
+  });
+
+  it("clamps outlier sheet progression fields to satisfy coachActionRequestDtoSchema and includes earlier completed same-day sessions", () => {
+    const now = new Date("2026-12-03T18:00:00.000Z"); // >45m after 10:00 workout -> post-workout
+    const logs = [
+      {
+        id: "prior-valid",
+        exerciseName: "Bankdrücken",
+        loggedAt: new Date("2026-11-28T10:00:00.000Z"),
+        weight: 100,
+        reps: 10,
+        rpe: 8,
+      },
+      ...Array.from({ length: 24 }, (_, idx) => ({
+        id: `set-${idx}`,
+        exerciseName: "Bankdrücken",
+        loggedAt: new Date(`2026-12-03T10:${String(idx).padStart(2, "0")}:00.000Z`),
+        weight: 1200,
+        reps: 250,
+        rpe: 12,
+      })),
+    ];
+
+    const insights = calculateTrainingInsights(logs, now);
+    const dto = buildCoachActionRequestDto(
+      createBaseRequest({
+        insights,
+        exerciseLogs: logs,
+        priorPrescriptions: {
+          bankdrücken: {
+            targetReps: "x".repeat(60),
+            targetWeightKg: 1500,
+            targetRpe: 3,
+          },
+        },
+      }),
+      undefined,
+      now,
+    );
+
+    const prog = dto.insights.e1rm.Bankdrücken?.progression;
+    expect(prog).toBeDefined();
+    expect(prog?.lastReps).toHaveLength(20);
+    expect(prog?.lastReps[0]).toBe(200);
+    expect(prog?.lastWeightKg).toBe(1000);
+    expect(prog?.lastMaxRpe).toBe(10);
+    expect(prog?.targetRpe).toBe(5);
+    expect(prog?.adherence.prescribedReps).toHaveLength(40);
+    expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
+  });
 });

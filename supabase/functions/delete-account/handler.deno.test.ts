@@ -7,6 +7,7 @@ const DELETE_ACCOUNT_URL = "https://example.supabase.co/functions/v1/delete-acco
 const GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 const SUPABASE_URL = "https://project.supabase.co";
 const SERVICE_ROLE_KEY = "service-role-secret";
+const VALID_PEPPER = "0123456789abcdef0123456789abcdef";
 
 function createTestEnv(overrides: Record<string, string | undefined> = {}) {
   const vars: Record<string, string | undefined> = {
@@ -14,6 +15,7 @@ function createTestEnv(overrides: Record<string, string | undefined> = {}) {
     SUPABASE_URL,
     SUPABASE_SERVICE_ROLE_KEY: SERVICE_ROLE_KEY,
     STRIPE_SECRET_KEY: "sk_test_delete_account",
+    ABUSE_PREVENTION_PEPPER: VALID_PEPPER,
     ...overrides,
   };
   return (key: string) => vars[key];
@@ -64,7 +66,7 @@ Deno.test("handleDeleteAccountRequest rejects non-POST methods with 405", async 
   assert.deepEqual(await res.json(), { error: "method-not-allowed" });
 });
 
-Deno.test("handleDeleteAccountRequest returns 500 when Supabase config is missing", async () => {
+Deno.test("handleDeleteAccountRequest returns 500 when Supabase config or pepper is missing", async () => {
   const req = createPostRequest({});
   const res = await handleDeleteAccountRequest(
     req,
@@ -75,6 +77,15 @@ Deno.test("handleDeleteAccountRequest returns 500 when Supabase config is missin
 
   assert.equal(res.status, 500);
   assert.deepEqual(await res.json(), { error: "missing-server-config" });
+
+  const missingPepperRes = await handleDeleteAccountRequest(
+    createPostRequest({}),
+    createDeps({
+      getEnv: createTestEnv({ ABUSE_PREVENTION_PEPPER: undefined }),
+    }),
+  );
+  assert.equal(missingPepperRes.status, 500);
+  assert.deepEqual(await missingPepperRes.json(), { error: "missing-server-config" });
 });
 
 Deno.test("handleDeleteAccountRequest returns 401 when Bearer token is missing or invalid", async () => {
@@ -162,11 +173,14 @@ Deno.test("handleDeleteAccountRequest deletes non-subscribed account atomically 
     billingCancellationPending: false,
   });
   assert.equal(stripeCancelCalled, false);
+  const expectedUserDigest = await computeSubjectDigest("user/with+chars", VALID_PEPPER);
   assert.deepEqual(deleteParams, {
     userId: "user/with+chars",
     canceledSubscriptionId: null,
     pendingCancelSubscriptionId: null,
     pendingCancelError: null,
+    subjectDigest: expectedUserDigest,
+    previousSubjectDigest: null,
   });
 
   assert.equal(calls.length, 1);
@@ -215,20 +229,25 @@ Deno.test("handleDeleteAccountRequest cancels active Stripe subscription synchro
     billingCancellationPending: false,
   });
   assert.equal(canceledSubId, "sub_active_sync");
+  const expectedDigest = await computeSubjectDigest("google-user-123", VALID_PEPPER);
   assert.deepEqual(deleteParams, {
     userId: "google-user-123",
     canceledSubscriptionId: "sub_active_sync",
     pendingCancelSubscriptionId: null,
     pendingCancelError: null,
+    subjectDigest: expectedDigest,
+    previousSubjectDigest: null,
   });
 });
 
 Deno.test("handleDeleteAccountRequest immediately erases personal data and records tombstone when Stripe is unreachable", async () => {
   let deleteParams: Record<string, unknown> | null = null;
 
+  const prevPepper = "fedcba9876543210fedcba9876543210";
   const res = await handleDeleteAccountRequest(
     createPostRequest({ revokeToken: "refresh-token-xyz" }),
     createDeps({
+      getEnv: createTestEnv({ ABUSE_PREVENTION_PEPPER_PREVIOUS: prevPepper }),
       getUserSubscriptionSummary: async () => ({
         ok: true,
         row: {
@@ -263,6 +282,8 @@ Deno.test("handleDeleteAccountRequest immediately erases personal data and recor
     canceledSubscriptionId: null,
     pendingCancelSubscriptionId: "sub_past_due_outage",
     pendingCancelError: "stripe-http-503",
+    subjectDigest: await computeSubjectDigest("google-user-123", VALID_PEPPER),
+    previousSubjectDigest: await computeSubjectDigest("google-user-123", prevPepper),
   });
 });
 

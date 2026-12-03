@@ -516,7 +516,16 @@ async function handleWithdrawConsent(): Promise<void> {
                   Nicht-Erreichbarkeit von Stripe bei Kontolöschung wird kurzfristig ausschließlich
                   die nicht-personenbezogene Abonnement-ID (ohne <code>user_id</code> oder E-Mail)
                   in <code>pending_subscription_cancellations</code> zur automatischen Nachholung der
-                  Kündigung vorgemerkt.
+                  Kündigung vorgemerkt. <strong>Ausschließlich für eingeladene Beta-Tester</strong>
+                  (<code>invite_grants</code>) mit ausdrücklich bestätigter Pflicht-Einwilligung bei
+                  Code-Einlösung (<code>eval_consent_version</code>, <code>eval_consent_at</code>;
+                  Art. 6 Abs. 1 lit. a &amp; Art. 9 Abs. 2 lit. a DSGVO) werden KI-Coaching-Verläufe
+                  (bereinigte Frage, strukturierte Trainingsmetriken ohne
+                  <code>freeUserInput</code>-Freitextnotizen und Biometrie, KI-Antwort sowie
+                  serverseitige Guardrail-Korrekturen) pseudonymisiert über
+                  <code>HMAC-SHA256</code> (<code>subject_digest</code>, ohne <code>user_id</code>
+                  oder E-Mail) bis zu 30 Tage in <code>beta_coach_eval_logs</code> zur
+                  Qualitätsanalyse gespeichert.
                 </li>
                 <li>
                   <strong>Datenschutzerklärung:</strong>
@@ -726,8 +735,9 @@ async function handleWithdrawConsent(): Promise<void> {
                   aktives Stripe-Abonnement (sofern Stripe vorübergehend nicht erreichbar ist, über
                   einen nicht-personenbezogenen Vormerk-Eintrag), löscht sofort Ihre
                   Supabase-Serverdaten (<code>user_subscriptions</code>, <code>invite_grants</code>,
-                  <code>ai_daily_usage</code>, <code>ai_request_results</code>), anonymisiert
-                  monatliche Token-Kostenzeilen irreversibel je Monat per Zufalls-UUID
+                  <code>ai_daily_usage</code>, <code>ai_request_results</code> sowie ggf. über
+                  <code>subject_digest</code> verknüpfte <code>beta_coach_eval_logs</code>),
+                  anonymisiert monatliche Token-Kostenzeilen irreversibel je Monat per Zufalls-UUID
                   (<code>deleted:&lt;uuid&gt;</code>), widerruft den Google-OAuth-Zugriff und
                   entfernt alle lokalen App-Daten inkl. Billing-Cache. Der pseudonyme
                   <code>HMAC-SHA256</code>-Starter-Digest bleibt ausschließlich zweckgebunden zum
@@ -751,9 +761,11 @@ async function handleWithdrawConsent(): Promise<void> {
                   <code>invite_grants</code>) werden über „Konto &amp; Daten löschen“ sofort
                   entfernt, Monatskosten je Monat per <code>deleted:&lt;uuid&gt;</code>
                   anonymisiert, eventuelle Kündigungs-Vormerkungen
-                  (<code>pending_subscription_cancellations</code>) nach Stripe-Vollzug gelöscht
-                  und der pseudonyme <code>HMAC-SHA256</code>-Starter-Digest nach spätestens 24
-                  Monaten Inaktivität bereinigt
+                  (<code>pending_subscription_cancellations</code>) nach Stripe-Vollzug gelöscht,
+                  eventuelle Beta-Evaluationslogs (<code>beta_coach_eval_logs</code>) nach
+                  spätestens 30 Tagen oder sofort bei Kontolöschung per <code>subject_digest</code>
+                  entfernt und der pseudonyme <code>HMAC-SHA256</code>-Starter-Digest nach spätestens
+                  24 Monaten Inaktivität bereinigt
                 </li>
                 <li>
                   <strong>Stripe / Link:</strong> Aktive Abonnements werden bei Kontolöschung
@@ -872,9 +884,11 @@ async function handleWithdrawConsent(): Promise<void> {
                 dem Supabase-EU-Backend werden nur pseudonyme Tageszähler (30 Tage),
                 Recovery-Zwischenspeicher (30 Minuten), Abo-/Tester-Berechtigungen
                 (<code>user_subscriptions</code>, <code>invite_grants</code>), monatliche
-                Token-Kostenstatistiken (bei Kontolöschung je Monat per Zufalls-UUID anonymisiert)
-                sowie der zweckgebundene <code>HMAC-SHA256</code>-Starter-Digest (max. 24 Monate
-                Inaktivität) gespeichert
+                Token-Kostenstatistiken (bei Kontolöschung je Monat per Zufalls-UUID anonymisiert),
+                einwilligungsgebundene pseudonyme Beta-Evaluationslogs ausschließlich für eingeladene
+                Beta-Tester (<code>beta_coach_eval_logs</code>, ohne <code>freeUserInput</code>,
+                30 Tage Speicherdauer) sowie der zweckgebundene
+                <code>HMAC-SHA256</code>-Starter-Digest (max. 24 Monate Inaktivität) gespeichert
               </li>
               <li>
                 <strong>Access &amp; Refresh Token Management:</strong> Kurze Gültigkeitsdauer der
@@ -1360,7 +1374,15 @@ async function handleWithdrawConsent(): Promise<void> {
                   (<code>ai_monthly_token_usage</code>). If Stripe is temporarily unreachable during
                   account deletion, only the non-personal subscription ID (zero <code>user_id</code>
                   or email) is temporarily recorded in <code>pending_subscription_cancellations</code>
-                  for automatic self-healing cancellation.
+                  for automatic self-healing cancellation. <strong>Exclusively for invited beta
+                  testers</strong> (<code>invite_grants</code>) with explicit mandatory consent
+                  recorded upon code redemption (<code>eval_consent_version</code>,
+                  <code>eval_consent_at</code>; Art. 6(1)(a) &amp; Art. 9(2)(a) GDPR), pseudonymized
+                  AI coaching turns (sanitized question, structured training telemetry omitting
+                  <code>freeUserInput</code> and biometrics, AI response, and server guardrail
+                  overrides) are stored in <code>beta_coach_eval_logs</code> under an
+                  <code>HMAC-SHA256</code> <code>subject_digest</code> (zero <code>user_id</code> or
+                  email) for up to 30 days for coaching quality evaluation.
                 </li>
                 <li>
                   <strong>Privacy Policy:</strong>
@@ -1570,8 +1592,9 @@ async function handleWithdrawConsent(): Promise<void> {
                   any active Stripe subscription (or records a non-personal tombstone for automatic
                   cancellation if Stripe is temporarily unreachable), deletes your Supabase server
                   data (<code>user_subscriptions</code>, <code>invite_grants</code>,
-                  <code>ai_daily_usage</code>, <code>ai_request_results</code>), irreversibly
-                  anonymizes monthly token cost rows per month with a random UUID
+                  <code>ai_daily_usage</code>, <code>ai_request_results</code>, plus any
+                  <code>beta_coach_eval_logs</code> matched by <code>subject_digest</code>),
+                  irreversibly anonymizes monthly token cost rows per month with a random UUID
                   (<code>deleted:&lt;uuid&gt;</code>), revokes Google OAuth access, and wipes local
                   app data and billing caches. Only the pseudonymous <code>HMAC-SHA256</code>
                   starter digest is retained strictly for anti-abuse prevention (Art. 6(1)(f),
@@ -1593,8 +1616,11 @@ async function handleWithdrawConsent(): Promise<void> {
                   immediately via “Delete Account &amp; Data”, monthly token cost rows are
                   anonymized per month via <code>deleted:&lt;uuid&gt;</code>, cancellation
                   tombstones (<code>pending_subscription_cancellations</code>) are deleted once
-                  Stripe cancellation completes, and the pseudonymous <code>HMAC-SHA256</code>
-                  starter digest expires after at most 24 months of inactivity
+                  Stripe cancellation completes, any beta evaluation logs
+                  (<code>beta_coach_eval_logs</code>) expire automatically after 30 days or are
+                  erased immediately on account deletion by <code>subject_digest</code>, and the
+                  pseudonymous <code>HMAC-SHA256</code> starter digest expires after at most 24 months
+                  of inactivity
                 </li>
                 <li>
                   <strong>Stripe / Link:</strong> Active subscriptions are canceled immediately on
@@ -1708,8 +1734,10 @@ async function handleWithdrawConsent(): Promise<void> {
                 AI request counters (30 days), short-lived AI recovery cache (30 minutes),
                 subscription/tester entitlements (<code>user_subscriptions</code>,
                 <code>invite_grants</code>), monthly AI token cost rollups (anonymized per month on
-                deletion with a random UUID), and the purpose-bound <code>HMAC-SHA256</code> starter
-                digest (up to 24 months of inactivity)
+                deletion with a random UUID), consent-gated pseudonymous beta evaluation logs
+                exclusively for invited testers (<code>beta_coach_eval_logs</code>, omitting
+                <code>freeUserInput</code>, 30-day retention), and the purpose-bound
+                <code>HMAC-SHA256</code> starter digest (up to 24 months of inactivity)
               </li>
               <li>
                 <strong>Access &amp; refresh token handling:</strong> Short-lived access tokens via

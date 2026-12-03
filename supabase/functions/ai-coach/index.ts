@@ -1,4 +1,5 @@
 import { extractBearerToken, verifyGoogleCaller } from "../_shared/auth.ts";
+import { buildBetaEvalInputSnapshot, recordBetaCoachEvalLog } from "../_shared/betaEvalLog.ts";
 import { formatEntitlementPayload } from "../_shared/entitlement.ts";
 import {
   type AttemptTokenUsage,
@@ -32,12 +33,14 @@ import {
   type TokenRequestKind,
 } from "../_shared/tokenCost.ts";
 import { executeClassifyAction } from "./classify.ts";
-import { postProcessCoachingAdvice } from "./postProcess.ts";
+import { type GuardrailOverride, postProcessCoachingAdvice } from "./postProcess.ts";
 import {
   assembleCoachingPrompt,
   buildBoundedConversationContents,
   buildSystemInstruction,
+  COACH_PROMPT_VERSION,
   deriveCoachRequestKind,
+  sanitizePromptText,
   shouldAllowPlanUpdate,
 } from "./prompt.ts";
 import {
@@ -83,6 +86,7 @@ export interface AiCoachHandlerDeps {
   authorizeAiRequest?: typeof authorizeAiRequest;
   refundQuota?: typeof refundQuota;
   recordTokenUsage?: typeof recordTokenUsage;
+  recordBetaCoachEvalLog?: typeof recordBetaCoachEvalLog;
   generateWithFallback?: typeof generateWithFallback;
   streamWithFallback?: typeof streamWithFallback;
   waitUntil?: (promise: Promise<unknown>) => void;
@@ -149,18 +153,27 @@ async function executeCoachAction(
   const completedSessionKeys =
     dto.mode === "planning" ? new Set<string>() : new Set(dto.completedSessionKeys ?? []);
 
+  const guardrailOverrides: GuardrailOverride[] = [];
   const advice = postProcessCoachingAdvice(
     result.data,
     dto.workoutPhase,
     dto.insights.deloadStatus,
     completedSessionKeys,
     dto.activePlan,
+    { e1rm: dto.insights.e1rm, question: dto.question, overridesOut: guardrailOverrides },
   );
+  if (guardrailOverrides.length > 0) {
+    console.info("[ai-coach] guardrail_overrides", { count: guardrailOverrides.length });
+  }
 
   return {
-    advice,
-    quota: formatQuotaPayload(authRow),
-    entitlement: formatEntitlementPayload(authRow),
+    payload: {
+      advice,
+      quota: formatQuotaPayload(authRow),
+      entitlement: formatEntitlementPayload(authRow),
+    },
+    model: result.model,
+    guardrailOverrides,
   };
 }
 
@@ -336,7 +349,12 @@ function createCoachStreamResponse(params: {
   quotaUsageDate: string | undefined;
   deps: Pick<
     Required<AiCoachHandlerDeps>,
-    "refundQuota" | "recordTokenUsage" | "streamWithFallback" | "requestResults" | "waitUntil"
+    | "refundQuota"
+    | "recordTokenUsage"
+    | "recordBetaCoachEvalLog"
+    | "streamWithFallback"
+    | "requestResults"
+    | "waitUntil"
   >;
 }): Response {
   const { dto, userId, subjectDigest, clientRequestId, config, authRow, quotaUsageDate, deps } =
@@ -387,10 +405,11 @@ function createCoachStreamResponse(params: {
       };
 
       const work = (async () => {
+        let completedResult: Awaited<ReturnType<typeof executeCoachAction>> | null = null;
         try {
-          let payload: Awaited<ReturnType<typeof executeCoachAction>>;
+          let actionResult: Awaited<ReturnType<typeof executeCoachAction>>;
           try {
-            payload = await executeCoachAction(
+            actionResult = await executeCoachAction(
               dto,
               config.geminiApiKey,
               authRow,
@@ -412,24 +431,51 @@ function createCoachStreamResponse(params: {
             userId,
             clientRequestId,
             action: dto.action,
-            payload,
+            payload: actionResult.payload,
           });
           if (!persistence.ok) {
             await failRequest(persistence.error === "not-found");
             return;
           }
-          emit("complete", payload);
+          completedResult = actionResult;
+          emit("complete", actionResult.payload);
         } finally {
           close();
-          await persistAttemptTokenUsages({
-            attempts: attemptUsages,
-            userId,
-            usageDate: quotaUsageDate,
-            requestKind,
-            entitlementSource,
-            config,
-            recordTokenUsage: deps.recordTokenUsage,
-          });
+          const backgroundTasks: Promise<unknown>[] = [
+            persistAttemptTokenUsages({
+              attempts: attemptUsages,
+              userId,
+              usageDate: quotaUsageDate,
+              requestKind,
+              entitlementSource,
+              config,
+              recordTokenUsage: deps.recordTokenUsage,
+            }),
+          ];
+          if (
+            completedResult &&
+            entitlementSource === "invite_grant" &&
+            authRow.beta_eval_logging_enabled === true
+          ) {
+            backgroundTasks.push(
+              deps.recordBetaCoachEvalLog(config.supabaseUrl, config.serviceRoleKey, {
+                subjectDigest,
+                sessionDate: dto.localDate,
+                turnIndex: dto.previousMessages.length,
+                requestKind,
+                coachingMode: dto.mode,
+                workoutPhase: dto.workoutPhase,
+                locale: dto.locale,
+                model: completedResult.model,
+                promptVersion: COACH_PROMPT_VERSION,
+                question: (dto.question ? sanitizePromptText(dto.question) : "") || null,
+                inputSnapshot: buildBetaEvalInputSnapshot(dto),
+                advice: completedResult.payload.advice,
+                guardrailOverrides: completedResult.guardrailOverrides,
+              }),
+            );
+          }
+          await Promise.allSettled(backgroundTasks);
         }
       })();
 
@@ -648,6 +694,7 @@ async function handleVerifiedCoachRequest(
       | "authorizeAiRequest"
       | "refundQuota"
       | "recordTokenUsage"
+      | "recordBetaCoachEvalLog"
       | "generateWithFallback"
       | "streamWithFallback"
       | "waitUntil"
@@ -759,6 +806,7 @@ export async function handleAiCoachRequest(
     authorizeAiRequest: deps.authorizeAiRequest ?? authorizeAiRequest,
     refundQuota: deps.refundQuota ?? refundQuota,
     recordTokenUsage: deps.recordTokenUsage ?? recordTokenUsage,
+    recordBetaCoachEvalLog: deps.recordBetaCoachEvalLog ?? recordBetaCoachEvalLog,
     generateWithFallback: deps.generateWithFallback ?? generateWithFallback,
     streamWithFallback: deps.streamWithFallback ?? streamWithFallback,
     waitUntil: deps.waitUntil ?? defaultWaitUntil,

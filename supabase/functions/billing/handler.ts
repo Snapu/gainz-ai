@@ -9,6 +9,7 @@ import {
   readJsonBodyWithLimit,
 } from "../_shared/http.ts";
 import {
+  BETA_EVAL_CONSENT_VERSION,
   checkInviteRedeemRateLimit,
   extractClientIp,
   type InviteRedeemErrorCode,
@@ -47,7 +48,7 @@ export interface BillingHandlerDeps {
 
 type BillingAction =
   | { action: "status" }
-  | { action: "redeem-invite"; code: string }
+  | { action: "redeem-invite"; code: string; evalConsentVersion?: string }
   | { action: "checkout" }
   | { action: "portal" };
 
@@ -73,7 +74,12 @@ function parseBillingAction(value: unknown): BillingAction | null {
     return { action: "status" };
   }
   if (record.action === "redeem-invite" && typeof record.code === "string") {
-    return { action: "redeem-invite", code: record.code };
+    return {
+      action: "redeem-invite",
+      code: record.code,
+      evalConsentVersion:
+        typeof record.evalConsentVersion === "string" ? record.evalConsentVersion : undefined,
+    };
   }
   if (record.action === "checkout") {
     return { action: "checkout" };
@@ -170,6 +176,7 @@ async function handlePortalAction(
 
 const INVITE_ERROR_STATUS: Record<InviteRedeemErrorCode | "billing-unavailable", number> = {
   "invite-invalid": 400,
+  "beta-consent-required": 400,
   "invite-exhausted": 409,
   "invite-already-redeemed": 409,
   "invite-expired": 410,
@@ -180,6 +187,7 @@ async function handleRedeemInviteAction(
   req: Request,
   userId: string,
   rawCode: string,
+  evalConsentVersion: string | undefined,
   config: BillingServerConfig,
   digests: { subjectDigest: string; previousSubjectDigest: string | null },
   deps: BillingHandlerDeps,
@@ -202,6 +210,10 @@ async function handleRedeemInviteAction(
     return jsonResponse({ error: "billing-unavailable" }, 500);
   }
 
+  if (evalConsentVersion?.trim() !== BETA_EVAL_CONSENT_VERSION) {
+    return jsonResponse({ error: "beta-consent-required" }, 400);
+  }
+
   const normalizedCode = rawCode.trim().toUpperCase();
   if (normalizedCode.length < 3 || normalizedCode.length > 64) {
     return jsonResponse({ error: "invite-invalid" }, 400);
@@ -211,6 +223,7 @@ async function handleRedeemInviteAction(
   const redeemResult = await redeemFn(config.supabaseUrl, config.serviceRoleKey, {
     userId,
     code: normalizedCode,
+    evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
   });
 
   if (!redeemResult.ok) {
@@ -282,7 +295,15 @@ export async function handleBillingRequest(
   const digests = await deriveSubjectDigests(caller.userId, config.peppers);
 
   if (parsedAction.action === "redeem-invite") {
-    return handleRedeemInviteAction(req, caller.userId, parsedAction.code, config, digests, deps);
+    return handleRedeemInviteAction(
+      req,
+      caller.userId,
+      parsedAction.code,
+      parsedAction.evalConsentVersion,
+      config,
+      digests,
+      deps,
+    );
   }
 
   const fetchStatus = deps.getEntitlementStatus ?? getEntitlementStatus;

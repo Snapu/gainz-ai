@@ -8,6 +8,11 @@ import {
   readJsonBodyWithLimit,
 } from "../_shared/http.ts";
 import { cancelStripeSubscription } from "../_shared/stripe.ts";
+import {
+  type AbusePreventionPeppers,
+  deriveSubjectDigests,
+  loadAbusePreventionPeppers,
+} from "../_shared/subjectDigest.ts";
 import { deleteUserAccountData, getUserSubscriptionSummary } from "../_shared/subscriptions.ts";
 
 const GOOGLE_REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke";
@@ -101,15 +106,17 @@ function resolveEnvConfig(readEnv: (name: string) => string | undefined): {
   supabaseUrl: string;
   serviceRoleKey: string;
   stripeSecretKey: string | undefined;
+  peppers: AbusePreventionPeppers;
 } | null {
   const clientId = (readEnv("GOOGLE_CLIENT_ID") ?? "").trim() || DEFAULT_GOOGLE_CLIENT_ID;
   const supabaseUrl = readEnv("SUPABASE_URL");
   const serviceRoleKey = readEnv("SUPABASE_SERVICE_ROLE_KEY");
-  if (!supabaseUrl || !serviceRoleKey) {
+  const peppers = loadAbusePreventionPeppers(readEnv);
+  if (!supabaseUrl || !serviceRoleKey || !peppers) {
     return null;
   }
   const stripeSecretKey = readEnv("STRIPE_SECRET_KEY")?.trim() || undefined;
-  return { clientId, supabaseUrl, serviceRoleKey, stripeSecretKey };
+  return { clientId, supabaseUrl, serviceRoleKey, stripeSecretKey, peppers };
 }
 
 function selectTokenToRevoke(
@@ -217,12 +224,16 @@ export async function handleDeleteAccountRequest(
     return jsonResponse({ error: "account-deletion-failed" }, 502);
   }
 
+  const digests = await deriveSubjectDigests(caller.userId, config.peppers);
+
   const deleteAccountData = deps.deleteUserAccountData ?? deleteUserAccountData;
   const eraseResult = await deleteAccountData(config.supabaseUrl, config.serviceRoleKey, {
     userId: caller.userId,
     canceledSubscriptionId: cancelPrep.canceledSubscriptionId,
     pendingCancelSubscriptionId: cancelPrep.pendingCancelSubscriptionId,
     pendingCancelError: cancelPrep.pendingCancelError,
+    subjectDigest: digests.subjectDigest,
+    previousSubjectDigest: digests.previousSubjectDigest,
   });
   if (!eraseResult.ok) {
     return jsonResponse({ error: "account-deletion-failed" }, 502);

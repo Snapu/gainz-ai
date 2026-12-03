@@ -69,6 +69,147 @@ export function getProgressionIncrement(category: ExerciseCategory): number {
   }
 }
 
+export type ExerciseEquipmentType = "barbell" | "dumbbell" | "cable_machine" | "bodyweight";
+
+const DUMBBELL_PATTERN = /\b(?:dumbbell|dumbbells|db|kh)\b|kurzhantel/i;
+const INHERENT_DUMBBELL_PATTERN =
+  /\b(?:arnold press|lateral raises?|seitheben|front raises?|frontheben|hammer curls?|concentration curls?|konzentrationscurls?|goblet squat)\b/i;
+const SINGLE_DUMBBELL_PATTERN =
+  /\b(?:one[- ]?arm|single[- ]?arm|unilateral|einarmig\w*|goblet|pullover|concentration|konzentrations\w*|suitcase|koffer|dumbbell row|kurzhantelrudern)\b|überz[üu]ge/i;
+const BODYWEIGHT_PATTERN =
+  /\b(pull-?ups?|chin-?ups?|klimmz[üu]ge|push-?ups?|liegest[üu]tze|dips|planks?|crunches?|ab wheel|hanging leg raise|leg raises|beinheben|nordic curl)\b/i;
+const CABLE_MACHINE_PATTERN =
+  /\b(?:cable|kabel\w*|machine|maschine\w*|latzug\w*|latziehen\w*|pulldowns?|seated rows?|leg press|beinpresse\w*|leg curls?|beinbeuger\w*|leg extensions?|beinstrecker\w*|butterfly|pec deck|chest press|hack squat|face pulls?|pushdowns?|trizepsdr[üu]cken\w*|smith|multipresse\w*)\b/i;
+
+/** Infers the equipment category from an exercise name for load quantization. */
+export function inferExerciseEquipment(exerciseName: string): ExerciseEquipmentType {
+  if (DUMBBELL_PATTERN.test(exerciseName)) return "dumbbell";
+  if (BODYWEIGHT_PATTERN.test(exerciseName)) return "bodyweight";
+  if (CABLE_MACHINE_PATTERN.test(exerciseName)) return "cable_machine";
+  if (INHERENT_DUMBBELL_PATTERN.test(exerciseName)) return "dumbbell";
+  return "barbell";
+}
+
+/** Returns true when an exercise uses dumbbells. */
+export function isDumbbellExercise(exerciseName: string): boolean {
+  return inferExerciseEquipment(exerciseName) === "dumbbell";
+}
+
+/** Returns true when an exercise uses a pair of dumbbells (internally stored as total weight). */
+export function isBilateralDumbbellExercise(exerciseName: string): boolean {
+  return isDumbbellExercise(exerciseName) && !SINGLE_DUMBBELL_PATTERN.test(exerciseName);
+}
+
+/** Rounds a numeric weight or increment to two decimal places. */
+export function roundToTwoDecimals(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function isWeightedPositiveRepLog<T extends { weight?: number; reps?: number }>(
+  log: T,
+): log is T & { weight: number; reps: number } {
+  return (
+    typeof log.weight === "number" &&
+    Number.isFinite(log.weight) &&
+    log.weight > 0 &&
+    typeof log.reps === "number" &&
+    Number.isFinite(log.reps) &&
+    log.reps > 0
+  );
+}
+
+/**
+ * Filters weighted, positive-rep logs down to working sets (>= 60% of the session's
+ * maximum weight), falling back to all weighted sets if none meet the threshold.
+ */
+export function filterWorkingWeightedLogs<T extends { weight?: number; reps?: number }>(
+  logs: readonly T[],
+): Array<T & { weight: number; reps: number }> {
+  const weighted = logs.filter(isWeightedPositiveRepLog);
+  if (weighted.length === 0) return [];
+  const maxWeight = Math.max(...weighted.map((l) => l.weight));
+  const working = weighted.filter((l) => l.weight >= maxWeight * 0.6);
+  return working.length > 0 ? working : weighted;
+}
+
+const MIN_STEP_BY_EQUIPMENT: Record<Exclude<ExerciseEquipmentType, "bodyweight">, number> = {
+  dumbbell: 2,
+  cable_machine: 1,
+  barbell: 1.25,
+};
+
+function findSmallestObservedStep(
+  loggedWeights: readonly number[],
+  minObserved: number,
+): number | null {
+  const uniqueSorted = Array.from(
+    new Set(loggedWeights.filter((w) => typeof w === "number" && Number.isFinite(w) && w > 0)),
+  ).sort((a, b) => a - b);
+
+  let smallestDiff: number | null = null;
+  for (let i = 1; i < uniqueSorted.length; i++) {
+    const prev = uniqueSorted[i - 1];
+    const curr = uniqueSorted[i];
+    if (prev == null || curr == null) continue;
+    const diff = roundToTwoDecimals(curr - prev);
+    if (diff >= minObserved && diff <= 10 && (smallestDiff === null || diff < smallestDiff)) {
+      smallestDiff = diff;
+    }
+  }
+  return smallestDiff;
+}
+
+function fallbackStepByEquipment(
+  equipment: Exclude<ExerciseEquipmentType, "bodyweight">,
+  category: ExerciseCategory,
+  currentWeightKg = 0,
+  isBilateralDb = true,
+): number {
+  if (equipment === "dumbbell") {
+    const threshold = isBilateralDb ? 24 : 12;
+    const baseStep = isBilateralDb ? 2 : 1;
+    return currentWeightKg > threshold ? baseStep * 2 : baseStep;
+  }
+  if (equipment === "cable_machine") {
+    return category === "lower-compound" && currentWeightKg >= 80 ? 5 : 2.5;
+  }
+  if (category === "lower-compound" && (currentWeightKg <= 0 || currentWeightKg >= 60)) {
+    return 5;
+  }
+  return 2.5;
+}
+
+/**
+ * Resolves the smallest realistic load step (in kg, total combined weight for bilateral dumbbells)
+ * by prioritizing observed steps from the athlete's logged weight history and falling back
+ * to equipment- and category-appropriate increments.
+ */
+export function resolveProgressionStepKg(
+  exerciseName: string,
+  category: ExerciseCategory,
+  loggedWeights: readonly number[],
+  currentWeightKg?: number,
+): number {
+  const equipment = inferExerciseEquipment(exerciseName);
+  if (equipment === "bodyweight") {
+    const hasAddedLoad =
+      (currentWeightKg ?? 0) > 0 ||
+      loggedWeights.some((w) => typeof w === "number" && Number.isFinite(w) && w > 0);
+    if (!hasAddedLoad) return 0;
+    const observed = findSmallestObservedStep(loggedWeights, 1.25);
+    return observed ?? 2.5;
+  }
+
+  const isBilateralDb = equipment === "dumbbell" ? isBilateralDumbbellExercise(exerciseName) : true;
+  const minObserved =
+    equipment === "dumbbell" && !isBilateralDb ? 1 : MIN_STEP_BY_EQUIPMENT[equipment];
+
+  const observed = findSmallestObservedStep(loggedWeights, minObserved);
+  if (observed !== null) return observed;
+
+  return fallbackStepByEquipment(equipment, category, currentWeightKg, isBilateralDb);
+}
+
 /** Helper to build a MuscleActivation entry concisely. */
 function act(primary: MuscleGroup, ...secondaries: [MuscleGroup, number][]): MuscleActivation {
   return {
@@ -114,6 +255,9 @@ const DEFAULT_EXERCISE_ACTIVATION_MAP: Record<string, MuscleActivation> = {
   Latzug: act("Lats", ["Biceps", 0.5], ["Upper Back", 0.3]),
   Latziehen: act("Lats", ["Biceps", 0.5], ["Upper Back", 0.3]),
   "Cable Row": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
+  "Seated Cable Row": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
+  Kabelrudern: act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
+  "Sitzendes Kabelrudern": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
   "Rudern am Kabelzug": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
   "Seated Row": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
   Deadlift: act("Glutes", ["Hamstrings", 0.8], ["Upper Back", 0.6], ["Lats", 0.4], ["Quads", 0.3]),
@@ -137,6 +281,7 @@ const DEFAULT_EXERCISE_ACTIVATION_MAP: Record<string, MuscleActivation> = {
   "Lateral Raises": act("Side Delts"),
   Seitheben: act("Side Delts"),
   "Seitheben (Kurzhantel)": act("Side Delts"),
+  "Seitheben mit Kurzhanteln": act("Side Delts"),
   "Cable Lateral Raise": act("Side Delts"),
   "Upright Row": act("Side Delts", ["Upper Back", 0.4], ["Biceps", 0.3]),
   "Aufrechtes Rudern": act("Side Delts", ["Upper Back", 0.4], ["Biceps", 0.3]),
@@ -176,7 +321,10 @@ const DEFAULT_EXERCISE_ACTIVATION_MAP: Record<string, MuscleActivation> = {
   // Biceps
   "Bicep Curl": act("Biceps"),
   Bizepscurls: act("Biceps"),
+  "Bizepscurls mit Kurzhanteln": act("Biceps"),
   "Hammer Curl": act("Biceps"),
+  "Hammer Curls": act("Biceps"),
+  "Hammer Curls mit Kurzhanteln": act("Biceps"),
   "Preacher Curl": act("Biceps"),
   "Scott Curls": act("Biceps"),
   "SZ-Curls": act("Biceps"),

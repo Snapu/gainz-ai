@@ -29,7 +29,9 @@ create table if not exists public.invite_grants (
   code text not null references public.invite_codes (code),
   granted_at timestamptz not null default now(),
   expires_at timestamptz,
-  revoked_at timestamptz
+  revoked_at timestamptz,
+  eval_consent_version text,
+  eval_consent_at timestamptz
 );
 
 create index if not exists idx_invite_grants_code
@@ -163,7 +165,8 @@ grant execute on function public.check_invite_redeem_rate_limit(text, text, inte
 
 create or replace function public.redeem_invite_code(
   p_user_id text,
-  p_code text
+  p_code text,
+  p_eval_consent_version text default null
 )
 returns table (
   ok boolean,
@@ -178,6 +181,7 @@ declare
   v_now timestamptz := now();
   v_user_id text := trim(coalesce(p_user_id, ''));
   v_code text := upper(trim(coalesce(p_code, '')));
+  v_eval_consent_version text := nullif(trim(coalesce(p_eval_consent_version, '')), '');
   v_existing_grant public.invite_grants%rowtype;
   v_existing_code_active boolean := false;
   v_existing_active boolean := false;
@@ -186,6 +190,11 @@ declare
 begin
   if length(v_user_id) = 0 then
     raise exception 'p_user_id must not be empty';
+  end if;
+
+  if v_eval_consent_version is null or length(v_eval_consent_version) > 64 then
+    return query select false, 'beta-consent-required'::text, null::timestamptz;
+    return;
   end if;
 
   if length(v_code) < 3 or length(v_code) > 64 then
@@ -236,6 +245,12 @@ begin
 
   if v_existing_grant.user_id is not null and v_existing_grant.code = v_code then
     if v_existing_active and v_code_row.is_active then
+      update public.invite_grants
+      set eval_consent_version = coalesce(public.invite_grants.eval_consent_version, v_eval_consent_version),
+          eval_consent_at = coalesce(public.invite_grants.eval_consent_at, v_now)
+      where user_id = v_user_id
+        and public.invite_grants.eval_consent_at is null;
+
       return query select true, null::text, v_existing_grant.expires_at;
       return;
     end if;
@@ -280,17 +295,35 @@ begin
     else null
   end;
 
-  insert into public.invite_grants (user_id, code, granted_at, expires_at, revoked_at)
-  values (v_user_id, v_code, v_now, v_grant_expires_at, null)
+  insert into public.invite_grants (
+    user_id,
+    code,
+    granted_at,
+    expires_at,
+    revoked_at,
+    eval_consent_version,
+    eval_consent_at
+  )
+  values (
+    v_user_id,
+    v_code,
+    v_now,
+    v_grant_expires_at,
+    null,
+    v_eval_consent_version,
+    v_now
+  )
   on conflict (user_id) do update
   set code = excluded.code,
       granted_at = excluded.granted_at,
       expires_at = excluded.expires_at,
-      revoked_at = null;
+      revoked_at = null,
+      eval_consent_version = excluded.eval_consent_version,
+      eval_consent_at = excluded.eval_consent_at;
 
   return query select true, null::text, v_grant_expires_at;
 end;
 $$;
 
-revoke all on function public.redeem_invite_code(text, text) from public, anon, authenticated;
-grant execute on function public.redeem_invite_code(text, text) to service_role;
+revoke all on function public.redeem_invite_code(text, text, text) from public, anon, authenticated;
+grant execute on function public.redeem_invite_code(text, text, text) to service_role;

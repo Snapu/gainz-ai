@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GenerateWithFallbackOptions, StreamWithFallbackOptions } from "../_shared/gemini";
 import { type AiCoachHandlerDeps, handleAiCoachRequest } from "./index";
-import { deriveCoachRequestKind } from "./prompt";
+import { COACH_PROMPT_VERSION, deriveCoachRequestKind } from "./prompt";
 import {
   type AiRequestResultRow,
   type AiRequestResultsStore,
@@ -229,6 +229,7 @@ function createDeps(overrides: Partial<AiCoachHandlerDeps> = {}) {
     authorizeAiRequest: vi.fn(async () => defaultAuthRow),
     refundQuota: vi.fn(async () => undefined),
     recordTokenUsage: vi.fn(async () => true),
+    recordBetaCoachEvalLog: vi.fn(async () => true),
     generateWithFallback: generateSpy as unknown as NonNullable<
       AiCoachHandlerDeps["generateWithFallback"]
     >,
@@ -2197,5 +2198,194 @@ describe("TICKET-019 token usage metering and cost caps", () => {
         outputTokens: 50,
       }),
     );
+  });
+
+  it("logs pseudonymized beta_coach_eval_logs strictly for consented invite_grant turns and skips subscription/free_allowance", async () => {
+    const betaLogSpy = vi.fn<NonNullable<AiCoachHandlerDeps["recordBetaCoachEvalLog"]>>(
+      async () => true,
+    );
+
+    const makeCoachDtoWithProgression = () =>
+      createValidCoachDto({
+        question: "Warum 78kg?",
+        userProfile: {
+          workoutDaysPerWeek: 3,
+          fitnessGoal: ["build_muscle"],
+          freeUserInput: "Private medical context must be stripped",
+        },
+        insights: {
+          acwr: 1.0,
+          deloadStatus: "none",
+          deloadEndsAt: null,
+          deloadTimeRemainingMs: null,
+          deloadTriggerSnapshot: null,
+          fatigue: {
+            shouldDeload: false,
+            hasSufficientHistory: true,
+            decliningExercises: 0,
+            riskScore: 1,
+            loadWindow: {
+              sets: {
+                weekMinus3: 8,
+                weekMinus2: 9,
+                weekMinus1: 10,
+                current: 6,
+                prior3WeekAvg: 9,
+                ratioVsPriorAvg: 1,
+              },
+              tonnage: {
+                weekMinus3: 4000,
+                weekMinus2: 4200,
+                weekMinus1: 4500,
+                current: 2600,
+                prior3WeekAvg: 4233,
+                ratioVsPriorAvg: 1,
+              },
+            },
+          },
+          muscleGroups: {},
+          e1rm: {
+            "Bench Press": {
+              e1rm: 95,
+              trend: [92, 95],
+              trendDates: ["2026-11-10", "2026-11-15"],
+              plateau: false,
+              rpeOverloadReady: false,
+              targetWeightHyp: { low: 70, high: 80 },
+              targetWeightStr: { low: 82.5, high: 90 },
+              swapRecommended: false,
+              progressionIncrementKg: 2.5,
+              progression: {
+                action: "hold",
+                reasonCode: "reps_incomplete",
+                lastWeightKg: 78,
+                lastReps: [6, 5, 5],
+                lastMaxRpe: 9.5,
+                targetRepMin: 6,
+                targetRepMax: 10,
+                targetRpe: 8.5,
+                stepKg: 2.5,
+                prescribedWeightKg: 78,
+                allowWeightIncrease: false,
+                isIsolation: false,
+                adherence: { status: "missed_reps" },
+              },
+            },
+          },
+        },
+      });
+
+    // 1. Consented InviteGrant + unsafe LLM weight -> captures guardrailOverrides & omits freeUserInput
+    const consentedDeps = createDeps({
+      authorizeAiRequest: vi.fn(async () => ({
+        allowed: true,
+        denial_reason: null,
+        admitted_source: "invite_grant" as const,
+        current_count: 1,
+        daily_limit: 15,
+        reset_at: "2026-11-16T00:00:00.000Z",
+        global_capped: false,
+        entitlement_source: "invite_grant" as const,
+        can_use_coach: true,
+        can_use_classify: true,
+        evaluated_at: "2026-11-15T10:30:00.000Z",
+        free_coach_used: 0,
+        free_coach_limit: 30,
+        free_classify_used: 0,
+        free_classify_limit: 40,
+        invite_expires_at: "2026-12-15T00:00:00.000Z",
+        beta_eval_logging_enabled: true,
+      })),
+      recordBetaCoachEvalLog: betaLogSpy,
+      streamWithFallback: vi.fn(async () => ({
+        data: {
+          coachMessage: "Try 80.5kg",
+          recommendedWorkout: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetReps: "6-10",
+              targetWeight: "80.5kg",
+            },
+          ],
+        },
+        model: "gemini-3.8-flash",
+      })) as unknown as NonNullable<AiCoachHandlerDeps["streamWithFallback"]>,
+    });
+
+    const resConsented = await handleAiCoachRequest(
+      createJsonRequest(makeCoachDtoWithProgression()),
+      consentedDeps.deps,
+    );
+    await readSseEvents(resConsented);
+    await Promise.all(consentedDeps.waitUntilPromises);
+
+    expect(betaLogSpy).toHaveBeenCalledTimes(1);
+    const loggedCall = betaLogSpy.mock.calls[0]?.[2];
+    expect(loggedCall).toMatchObject({
+      sessionDate: "2026-11-15",
+      turnIndex: 0,
+      model: "gemini-3.8-flash",
+      promptVersion: COACH_PROMPT_VERSION,
+      question: "Warum 78kg?",
+      guardrailOverrides: [
+        {
+          exerciseName: "Bench Press",
+          originalWeightKg: 80.5,
+          clampedWeightKg: 78,
+          action: "hold",
+          reasonCode: "reps_incomplete",
+        },
+      ],
+    });
+    expect(JSON.stringify(loggedCall?.inputSnapshot)).not.toContain("Private medical context");
+
+    // 2. Non-consented invite_grant, subscription, and free_allowance must NEVER emit beta eval logs
+    betaLogSpy.mockClear();
+    for (const authOverride of [
+      {
+        admitted_source: "invite_grant" as const,
+        entitlement_source: "invite_grant" as const,
+        beta_eval_logging_enabled: false,
+      },
+      {
+        admitted_source: "subscription" as const,
+        entitlement_source: "subscription" as const,
+        beta_eval_logging_enabled: true,
+      },
+      {
+        admitted_source: "free_allowance" as const,
+        entitlement_source: "free_allowance" as const,
+        beta_eval_logging_enabled: false,
+      },
+    ]) {
+      const otherDeps = createDeps({
+        authorizeAiRequest: vi.fn(async () => ({
+          allowed: true,
+          denial_reason: null,
+          current_count: 1,
+          daily_limit: 15,
+          reset_at: "2026-11-16T00:00:00.000Z",
+          global_capped: false,
+          can_use_coach: true,
+          can_use_classify: true,
+          evaluated_at: "2026-11-15T10:30:00.000Z",
+          free_coach_used: 0,
+          free_coach_limit: 30,
+          free_classify_used: 0,
+          free_classify_limit: 40,
+          ...authOverride,
+        })),
+        recordBetaCoachEvalLog: betaLogSpy,
+      });
+
+      const resOther = await handleAiCoachRequest(
+        createJsonRequest(makeCoachDtoWithProgression()),
+        otherDeps.deps,
+      );
+      await readSseEvents(resOther);
+      await Promise.all(otherDeps.waitUntilPromises);
+    }
+    expect(betaLogSpy).not.toHaveBeenCalled();
   });
 });

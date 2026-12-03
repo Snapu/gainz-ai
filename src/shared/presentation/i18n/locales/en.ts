@@ -685,12 +685,19 @@ export const en = {
     inviteRedeemSuccessTitle: "Tester Access Activated",
     inviteRedeemSuccessDesc: "Full AI coaching and workout planning limits are now unlocked.",
     inviteRedeemErrorTitle: "Invite Code Error",
+    inviteBetaConsentStart: "I agree to mandatory pseudonymized beta evaluation logging per the ",
+    inviteBetaConsentPrivacyLink: "Privacy Policy",
+    inviteBetaConsentEnd: " for coaching quality analysis.",
+    inviteBetaConsentDetail:
+      "During beta tester access, AI coach prompts, responses, and guardrail overrides are stored pseudonymously without raw user IDs or emails for 30 days and deleted upon account removal.",
     inviteErrors: {
       invalid: "This invite code is not valid.",
       exhausted: "This invite code has reached its redemption limit.",
       expired: "This invite code has expired.",
       alreadyRedeemed:
         "Your account already has an active invite grant or has previously used this code.",
+      consentRequired:
+        "Please confirm the beta evaluation logging disclaimer before redeeming an invite code.",
       rateLimited: "Too many attempts. Please try again in a few minutes.",
       unavailable: "Membership service is temporarily unavailable.",
     },

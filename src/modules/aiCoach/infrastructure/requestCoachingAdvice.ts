@@ -13,9 +13,13 @@ import {
 import { isoDateString } from "@/modules/sharedKernel/domain";
 import {
   classifyExercise,
+  computeProgressionPrescription,
   getMuscleActivation,
-  getProgressionIncrement,
   type MuscleActivation,
+  normalizeExerciseName,
+  type PriorPrescriptionTarget,
+  type ProgressionPrescription,
+  resolveProgressionStepKgFromLogs,
 } from "@/modules/trainingInsights/domain";
 import {
   getSessionStartBoundary,
@@ -30,6 +34,7 @@ import {
   type CoachingAdviceResult,
   type CoachingMessage,
   type CoachingMode,
+  extractPriorPrescriptions,
   extractUserQuestion,
   type RecoverCoachingAdviceError,
   type RecoverCoachingAdviceResult,
@@ -38,6 +43,7 @@ import {
   TrainingPlan,
 } from "../domain";
 import { AiEdgeHttpError, postAiCoachStream, postAiEdgeFunction } from "./aiEdgeClient";
+import { LocalStorageMessageRepository } from "./LocalStorageMessageRepository";
 
 const plannedExerciseResponseSchema = z.object({
   exerciseName: z.string().min(1),
@@ -175,6 +181,7 @@ export type CoachActionRequestDto = {
         swapRecommended: boolean;
         primaryMuscle?: string;
         progressionIncrementKg: number;
+        progression?: ProgressionPrescription;
       }
     >;
   };
@@ -385,9 +392,62 @@ function mapUserProfileDto(
   });
 }
 
+function mapProgressionDto(p: ProgressionPrescription): ProgressionPrescription {
+  return compactObject({
+    action: p.action,
+    reasonCode: p.reasonCode,
+    lastWeightKg: clampNumber(p.lastWeightKg, 0, 1000),
+    lastReps: p.lastReps.slice(0, 20).map((r) => clampNumber(Math.round(r), 0, 200)),
+    lastMaxRpe:
+      typeof p.lastMaxRpe === "number" && Number.isFinite(p.lastMaxRpe)
+        ? clampNumber(p.lastMaxRpe, 1, 10)
+        : undefined,
+    targetRepMin: clampNumber(Math.round(p.targetRepMin), 1, 100),
+    targetRepMax: clampNumber(Math.round(p.targetRepMax), 1, 100),
+    targetRpe: clampNumber(p.targetRpe, 5, 10),
+    stepKg: clampNumber(p.stepKg, 0, 50),
+    prescribedWeightKg: clampNumber(p.prescribedWeightKg, 0, 1000),
+    allowWeightIncrease: Boolean(p.allowWeightIncrease),
+    isIsolation: Boolean(p.isIsolation),
+    adherence: compactObject({
+      status: p.adherence.status,
+      prescribedWeightKg:
+        typeof p.adherence.prescribedWeightKg === "number" &&
+        Number.isFinite(p.adherence.prescribedWeightKg)
+          ? clampNumber(p.adherence.prescribedWeightKg, 0, 1000)
+          : undefined,
+      prescribedReps: p.adherence.prescribedReps
+        ? p.adherence.prescribedReps.slice(0, 40)
+        : undefined,
+    }),
+  });
+}
+
+function collectLatestLogTimestampMsByExercise(
+  exerciseLogs: CoachingAdviceRequest["exerciseLogs"],
+  progressionBoundaryMs?: number,
+): Record<string, number> {
+  const latest: Record<string, number> = {};
+  for (const log of exerciseLogs) {
+    if (log.synthetic || (log.weight ?? 0) <= 0 || (log.reps ?? 0) <= 0) continue;
+    const ms = log.loggedAt.getTime();
+    if (progressionBoundaryMs != null && ms >= progressionBoundaryMs) continue;
+    const key = normalizeExerciseName(log.exerciseName);
+    if (!key) continue;
+    if (latest[key] == null || ms > latest[key]) {
+      latest[key] = ms;
+    }
+  }
+  return latest;
+}
+
 function mapInsightsDto(
   insights: CoachingAdviceRequest["insights"],
   muscleMap: Record<string, MuscleActivation>,
+  exerciseLogs: CoachingAdviceRequest["exerciseLogs"],
+  progressionBoundaryMs: number | undefined,
+  primaryGoal: string | undefined,
+  priorPrescriptions: Record<string, PriorPrescriptionTarget>,
 ): CoachActionRequestDto["insights"] {
   const muscleGroups: CoachActionRequestDto["insights"]["muscleGroups"] = {};
   for (const [muscle, data] of Object.entries(insights.muscleGroups).slice(0, 25)) {
@@ -404,10 +464,27 @@ function mapInsightsDto(
     });
   }
 
+  const deloadActive = insights.deloadStatus === "active";
   const e1rm: CoachActionRequestDto["insights"]["e1rm"] = {};
   for (const [name, data] of Object.entries(insights.e1rm).slice(0, 200)) {
     const cleanName = name.trim().slice(0, 120);
     if (!cleanName) continue;
+    const canonical = normalizeExerciseName(name);
+    const category = classifyExercise(name, muscleMap);
+    const progression = computeProgressionPrescription({
+      exerciseName: name,
+      category,
+      logs: exerciseLogs,
+      sessionStartBoundaryMs: progressionBoundaryMs,
+      primaryGoal,
+      deloadActive,
+      swapRecommended: data.swapRecommended,
+      priorPrescription: priorPrescriptions[canonical],
+    });
+    const stepKg =
+      progression?.stepKg ??
+      resolveProgressionStepKgFromLogs(name, category, exerciseLogs, progressionBoundaryMs);
+
     e1rm[cleanName] = compactObject({
       e1rm: data.e1rm,
       trend: data.trend.slice(-20),
@@ -421,7 +498,8 @@ function mapInsightsDto(
       targetWeightStr: data.targetWeightStr,
       swapRecommended: data.swapRecommended,
       primaryMuscle: getMuscleActivation(name, muscleMap)?.primaryMuscle,
-      progressionIncrementKg: getProgressionIncrement(classifyExercise(name, muscleMap)),
+      progressionIncrementKg: clampNumber(stepKg, 0, 50),
+      progression: progression ? mapProgressionDto(progression) : undefined,
     });
   }
 
@@ -548,20 +626,43 @@ export function buildCoachActionRequestDto(
       ? []
       : Array.from(options.completedSessionKeys ?? []).slice(0, 28);
 
+  const localDate = isoDateString(now);
+  const sessionStartBoundaryMs = getSessionStartBoundary(session, nowMs);
+  const progressionBoundaryMs = session ? session.startTime.getTime() : undefined;
+  const latestLogTimestampMsByExercise = collectLatestLogTimestampMsByExercise(
+    options.exerciseLogs,
+    progressionBoundaryMs,
+  );
+  const priorPrescriptions =
+    options.priorPrescriptions ??
+    extractPriorPrescriptions(
+      new LocalStorageMessageRepository().loadAllSessions().unwrapOr({}),
+      localDate,
+      intent.activePlanForPrompt,
+      latestLogTimestampMsByExercise,
+    );
+
   return compactObject({
     action: "coach" as const,
     clientRequestId: options.clientRequestId,
     mode: intent.effectiveMode,
     muscleGroups: Array.from(VALID_MUSCLE_GROUPS),
     locale: options.locale?.trim().slice(0, 32) || "en-US",
-    localDate: isoDateString(now),
+    localDate,
     nowIso: now.toISOString(),
     workoutPhase: session?.phase ?? "planning",
     workoutStatus: deriveWorkoutStatus(session),
-    sessionStartBoundaryMs: getSessionStartBoundary(session, nowMs),
+    sessionStartBoundaryMs,
     question: options.question?.slice(0, 2000),
     userProfile: mapUserProfileDto(options.userProfile),
-    insights: mapInsightsDto(options.insights, muscleMap),
+    insights: mapInsightsDto(
+      options.insights,
+      muscleMap,
+      options.exerciseLogs,
+      progressionBoundaryMs,
+      options.userProfile.fitnessGoal?.[0],
+      priorPrescriptions,
+    ),
     recentLogs: mapRecentLogsDto(options.exerciseLogs, now),
     trainingSummaries: mapTrainingSummariesDto(options.trainingSummaries),
     previousMessages: options.previousMessages

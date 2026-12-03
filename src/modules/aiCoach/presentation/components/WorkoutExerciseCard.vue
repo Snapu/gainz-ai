@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ChevronRight, Info, Sparkles } from "@lucide/vue";
 import { computed } from "vue";
+import { isBilateralDumbbellExercise } from "@/modules/trainingInsights/presentation";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
 import UiProgressionLine, {
@@ -71,6 +72,20 @@ const formattedWeightValue = computed(() => {
     return `${t("common.bw")}${displayWeight.value.value.slice(2)}`;
   }
   return displayWeight.value.value;
+});
+
+const perDumbbellWeightLabel = computed<string | null>(() => {
+  if (!displayWeight.value || displayWeight.value.value.startsWith("BW")) return null;
+  if (displayWeight.value.unit.toLowerCase() !== "kg") return null;
+  const raw = props.exercise.targetWeight?.trim();
+  if (!raw || /[×x*]/i.test(raw) || /\d\s*[-–]\s*\d/.test(raw)) return null;
+  if (!isBilateralDumbbellExercise(props.exercise.exerciseName)) return null;
+  const match = raw.match(/^(\d+(?:[.,]\d+)?)\s*(?:kg)?$/i);
+  if (!match?.[1]) return null;
+  const totalKg = Number.parseFloat(match[1].replace(",", "."));
+  if (!Number.isFinite(totalKg) || totalKg <= 0) return null;
+  const halfKg = Math.round((totalKg / 2) * 100) / 100;
+  return `(2 × ${halfKg} ${t("common.kg")})`;
 });
 
 const formattedLoggedSets = computed(() =>
@@ -147,14 +162,23 @@ const formattedLoggedSets = computed(() =>
             <span class="text-micro text-muted-foreground/60 truncate">
               {{ t("coach.card.weight") }}
             </span>
-            <div v-if="displayWeight" class="flex items-baseline mt-1.5 min-w-0 h-7">
-              <span v-if="displayWeight.value === 'BW'" class="text-lg font-black tracking-tight text-foreground truncate">
-                {{ t("common.bw") }}
+            <div v-if="displayWeight" class="flex flex-col mt-1.5 min-w-0">
+              <div class="flex items-baseline min-w-0 h-7">
+                <span v-if="displayWeight.value === 'BW'" class="text-lg font-black tracking-tight text-foreground truncate">
+                  {{ t("common.bw") }}
+                </span>
+                <template v-else>
+                  <span class="text-lg font-black tabular-nums tracking-tight text-primary truncate">{{ formattedWeightValue }}</span>
+                  <span class="text-xs font-semibold text-muted-foreground/70 ml-1 shrink-0">{{ displayWeight.unit }}</span>
+                </template>
+              </div>
+              <span
+                v-if="perDumbbellWeightLabel"
+                data-testid="dumbbell-per-hand-hint"
+                class="text-xs font-medium tabular-nums text-muted-foreground/70 truncate"
+              >
+                {{ perDumbbellWeightLabel }}
               </span>
-              <template v-else>
-                <span class="text-lg font-black tabular-nums tracking-tight text-primary truncate">{{ formattedWeightValue }}</span>
-                <span class="text-xs font-semibold text-muted-foreground/70 ml-1 shrink-0">{{ displayWeight.unit }}</span>
-              </template>
             </div>
             <div v-else class="text-lg font-black text-muted-foreground/30 mt-1.5 h-7 flex items-baseline">-</div>
           </div>

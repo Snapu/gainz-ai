@@ -8,12 +8,15 @@ export type SubscriptionStatus =
   | "unpaid"
   | "paused";
 
+export const BETA_EVAL_CONSENT_VERSION = "2026-12-beta-v1";
+
 export type BillingError =
   | "payment-required"
   | "invite-invalid"
   | "invite-exhausted"
   | "invite-expired"
   | "invite-already-redeemed"
+  | "beta-consent-required"
   | "rate-limit-exceeded"
   | "billing-unavailable"
   | "unauthorized";

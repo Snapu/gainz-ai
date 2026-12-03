@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { checkInviteRedeemRateLimit, extractClientIp, redeemInviteCode } from "./invite.ts";
+import {
+  BETA_EVAL_CONSENT_VERSION,
+  checkInviteRedeemRateLimit,
+  extractClientIp,
+  redeemInviteCode,
+} from "./invite.ts";
 
 const SUPABASE_URL = "https://example.supabase.co";
 const SERVICE_KEY = "service-role-secret";
@@ -83,6 +88,7 @@ Deno.test("redeemInviteCode maps RPC results cleanly and logs zero PII or raw in
   const originalFetch = globalThis.fetch;
   const originalWarn = console.warn;
   const warnCalls: unknown[][] = [];
+  const capturedBodies: Record<string, unknown>[] = [];
   let nextResponse = () =>
     new Response(
       JSON.stringify([{ ok: true, error_code: null, invite_expires_at: "2026-12-31T00:00:00Z" }]),
@@ -92,22 +98,32 @@ Deno.test("redeemInviteCode maps RPC results cleanly and logs zero PII or raw in
   console.warn = (...args: unknown[]) => {
     warnCalls.push(args);
   };
-  globalThis.fetch = (async () => nextResponse()) as typeof fetch;
+  globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    capturedBodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : {});
+    return nextResponse();
+  }) as typeof fetch;
 
   try {
     assert.deepEqual(
       await redeemInviteCode(SUPABASE_URL, SERVICE_KEY, {
         userId: "google-sub-secret-777",
         code: "SECRET-CODE-999",
+        evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
       }),
       { ok: true, inviteExpiresAt: "2026-12-31T00:00:00Z" },
     );
+    assert.deepEqual(capturedBodies[0], {
+      p_user_id: "google-sub-secret-777",
+      p_code: "SECRET-CODE-999",
+      p_eval_consent_version: BETA_EVAL_CONSENT_VERSION,
+    });
 
     for (const errorCode of [
       "invite-invalid",
       "invite-exhausted",
       "invite-expired",
       "invite-already-redeemed",
+      "beta-consent-required",
     ] as const) {
       nextResponse = () =>
         new Response(
@@ -118,6 +134,7 @@ Deno.test("redeemInviteCode maps RPC results cleanly and logs zero PII or raw in
         await redeemInviteCode(SUPABASE_URL, SERVICE_KEY, {
           userId: "google-sub-secret-777",
           code: "SECRET-CODE-999",
+          evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
         }),
         { ok: false, error: errorCode },
       );
@@ -134,6 +151,7 @@ Deno.test("redeemInviteCode maps RPC results cleanly and logs zero PII or raw in
       await redeemInviteCode(SUPABASE_URL, SERVICE_KEY, {
         userId: "google-sub-secret-777",
         code: "SECRET-CODE-999",
+        evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
       }),
       { ok: false, error: "billing-unavailable" },
     );
@@ -143,6 +161,7 @@ Deno.test("redeemInviteCode maps RPC results cleanly and logs zero PII or raw in
       await redeemInviteCode(SUPABASE_URL, SERVICE_KEY, {
         userId: "google-sub-secret-777",
         code: "SECRET-CODE-999",
+        evalConsentVersion: BETA_EVAL_CONSENT_VERSION,
       }),
       { ok: false, error: "billing-unavailable" },
     );

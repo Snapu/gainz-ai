@@ -94,6 +94,35 @@ describe("LocalStorageMessageRepository", () => {
       expect(repository.loadMessages(oldPlanSession)._unsafeUnwrap()).toHaveLength(0);
     });
 
+    it("loads all persisted sessions via loadAllSessions", () => {
+      const msg1 = {
+        id: "1",
+        timestamp: "2026-11-28T10:00:00Z",
+        role: "user",
+        content: "hi",
+      } as CoachingMessage;
+      const msg2 = {
+        id: "2",
+        timestamp: "2026-11-29T10:00:00Z",
+        role: "coach",
+        content: "hey",
+      } as CoachingMessage;
+      repository.saveMessages("2026-11-28", [msg1]);
+      repository.saveMessages("2026-11-29", [msg2]);
+
+      const all = repository.loadAllSessions()._unsafeUnwrap();
+      expect(Object.keys(all)).toEqual(["2026-11-28", "2026-11-29"]);
+      expect(all["2026-11-28"]).toEqual([msg1]);
+    });
+
+    it("returns err('load-failed') when stored ai-sessions-v1 JSON is null or an array", () => {
+      localStorage.setItem("ai-sessions-v1", "null");
+      expect(repository.loadAllSessions().isErr()).toBe(true);
+
+      localStorage.setItem("ai-sessions-v1", "[]");
+      expect(repository.loadAllSessions().isErr()).toBe(true);
+    });
+
     it("applies the 28-day cutoff using local calendar dates in UTC-5", () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-06-16T01:00:00Z"));

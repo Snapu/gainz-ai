@@ -695,12 +695,20 @@ export const de: MessageSchema = {
     inviteRedeemSuccessDesc:
       "Alle KI-Coaching- und Trainingsplan-Limits sind jetzt freigeschaltet.",
     inviteRedeemErrorTitle: "Einlösung fehlgeschlagen",
+    inviteBetaConsentStart:
+      "Ich stimme der verpflichtenden pseudonymisierten Beta-Auswertung gemäß ",
+    inviteBetaConsentPrivacyLink: "Datenschutzerklärung",
+    inviteBetaConsentEnd: " zur Qualitätsanalyse des KI-Coachings zu.",
+    inviteBetaConsentDetail:
+      "Während des Beta-Zugangs werden KI-Coach-Anfragen, Antworten und Korrektur-Overrides für 30 Tage pseudonymisiert ohne Nutzer-ID oder E-Mail gespeichert und bei Kontolöschung gelöscht.",
     inviteErrors: {
       invalid: "Dieser Einladungscode ist ungültig.",
       exhausted: "Dieser Einladungscode wurde bereits maximal oft eingelöst.",
       expired: "Dieser Einladungscode ist abgelaufen.",
       alreadyRedeemed:
         "Für dein Konto ist bereits ein aktiver Zugang hinterlegt oder dieser Code wurde bereits eingelöst.",
+      consentRequired:
+        "Bitte bestätige zuerst den Hinweis zur Beta-Auswertung, bevor du den Einladungscode einlöst.",
       rateLimited: "Zu viele Versuche. Bitte versuche es in einigen Minuten erneut.",
       unavailable: "Der Mitgliedschafts-Dienst ist vorübergehend nicht erreichbar.",
     },

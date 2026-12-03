@@ -71,6 +71,8 @@ Deno.test("subscriptions RPC wrappers handle tombstones, deletion RPC payload, a
         canceledSubscriptionId: null,
         pendingCancelSubscriptionId: "sub_outage",
         pendingCancelError: "stripe-http-503",
+        subjectDigest: "v1:cur",
+        previousSubjectDigest: "v1:prev",
       }),
       { ok: true, billingCancellationPending: true },
     );
@@ -79,6 +81,8 @@ Deno.test("subscriptions RPC wrappers handle tombstones, deletion RPC payload, a
       p_canceled_subscription_id: null,
       p_pending_cancel_subscription_id: "sub_outage",
       p_pending_cancel_error: "stripe-http-503",
+      p_subject_digest: "v1:cur",
+      p_previous_subject_digest: "v1:prev",
     });
 
     nextResponse = () =>

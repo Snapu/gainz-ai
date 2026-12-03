@@ -6,6 +6,7 @@ const INVITE_ERROR_KEYS: Record<BillingError, string> = {
   "invite-exhausted": "billing.inviteErrors.exhausted",
   "invite-expired": "billing.inviteErrors.expired",
   "invite-already-redeemed": "billing.inviteErrors.alreadyRedeemed",
+  "beta-consent-required": "billing.inviteErrors.consentRequired",
   "rate-limit-exceeded": "billing.inviteErrors.rateLimited",
   "payment-required": "billing.inviteErrors.unavailable",
   "billing-unavailable": "billing.inviteErrors.unavailable",

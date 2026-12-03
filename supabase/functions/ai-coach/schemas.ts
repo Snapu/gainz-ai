@@ -101,6 +101,33 @@ const muscleGroupInsightDtoSchema = z.object({
   trendStatus: z.enum(["improving", "plateau", "dropping", "stable"]).optional(),
 });
 
+const exerciseProgressionDtoSchema = z.object({
+  action: z.enum(["increase_load", "push_reps", "hold", "reduce_load", "swap", "deload"]),
+  reasonCode: z.string().max(40),
+  lastWeightKg: z.number().finite().min(0).max(1000),
+  lastReps: z.array(z.number().int().min(0).max(200)).max(20),
+  lastMaxRpe: z.number().finite().min(1).max(10).optional(),
+  targetRepMin: z.number().int().min(1).max(100),
+  targetRepMax: z.number().int().min(1).max(100),
+  targetRpe: z.number().finite().min(5).max(10),
+  stepKg: z.number().finite().min(0).max(50),
+  prescribedWeightKg: z.number().finite().min(0).max(1000),
+  allowWeightIncrease: z.boolean(),
+  isIsolation: z.boolean(),
+  adherence: z.object({
+    status: z.enum([
+      "exceeded",
+      "met",
+      "missed_reps",
+      "missed_floor",
+      "weight_adjusted",
+      "no_prior_target",
+    ]),
+    prescribedWeightKg: z.number().finite().min(0).max(1000).optional(),
+    prescribedReps: z.string().max(40).optional(),
+  }),
+});
+
 const exerciseE1rmDtoSchema = z.object({
   e1rm: z.number().finite(),
   trend: z.array(z.number().finite()).max(20),
@@ -113,6 +140,7 @@ const exerciseE1rmDtoSchema = z.object({
   swapRecommended: z.boolean(),
   primaryMuscle: z.string().max(40).optional(),
   progressionIncrementKg: z.number().finite().min(0).max(50),
+  progression: exerciseProgressionDtoSchema.optional(),
 });
 
 const plannedExerciseDtoSchema = z.object({
@@ -363,7 +391,7 @@ function buildExerciseProperties(muscleGroupsList: string[]): Record<string, unk
     restSeconds: {
       type: "integer",
       description:
-        "Recommended rest between sets in seconds (0–600). 180–300 for strength (1–5 reps), 120–180 for hypertrophy (6–12 reps), 45–90 for fat loss/endurance (12–20 reps), 15–30 for endurance/circuit (20–25 reps).",
+        "Recommended rest between sets in seconds (0–600). 180–300 for strength (1–5 reps), 120–180 for compound hypertrophy (6–15 reps), 60–120 for isolation hypertrophy (6–15 reps), 45–90 for endurance (16–20 reps), 15–45 for circuit (>20 reps).",
     },
     notes: {
       type: "string",
@@ -505,7 +533,7 @@ export function createCoachingAdviceJsonSchema(
       description:
         mode === "planning"
           ? "Today's first workout session from the generated training plan. Output an empty array [] ONLY if sickness, injury, or severe fatigue requires a rest day today."
-          : "Optional recommended exercises for today's workout. OMIT this entirely during mid-workout conversational Q&A to preserve the existing plan.",
+          : "Recommended exercises for today's workout. Emit when prescribing today's session OR when the user requests a change / flags an error in today's prescription. OMIT during purely informational Q&A that needs no plan adjustment.",
       items: recommendedExerciseSchema,
     },
   };

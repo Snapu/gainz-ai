@@ -17,8 +17,9 @@ export function redeemInviteCode(
   gateway: BillingGateway,
   accessToken: string,
   code: string,
+  evalConsentVersion: string,
 ): ResultAsync<Entitlement, BillingError> {
-  return gateway.redeemInvite(accessToken, code);
+  return gateway.redeemInvite(accessToken, code, evalConsentVersion);
 }
 
 export function startSubscriptionCheckout(

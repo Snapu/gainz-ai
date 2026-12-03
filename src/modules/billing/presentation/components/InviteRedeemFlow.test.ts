@@ -2,7 +2,7 @@ import { errAsync, okAsync } from "neverthrow";
 import { createPinia, getActivePinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, defineComponent, nextTick, ref } from "vue";
-import type { Entitlement } from "@/modules/billing/domain";
+import { BETA_EVAL_CONSENT_VERSION, type Entitlement } from "@/modules/billing/domain";
 import { useBillingStore } from "@/modules/billing/presentation";
 import { setLocale } from "@/shared/presentation/i18n";
 
@@ -26,7 +26,8 @@ vi.mock("@/shared/presentation/composables/useToast", () => ({
 vi.mock("@/shared/presentation/components/ui/UiBottomSheet.vue", () => ({
   default: defineComponent({
     props: { open: Boolean, title: String, subtitle: String },
-    template: `<div v-if="open" data-testid="membership-sheet"><h2>{{ title }}</h2><p>{{ subtitle }}</p><slot /></div>`,
+    emits: ["update:open"],
+    template: `<div v-if="open" data-testid="membership-sheet"><h2>{{ title }}</h2><p>{{ subtitle }}</p><button type="button" data-testid="sheet-close" @click="$emit('update:open', false)">Close</button><slot /></div>`,
   }),
 }));
 
@@ -110,6 +111,13 @@ function mountWithPinia(component: object, props: Record<string, unknown> = {}) 
   const host = document.createElement("div");
   document.body.appendChild(host);
   const app = createApp(component, props);
+  app.component(
+    "RouterLink",
+    defineComponent({
+      props: { to: { type: String, required: true } },
+      template: '<a :href="to"><slot /></a>',
+    }),
+  );
   app.use(getActivePinia() ?? createPinia());
   app.mount(host);
   return {
@@ -159,18 +167,35 @@ describe("InviteCodeForm, UpgradeCard, and MembershipSheet flows", () => {
       toggleBtn?.click();
       await nextTick();
 
-      const input = mounted.host.querySelector("input") as HTMLInputElement | null;
+      const input = mounted.host.querySelector<HTMLInputElement>("input[type='text']");
+      const consentCheckbox =
+        mounted.host.querySelector<HTMLInputElement>("input[type='checkbox']");
+      const submitBtn = mounted.host.querySelector<HTMLButtonElement>("button[type='submit']");
       expect(input).not.toBeNull();
-      if (!input) return;
+      expect(consentCheckbox).not.toBeNull();
+      expect(submitBtn).not.toBeNull();
+      if (!input || !consentCheckbox || !submitBtn) return;
 
       input.value = "usedup99";
       input.dispatchEvent(new Event("input"));
       await nextTick();
 
+      // Mandatory beta evaluation consent gates submit until explicitly checked
+      expect(submitBtn.disabled).toBe(true);
       const form = mounted.host.querySelector("form");
       form?.dispatchEvent(new Event("submit", { cancelable: true }));
+      await nextTick();
+      expect(redeemSpy).not.toHaveBeenCalled();
+      expect(mounted.host.textContent).toContain("beta evaluation logging disclaimer");
+
+      consentCheckbox.checked = true;
+      consentCheckbox.dispatchEvent(new Event("change"));
+      await nextTick();
+      expect(submitBtn.disabled).toBe(false);
+
+      form?.dispatchEvent(new Event("submit", { cancelable: true }));
       await vi.waitFor(() => {
-        expect(redeemSpy).toHaveBeenCalledWith("USEDUP99");
+        expect(redeemSpy).toHaveBeenCalledWith("USEDUP99", BETA_EVAL_CONSENT_VERSION);
         expect(mounted.host.textContent).toContain("redemption limit");
       });
 
@@ -181,7 +206,7 @@ describe("InviteCodeForm, UpgradeCard, and MembershipSheet flows", () => {
       expect(mounted.host.textContent).not.toContain("redemption limit");
       form?.dispatchEvent(new Event("submit", { cancelable: true }));
       await vi.waitFor(() => {
-        expect(redeemSpy).toHaveBeenCalledWith("FRESH99");
+        expect(redeemSpy).toHaveBeenCalledWith("FRESH99", BETA_EVAL_CONSENT_VERSION);
         expect(toastMock).toHaveBeenCalledWith(
           expect.objectContaining({
             variant: "default",
@@ -244,18 +269,26 @@ describe("InviteCodeForm, UpgradeCard, and MembershipSheet flows", () => {
       expect(inviteSection?.style.display).not.toBe("none");
 
       // Submitting inside MembershipSheet closes sheet on success
-      vi.spyOn(store, "redeemInvite").mockImplementationOnce((code) => {
+      vi.spyOn(store, "redeemInvite").mockImplementationOnce((code, consentVersion) => {
         const next = makeEntitlement({
           source: "invite_grant",
           inviteGrant: { expiresAt: "2026-12-27T00:00:00.000Z" },
         });
         store.applyEntitlement(next);
         expect(code).toBe("BETA-2026");
+        expect(consentVersion).toBe(BETA_EVAL_CONSENT_VERSION);
         return okAsync(next);
       });
-      const input = mounted.host.querySelector("input") as HTMLInputElement;
+      const input = mounted.host.querySelector<HTMLInputElement>("input[type='text']");
+      const consentCheckbox =
+        mounted.host.querySelector<HTMLInputElement>("input[type='checkbox']");
+      expect(input).not.toBeNull();
+      expect(consentCheckbox).not.toBeNull();
+      if (!input || !consentCheckbox) return;
       input.value = "beta-2026";
       input.dispatchEvent(new Event("input"));
+      consentCheckbox.checked = true;
+      consentCheckbox.dispatchEvent(new Event("change"));
       await nextTick();
       mounted.host.querySelector("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
 
@@ -316,6 +349,75 @@ describe("InviteCodeForm, UpgradeCard, and MembershipSheet flows", () => {
       expect(mounted.host.querySelector('[data-testid="membership-sheet"]')).not.toBeNull();
     } finally {
       mounted.unmount();
+    }
+  });
+
+  it("waits for entitlement on cold cache, dismisses pending invite for existing Pro/Tester users, auto-opens for starter users, and clears on explicit sheet close", async () => {
+    sessionStorage.setItem("gainz-pending-invite-code", "PROSKIP2026");
+    const store = useBillingStore();
+    store.refreshPendingInviteCode();
+
+    // 1. Cold cache (entitlement === null): do NOT pop up prematurely before status resolves
+    const subMounted = mountWithPinia(GlobalHeaderActions);
+    try {
+      await nextTick();
+      expect(subMounted.host.querySelector('[data-testid="membership-sheet"]')).toBeNull();
+      expect(sessionStorage.getItem("gainz-pending-invite-code")).toBe("PROSKIP2026");
+
+      // Resolves as active Pro subscription -> keep closed and dismiss pending invite
+      store.applyEntitlement(
+        makeEntitlement({
+          source: "subscription",
+          subscription: {
+            status: "active",
+            cancelAtPeriodEnd: false,
+            currentPeriodEnd: "2026-12-27T00:00:00.000Z",
+            graceEndsAt: null,
+          },
+        }),
+      );
+      await nextTick();
+      expect(subMounted.host.querySelector('[data-testid="membership-sheet"]')).toBeNull();
+      expect(store.pendingInviteCode).toBeNull();
+      expect(sessionStorage.getItem("gainz-pending-invite-code")).toBeNull();
+    } finally {
+      subMounted.unmount();
+    }
+
+    // 2. Starter user -> auto-opens pre-filled sheet; closing dismisses pending code across remounts
+    setActivePinia(createPinia());
+    sessionStorage.setItem("gainz-pending-invite-code", "DEEP2026");
+    const freeStore = useBillingStore();
+    freeStore.applyEntitlement(makeEntitlement({ source: "free_allowance" }));
+    freeStore.refreshPendingInviteCode();
+
+    const mounted = mountWithPinia(GlobalHeaderActions);
+    try {
+      await nextTick();
+      expect(mounted.host.querySelector('[data-testid="membership-sheet"]')).not.toBeNull();
+      const input = mounted.host.querySelector<HTMLInputElement>("input[type='text']");
+      const consentCheckbox =
+        mounted.host.querySelector<HTMLInputElement>("input[type='checkbox']");
+      const submitBtn = mounted.host.querySelector<HTMLButtonElement>("button[type='submit']");
+      expect(input?.value).toBe("DEEP2026");
+      expect(consentCheckbox?.checked).toBe(false);
+      expect(submitBtn?.disabled).toBe(true);
+
+      mounted.host.querySelector<HTMLButtonElement>('[data-testid="sheet-close"]')?.click();
+      await nextTick();
+      expect(mounted.host.querySelector('[data-testid="membership-sheet"]')).toBeNull();
+      expect(freeStore.pendingInviteCode).toBeNull();
+      expect(sessionStorage.getItem("gainz-pending-invite-code")).toBeNull();
+    } finally {
+      mounted.unmount();
+    }
+
+    const remounted = mountWithPinia(GlobalHeaderActions);
+    try {
+      await nextTick();
+      expect(remounted.host.querySelector('[data-testid="membership-sheet"]')).toBeNull();
+    } finally {
+      remounted.unmount();
     }
   });
 

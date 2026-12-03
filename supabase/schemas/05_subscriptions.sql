@@ -242,7 +242,9 @@ create or replace function public.delete_user_account_data(
   p_user_id text,
   p_canceled_subscription_id text default null,
   p_pending_cancel_subscription_id text default null,
-  p_pending_cancel_error text default null
+  p_pending_cancel_error text default null,
+  p_subject_digest text default null,
+  p_previous_subject_digest text default null
 )
 returns table (
   billing_cancellation_pending boolean
@@ -257,6 +259,8 @@ declare
   v_existing_status text;
   v_canceled_sub_id text := nullif(trim(coalesce(p_canceled_subscription_id, '')), '');
   v_pending_sub_id text := nullif(trim(coalesce(p_pending_cancel_subscription_id, '')), '');
+  v_subject_digest text := nullif(trim(coalesce(p_subject_digest, '')), '');
+  v_previous_subject_digest text := nullif(trim(coalesce(p_previous_subject_digest, '')), '');
   v_has_pending boolean := false;
 begin
   if p_user_id is null or length(trim(p_user_id)) = 0 then
@@ -282,6 +286,16 @@ begin
 
   delete from public.ai_request_results
   where user_id = p_user_id;
+
+  if v_subject_digest is not null then
+    delete from public.beta_coach_eval_logs
+    where subject_digest = v_subject_digest;
+  end if;
+
+  if v_previous_subject_digest is not null and v_previous_subject_digest is distinct from v_subject_digest then
+    delete from public.beta_coach_eval_logs
+    where subject_digest = v_previous_subject_digest;
+  end if;
 
   -- Truly anonymize monthly token cost rows per (user_id, year_month) with an unlinked random UUID
   -- while retaining free_allowance_usage (keyed by HMAC subject_digest, 24-month inactivity TTL).
@@ -351,5 +365,5 @@ begin
 end;
 $$;
 
-revoke all on function public.delete_user_account_data(text, text, text, text) from public, anon, authenticated;
-grant execute on function public.delete_user_account_data(text, text, text, text) to service_role;
+revoke all on function public.delete_user_account_data(text, text, text, text, text, text) from public, anon, authenticated;
+grant execute on function public.delete_user_account_data(text, text, text, text, text, text) to service_role;

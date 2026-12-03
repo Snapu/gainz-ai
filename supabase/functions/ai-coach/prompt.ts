@@ -1,5 +1,7 @@
 import type { CoachActionRequestDto, CoachingMode, PlannedExercise } from "./schemas.ts";
 
+export const COACH_PROMPT_VERSION = "2026-12-progression-v1";
+
 const INITIAL_LOG_WINDOW_DAYS = 14;
 const EXTENDED_LOG_WINDOW_DAYS = 28;
 const MIN_INITIAL_LOG_ENTRIES = 12;
@@ -47,15 +49,18 @@ When constraints clash, strictly follow this priority order:
   If >MRV, reduce sets to MAV. If →MRV, cap new primary sets to ≤2.
   If recoveryReady=✗: If last trained <24h ago, skip or halve volume. If 24-36h ago, allow at reduced intensity (70% vol/RPE). If >36h ago, allow normally.
 
-- '# exercises' section (Name: e1rm:N [muscle] [wk] [rpe/rpe_trigger] [PLATEAU/SWAP] [hyp/str/inc] [trend]):
-  'hyp'/'str' = Pre-computed target weight ranges for hypertrophy (6-15 reps) and strength (1-5 reps). USE THESE RANGES.
-  'inc' = Pre-computed progressive overload weight increment.
+- '# exercises' section (Name: e1rm:N [muscle] [wk] [last] [was/adh] [NEXT] [PLATEAU/SWAP] [hyp/str/inc] [trend]):
+  'last:' = Exact working sets logged in the previous session (e.g. 'last:78kg×[6,5,5]@9.5'). Treat this as ground truth; NEVER claim reps or sets that contradict 'last:'.
+  'was:' + 'adh:' = Prior prescription and adherence verdict ('exceeded', 'met', 'missed_reps', 'missed_floor', 'weight_adjusted').
+  'NEXT:' = Pre-computed deterministic progression decision (e.g. 'NEXT:HOLD@78kg(6-10,RPE8.5)').
+  'hyp'/'str' = Pre-computed RIR-adjusted target weight ranges for hypertrophy (6-15 reps) and strength (1-5 reps).
+  'inc' = Pre-computed equipment-quantized progressive overload step.
   If 'SWAP' flag is present, switch to a mechanical variant using available equipment (e.g. Barbell → Dumbbell, Free weight → Cable/Machine).
 
 - EXERCISE & OVERLOAD RULES:
-  - If the user hit the TOP of the rep range on ALL sets previously, increase targetWeight by 'inc' and reset targetReps to bottom. Otherwise push reps higher.
-  - RPE Auto-Regulation: If 'rpe_trigger:overload_ready' is present, push targetWeight or targetReps higher.
+  - STRICTLY OBEY 'NEXT:' when present: if action is HOLD, PUSH_REPS, REDUCE_LOAD, or DELOAD, NEVER prescribe a heavier 'targetWeight' than 'NEXT:' unless the athlete explicitly asks for heavier weight in '# question'. Only increase load when 'NEXT:INCREASE_LOAD' is present (all sets hit the top of the rep range within target RPE).
   - Target RPEs: strength (8.5-9.5), hypertrophy (7.5-9.0), endurance (7.0-8.0). Deload: drop by 2-3 points. ALWAYS populate 'targetRpe' for resistance exercises.
+  - Rest Intervals: strength (180-300s), compound hypertrophy (120-180s), isolation hypertrophy (60-120s), endurance (45-90s).
   - Variety Bias: Limit exercises to 1-2 heavy compound movements per muscle group. Favor higher sets of a few key exercises over a large variety of different exercises.
   - Overlap: Cap heavy pressing movements (Chest, Shoulders, Dips) to max 2 per session to avoid anterior deltoid burnout and CNS fatigue. Do not program 3+ pressing variations in one workout.
 
@@ -83,9 +88,10 @@ When constraints clash, strictly follow this priority order:
   - 'label': Concise 2-4 words for mobile pill buttons (e.g., 'Swap Leg Press', 'Warmup Guide', 'Condense to 30m').
   - 'prompt': The complete, detailed, realistic question sent to the coach.
 
-5. MID-WORKOUT BEHAVIOR:
+5. MID-WORKOUT BEHAVIOR & EPISTEMIC HUMILITY:
 - Give a quick 1-2 sentence reaction to the latest set(s). No long scratchpad needed.
-- During conversational Q&A mid-workout, OMIT 'recommendedWorkout' entirely unless the user explicitly asks for a change to the plan. This prevents accidental plan drift.
+- Epistemic Humility & Live Correction: If the athlete points out an error in a prescribed weight, rep target, or log interpretation, admit the mistake directly in one honest sentence without defensiveness or rationalization, align strictly with 'last:' and 'NEXT:' in '# exercises', and immediately output the corrected 'recommendedWorkout'.
+- During purely informational Q&A mid-workout that requires no plan adjustment, OMIT 'recommendedWorkout' entirely to prevent accidental plan drift.
 - During quick set reactions or ongoing chat, omit 'suggestedFollowUps' unless proposing new workout adjustments.
 
 6. MESOCYCLE PROGRAMMING:
@@ -408,6 +414,73 @@ function formatMuscles(insights: CoachActionRequestDto["insights"]): string {
   return lines.join("\n");
 }
 
+type ExerciseE1rmDto = CoachActionRequestDto["insights"]["e1rm"][string];
+type ExerciseProgressionDto = NonNullable<ExerciseE1rmDto["progression"]>;
+
+function formatProgressionParts(prog: ExerciseProgressionDto): string[] {
+  const parts: string[] = [];
+  const rpeSuffix = prog.lastMaxRpe != null ? `@${prog.lastMaxRpe}` : "";
+  parts.push(`last:${prog.lastWeightKg}kg×[${prog.lastReps.join(",")}]${rpeSuffix}`);
+  if (prog.adherence.status !== "no_prior_target") {
+    const wasWeight =
+      prog.adherence.prescribedWeightKg != null ? `@${prog.adherence.prescribedWeightKg}kg` : "";
+    const wasReps = prog.adherence.prescribedReps
+      ? sanitizePromptText(prog.adherence.prescribedReps)
+      : "";
+    if (wasReps || wasWeight) {
+      parts.push(`was:${wasReps}${wasWeight}`);
+    }
+    parts.push(`adh:${prog.adherence.status}`);
+  }
+  parts.push(
+    `NEXT:${prog.action.toUpperCase()}@${prog.prescribedWeightKg}kg(${prog.targetRepMin}-${prog.targetRepMax},RPE${prog.targetRpe})`,
+  );
+  return parts;
+}
+
+function formatTrendParts(data: ExerciseE1rmDto): string | null {
+  const trendSlice = data.trend.slice(-3);
+  const trendParts = trendSlice.map((e1rm, i) => {
+    const dateOffset = data.trendDates.length - trendSlice.length + i;
+    const trendDate = data.trendDates[dateOffset];
+    if (!trendDate) return `${e1rm}`;
+    return `${sanitizePromptText(trendDate).slice(5, 10)}→${e1rm}`;
+  });
+  return trendParts.length > 0 ? `trend:${trendParts.join(" ")}` : null;
+}
+
+function formatSingleExerciseLine(
+  safeName: string,
+  data: ExerciseE1rmDto,
+  weeklySets: number | undefined,
+): string {
+  const parts: string[] = [`e1rm:${data.e1rm}`];
+  if (data.primaryMuscle) parts.push(`muscle:${sanitizePromptText(data.primaryMuscle)}`);
+  if (weeklySets) parts.push(`wk:${weeklySets}`);
+
+  if (data.progression) {
+    parts.push(...formatProgressionParts(data.progression));
+  } else if (data.rpeOverloadReady) {
+    parts.push("rpe_trigger:overload_ready");
+  } else if (data.bestRPE != null) {
+    parts.push(`rpe:${data.bestRPE}`);
+  }
+
+  if (data.swapRecommended) parts.push("SWAP");
+  else if (data.plateau) parts.push("PLATEAU");
+
+  if (data.targetWeightHyp)
+    parts.push(`hyp:${data.targetWeightHyp.low}-${data.targetWeightHyp.high}`);
+  if (data.targetWeightStr)
+    parts.push(`str:${data.targetWeightStr.low}-${data.targetWeightStr.high}`);
+  if (data.e1rm > 0) parts.push(`inc:+${data.progressionIncrementKg}kg`);
+
+  const trendStr = formatTrendParts(data);
+  if (trendStr) parts.push(trendStr);
+
+  return `${safeName}: ${parts.join(" ")}`;
+}
+
 function formatExercises(
   dto: CoachActionRequestDto,
   recentExerciseNames: Set<string>,
@@ -426,33 +499,7 @@ function formatExercises(
   for (const [rawName, data] of Object.entries(dto.insights.e1rm)) {
     const safeName = sanitizePromptText(rawName);
     if (recentExerciseNames.size > 0 && !recentExerciseNames.has(safeName)) continue;
-
-    const parts: string[] = [`e1rm:${data.e1rm}`];
-    if (data.primaryMuscle) parts.push(`muscle:${sanitizePromptText(data.primaryMuscle)}`);
-    const weeklySets = weeklyCounts.get(safeName);
-    if (weeklySets) parts.push(`wk:${weeklySets}`);
-    if (data.rpeOverloadReady) parts.push("rpe_trigger:overload_ready");
-    else if (data.bestRPE != null) parts.push(`rpe:${data.bestRPE}`);
-
-    if (data.swapRecommended) parts.push("SWAP");
-    else if (data.plateau) parts.push("PLATEAU");
-
-    if (data.targetWeightHyp)
-      parts.push(`hyp:${data.targetWeightHyp.low}-${data.targetWeightHyp.high}`);
-    if (data.targetWeightStr)
-      parts.push(`str:${data.targetWeightStr.low}-${data.targetWeightStr.high}`);
-    if (data.e1rm > 0) parts.push(`inc:+${data.progressionIncrementKg}kg`);
-
-    const trendSlice = data.trend.slice(-3);
-    const trendParts = trendSlice.map((e1rm, i) => {
-      const dateOffset = data.trendDates.length - trendSlice.length + i;
-      const trendDate = data.trendDates[dateOffset];
-      if (!trendDate) return `${e1rm}`;
-      return `${sanitizePromptText(trendDate).slice(5, 10)}→${e1rm}`;
-    });
-    if (trendParts.length > 0) parts.push(`trend:${trendParts.join(" ")}`);
-
-    lines.push(`${safeName}: ${parts.join(" ")}`);
+    lines.push(formatSingleExerciseLine(safeName, data, weeklyCounts.get(safeName)));
   }
 
   return lines.join("\n");
@@ -742,6 +789,22 @@ function getMidWorkoutNewLogs(
   return todayLogs.filter((l) => Date.parse(l.loggedAt) > cutoff);
 }
 
+function formatCompactE1rmSection(
+  dto: CoachActionRequestDto,
+  recentExerciseNames: ReadonlySet<string>,
+): string {
+  return Object.entries(dto.insights.e1rm)
+    .filter(([name]) => recentExerciseNames.has(sanitizePromptText(name)))
+    .map(([name, d]) => {
+      const base = `${sanitizePromptText(name)}: ${d.e1rm}kg${d.plateau ? " PLATEAU" : ""}${d.bestRPE != null ? ` @RPE${d.bestRPE}` : ""}`;
+      if (!d.progression) return base;
+      const p = d.progression;
+      const rpeSuffix = p.lastMaxRpe != null ? `@${p.lastMaxRpe}` : "";
+      return `${base} last:${p.lastWeightKg}kg×[${p.lastReps.join(",")}]${rpeSuffix} NEXT:${p.action.toUpperCase()}@${p.prescribedWeightKg}kg(${p.targetRepMin}-${p.targetRepMax})`;
+    })
+    .join(", ");
+}
+
 /**
  * Assembles the coaching prompt with prefix-stable sections first (# session, # goals,
  * # workload, # muscles, # exercises, # program, # history, # logs, # events)
@@ -783,13 +846,7 @@ export function assembleCoachingPrompt(dto: CoachActionRequestDto): string {
       sections.push(`# exercises\n${exercisesText}`);
     }
   } else {
-    const e1rmCompact = Object.entries(dto.insights.e1rm)
-      .filter(([name]) => recentExerciseNames.has(sanitizePromptText(name)))
-      .map(
-        ([name, d]) =>
-          `${sanitizePromptText(name)}: ${d.e1rm}kg${d.plateau ? " PLATEAU" : ""}${d.bestRPE != null ? ` @RPE${d.bestRPE}` : ""}`,
-      )
-      .join(", ");
+    const e1rmCompact = formatCompactE1rmSection(dto, recentExerciseNames);
     if (e1rmCompact) sections.push(`# e1rm\n${e1rmCompact}`);
   }
 

@@ -568,19 +568,56 @@ describe("calculateE1RMInsights", () => {
     });
 
     it("uses full history for established check, not just truncated trend window", () => {
-      // Create 10 logs spaced 2 days apart (total 18 days span).
-      // The trend window only holds the last 8 logs (which span 14 days).
-      // Wait, let's space them 1 day apart.
-      // 20 logs, 1 day apart. First log is day 0, last is day 19 (19 days span).
-      // Trend window (last 8 logs) spans from day 12 to day 19 (7 days span).
-      // If we only looked at trend window, it would seem unestablished (7 < 14).
       const logs: ExerciseLog[] = [];
       for (let i = 0; i <= 19; i++) {
         logs.push(createLog("Bench", daysLater(i), 100, 5, 7));
       }
       const result = calculateE1RMInsights(logs, undefined, daysLater(20));
-      // Should correctly see it as established because full history is 19 days
       expect(result.Bench?.rpeOverloadReady).toBe(true);
+    });
+
+    it("is false when the latest session has a sharp inter-set rep drop-off below 6 reps", () => {
+      const logs = [
+        createLog("Bench", daysLater(0), 78, 6, 7),
+        createLog("Bench", daysLater(7), 78, 6, 7),
+        createLog("Bench", daysLater(14), 78, 8, 7),
+        createLog("Bench", daysLater(14), 78, 5, 7.5),
+        createLog("Bench", daysLater(14), 78, 5, 8),
+      ];
+      const result = calculateE1RMInsights(logs, undefined, daysLater(15));
+      expect(result.Bench?.rpeOverloadReady).toBe(false);
+    });
+
+    it("is false for [12, 6, 6] steep drop-off and [6, 5, 5] below-6 drop-off, while ignoring warmups", () => {
+      const steepDrop = [
+        createLog("Bench", daysLater(0), 70, 10, 7),
+        createLog("Bench", daysLater(14), 70, 12, 7),
+        createLog("Bench", daysLater(14), 70, 6, 7.5),
+        createLog("Bench", daysLater(14), 70, 6, 8),
+      ];
+      expect(
+        calculateE1RMInsights(steepDrop, undefined, daysLater(15)).Bench?.rpeOverloadReady,
+      ).toBe(false);
+
+      const sixFiveFive = [
+        createLog("Bench", daysLater(0), 78, 6, 7),
+        createLog("Bench", daysLater(14), 78, 6, 7),
+        createLog("Bench", daysLater(14), 78, 5, 7.5),
+        createLog("Bench", daysLater(14), 78, 5, 8),
+      ];
+      expect(
+        calculateE1RMInsights(sixFiveFive, undefined, daysLater(15)).Bench?.rpeOverloadReady,
+      ).toBe(false);
+
+      const withWarmup = [
+        createLog("Bench", daysLater(0), 100, 5, 7),
+        createLog("Bench", daysLater(14), 40, 10, 5), // warmup (< 60% max)
+        createLog("Bench", daysLater(14), 100, 5, 7),
+        createLog("Bench", daysLater(14), 100, 5, 7),
+      ];
+      expect(
+        calculateE1RMInsights(withWarmup, undefined, daysLater(15)).Bench?.rpeOverloadReady,
+      ).toBe(true);
     });
   });
 });

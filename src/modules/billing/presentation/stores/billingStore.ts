@@ -1,4 +1,4 @@
-import { err, errAsync, ok, type Result, type ResultAsync } from "neverthrow";
+import { err, errAsync, ok, type ResultAsync } from "neverthrow";
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { useAuthStore } from "@/modules/auth/presentation";
@@ -9,6 +9,7 @@ import {
   startSubscriptionCheckout as startSubscriptionCheckoutUseCase,
 } from "../../application";
 import {
+  BETA_EVAL_CONSENT_VERSION,
   type BillingError,
   canUseClassify as canUseClassifyRule,
   canUseCoach as canUseCoachRule,
@@ -52,10 +53,11 @@ export {
 export type CheckoutPollOutcome = "activated" | "pending";
 const DEFAULT_CHECKOUT_POLL_DELAYS_MS = [0, 1000, 1500, 2000, 2500, 3000];
 
-const TRANSIENT_PENDING_INVITE_ERRORS = new Set<BillingError>([
-  "unauthorized",
-  "billing-unavailable",
-  "rate-limit-exceeded",
+const TERMINAL_PENDING_INVITE_ERRORS = new Set<BillingError>([
+  "invite-invalid",
+  "invite-exhausted",
+  "invite-expired",
+  "invite-already-redeemed",
 ]);
 
 export const useBillingStore = defineStore("billing", () => {
@@ -68,6 +70,7 @@ export const useBillingStore = defineStore("billing", () => {
   }
 
   const entitlement = ref<Entitlement | null>(authStore.isLoggedIn ? cache.load() : null);
+  const pendingInviteCode = ref<string | null>(peekPendingInviteCode());
   const isFetching = ref(false);
   const isRedeemingInvite = ref(false);
   const isRedirectingToCheckout = ref(false);
@@ -78,7 +81,6 @@ export const useBillingStore = defineStore("billing", () => {
   let sessionGeneration = 0;
   let fetchEpoch = 0;
   let inFlightFetch: ResultAsync<Entitlement, BillingError> | null = null;
-  let inFlightPendingRedeem: Promise<Result<Entitlement, BillingError> | null> | null = null;
   let inFlightCheckoutPoll: Promise<CheckoutPollOutcome | null> | null = null;
 
   const canUseCoach = computed(() => canUseCoachRule(entitlement.value));
@@ -116,7 +118,6 @@ export const useBillingStore = defineStore("billing", () => {
     sessionGeneration++;
     fetchEpoch++;
     inFlightFetch = null;
-    inFlightPendingRedeem = null;
     inFlightCheckoutPoll = null;
     isFetching.value = false;
     isRedeemingInvite.value = false;
@@ -126,6 +127,16 @@ export const useBillingStore = defineStore("billing", () => {
     entitlement.value = null;
     lastError.value = null;
     cache.clear();
+  }
+
+  function refreshPendingInviteCode(): string | null {
+    pendingInviteCode.value = peekPendingInviteCode();
+    return pendingInviteCode.value;
+  }
+
+  function dismissPendingInviteCode(): void {
+    clearPendingInviteCode();
+    pendingInviteCode.value = null;
   }
 
   function callWithAuthRetry<T>(
@@ -182,11 +193,18 @@ export const useBillingStore = defineStore("billing", () => {
     return request;
   }
 
-  function redeemInvite(rawCode: string): ResultAsync<Entitlement, BillingError> {
+  function redeemInvite(
+    rawCode: string,
+    evalConsentVersion: string,
+  ): ResultAsync<Entitlement, BillingError> {
     const normalizedCode = normalizeInviteCode(rawCode);
     if (!normalizedCode) {
       lastError.value = "invite-invalid";
       return errAsync("invite-invalid");
+    }
+    if (evalConsentVersion.trim() !== BETA_EVAL_CONSENT_VERSION) {
+      lastError.value = "beta-consent-required";
+      return errAsync("beta-consent-required");
     }
     if (!authStore.isLoggedIn) {
       return errAsync("unauthorized");
@@ -200,7 +218,9 @@ export const useBillingStore = defineStore("billing", () => {
     isRedeemingInvite.value = true;
     lastError.value = null;
 
-    return callWithAuthRetry((token) => redeemInviteCodeUseCase(gateway, token, normalizedCode))
+    return callWithAuthRetry((token) =>
+      redeemInviteCodeUseCase(gateway, token, normalizedCode, BETA_EVAL_CONSENT_VERSION),
+    )
       .andTee((freshEntitlement) => {
         if (requestGeneration !== sessionGeneration || !authStore.isLoggedIn) return;
         fetchEpoch++;
@@ -208,48 +228,21 @@ export const useBillingStore = defineStore("billing", () => {
         isFetching.value = false;
         applyEntitlement(freshEntitlement);
         isRedeemingInvite.value = false;
+        if (peekPendingInviteCode() === normalizedCode) {
+          dismissPendingInviteCode();
+        }
       })
       .orTee((error) => {
         if (requestGeneration !== sessionGeneration) return;
         lastError.value = error;
         isRedeemingInvite.value = false;
-      });
-  }
-
-  async function redeemPendingInviteIfPresent(): Promise<Result<Entitlement, BillingError> | null> {
-    const pendingCode = peekPendingInviteCode();
-    if (!pendingCode || !authStore.isLoggedIn) {
-      return null;
-    }
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      return null;
-    }
-    if (inFlightPendingRedeem) {
-      return inFlightPendingRedeem;
-    }
-
-    const requestGeneration = sessionGeneration;
-    const run = (async (): Promise<Result<Entitlement, BillingError> | null> => {
-      const result = await redeemInvite(pendingCode);
-      if (requestGeneration !== sessionGeneration || !authStore.isLoggedIn) {
-        return null;
-      }
-      if (result.isOk() || !TRANSIENT_PENDING_INVITE_ERRORS.has(result.error)) {
-        if (peekPendingInviteCode() === pendingCode) {
-          clearPendingInviteCode();
+        if (
+          TERMINAL_PENDING_INVITE_ERRORS.has(error) &&
+          peekPendingInviteCode() === normalizedCode
+        ) {
+          dismissPendingInviteCode();
         }
-      }
-      return result;
-    })();
-
-    inFlightPendingRedeem = run;
-    try {
-      return await run;
-    } finally {
-      if (inFlightPendingRedeem === run) {
-        inFlightPendingRedeem = null;
-      }
-    }
+      });
   }
 
   function startCheckout(
@@ -387,7 +380,7 @@ export const useBillingStore = defineStore("billing", () => {
       if (!loggedIn) {
         clear();
         if (wasLoggedIn) {
-          clearPendingInviteCode();
+          dismissPendingInviteCode();
           clearPendingCheckoutReturn();
         }
       }
@@ -396,6 +389,7 @@ export const useBillingStore = defineStore("billing", () => {
 
   return {
     entitlement,
+    pendingInviteCode,
     isFetching,
     isRedeemingInvite,
     isRedirectingToCheckout,
@@ -419,7 +413,8 @@ export const useBillingStore = defineStore("billing", () => {
     applyEntitlement,
     fetchEntitlement,
     redeemInvite,
-    redeemPendingInviteIfPresent,
+    refreshPendingInviteCode,
+    dismissPendingInviteCode,
     startCheckout,
     openPortal,
     pollCheckoutEntitlementIfPending,

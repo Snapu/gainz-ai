@@ -214,6 +214,8 @@ describe("PrivacyPolicy.vue", () => {
       expect(deText).toContain("7,99 €");
       expect(deText).toContain("billing:entitlement-v1");
       expect(deText).toContain("pending_subscription_cancellations");
+      expect(deText).toContain("beta_coach_eval_logs");
+      expect(deText).toContain("30 Tage");
       expect(deText).toContain("deleted:<uuid>");
       expect(deText).toContain("Art. 17 Abs. 3 lit. e DSGVO");
       expect(deText).toContain("HGB/AO");
@@ -228,6 +230,8 @@ describe("PrivacyPolicy.vue", () => {
       expect(enText).toContain("LINK.COM*");
       expect(enText).toContain("billing:entitlement-v1");
       expect(enText).toContain("pending_subscription_cancellations");
+      expect(enText).toContain("beta_coach_eval_logs");
+      expect(enText).toContain("30 days");
       expect(enText).toContain("deleted:<uuid>");
       expect(enText).toContain("Art. 17(3)(e) GDPR");
       expect(enText).toContain("HGB/AO");

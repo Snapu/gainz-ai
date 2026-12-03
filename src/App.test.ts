@@ -9,7 +9,7 @@ const pushMock = vi.fn(() => Promise.resolve());
 const postMessageMock = vi.fn();
 const clearPendingRequestMock = vi.fn();
 const fetchEntitlementMock = vi.fn();
-const redeemPendingInviteMock = vi.fn(async () => null);
+const refreshPendingInviteMock = vi.fn(() => null);
 const clearBillingMock = vi.fn();
 const capturePendingInviteMock = vi.fn(() => null);
 const capturePendingCheckoutMock = vi.fn(() => false);
@@ -79,10 +79,9 @@ vi.mock("@/modules/billing/presentation", () => ({
   capturePendingCheckoutReturnFromUrl: () => capturePendingCheckoutMock(),
   clearPendingCheckoutRoute: vi.fn(),
   hasPendingCheckoutReturn: () => hasPendingCheckoutMock(),
-  resolveInviteErrorMessage: (error: string) => `mapped:${error}`,
   useBillingStore: () => ({
     fetchEntitlement: fetchEntitlementMock,
-    redeemPendingInviteIfPresent: redeemPendingInviteMock,
+    refreshPendingInviteCode: refreshPendingInviteMock,
     pollCheckoutEntitlementIfPending: pollCheckoutMock,
     clear: clearBillingMock,
   }),
@@ -264,154 +263,25 @@ describe("App.vue", () => {
     }
   });
 
-  it("automatically redeems a captured pending invite code once logged in and consented with localized toast feedback", async () => {
-    redeemPendingInviteMock.mockResolvedValueOnce({
-      isOk: () => true,
-      isErr: () => false,
-    } as never);
-
+  it("refreshes pending invite code without silent auto-redemption and handles live hashchange invite links", async () => {
     const mounted = mountApp();
     try {
       await nextTick();
-      expect(redeemPendingInviteMock).not.toHaveBeenCalled();
+      expect(refreshPendingInviteMock).not.toHaveBeenCalled();
 
       useLegalConsent().acceptLegalConsent("2026-11-22T20:00:00.000Z");
       await nextTick();
       await vi.waitFor(() => {
-        expect(redeemPendingInviteMock).toHaveBeenCalledTimes(1);
-        expect(toastMock).toHaveBeenCalledWith(
-          expect.objectContaining({
-            variant: "default",
-          }),
-        );
-      });
-      // Successful auto-redemption skips redundant parallel fetchEntitlement()
-      expect(fetchEntitlementMock).not.toHaveBeenCalled();
-    } finally {
-      mounted.unmount();
-    }
-  });
-
-  it("shows localized destructive toast on failed auto-redemption, suppresses stale toasts after sign-out, and handles live hashchange invite links", async () => {
-    redeemPendingInviteMock.mockResolvedValueOnce({
-      isOk: () => false,
-      isErr: () => true,
-      error: "invite-expired",
-    } as never);
-
-    const mounted = mountApp();
-    try {
-      useLegalConsent().acceptLegalConsent("2026-11-22T20:00:00.000Z");
-      await vi.waitFor(() => {
-        expect(toastMock).toHaveBeenCalledWith(
-          expect.objectContaining({
-            variant: "destructive",
-            description: "mapped:invite-expired",
-          }),
-        );
+        expect(refreshPendingInviteMock).toHaveBeenCalledTimes(1);
         expect(fetchEntitlementMock).toHaveBeenCalledTimes(1);
       });
+      expect(toastMock).not.toHaveBeenCalled();
 
-      toastMock.mockClear();
-      let resolveSlowRedeem!: (val: unknown) => void;
-      redeemPendingInviteMock.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveSlowRedeem = resolve;
-          }) as never,
-      );
       capturePendingInviteMock.mockReturnValueOnce("LIVE2026" as never);
       window.dispatchEvent(new HashChangeEvent("hashchange"));
       await vi.waitFor(() => {
-        expect(redeemPendingInviteMock).toHaveBeenCalledTimes(2);
+        expect(refreshPendingInviteMock).toHaveBeenCalledTimes(2);
       });
-
-      // Signing out while in-flight suppresses any stale toast when promise settles
-      authState.isLoggedIn = false;
-      await nextTick();
-      resolveSlowRedeem({
-        isOk: () => true,
-        isErr: () => false,
-      });
-      await nextTick();
-      expect(toastMock).not.toHaveBeenCalled();
-    } finally {
-      mounted.unmount();
-    }
-  });
-
-  it("deduplicates overlapping online events during in-flight pending invite redemption so only one toast is shown", async () => {
-    let resolvePending!: (val: unknown) => void;
-    redeemPendingInviteMock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolvePending = resolve;
-        }) as never,
-    );
-
-    const mounted = mountApp();
-    try {
-      useLegalConsent().acceptLegalConsent("2026-11-22T20:00:00.000Z");
-      await vi.waitFor(() => {
-        expect(redeemPendingInviteMock).toHaveBeenCalledTimes(1);
-      });
-
-      window.dispatchEvent(new Event("online"));
-      await nextTick();
-
-      resolvePending({
-        isOk: () => true,
-        isErr: () => false,
-      });
-
-      await vi.waitFor(() => {
-        expect(toastMock).toHaveBeenCalledTimes(1);
-        expect(redeemPendingInviteMock).toHaveBeenCalledTimes(2);
-      });
-    } finally {
-      mounted.unmount();
-    }
-  });
-
-  it("immediately runs a resync for a newer hashchange invite captured while an earlier sync is in-flight", async () => {
-    let resolveFirst!: (val: unknown) => void;
-    redeemPendingInviteMock
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveFirst = resolve;
-          }) as never,
-      )
-      .mockResolvedValueOnce({
-        isOk: () => true,
-        isErr: () => false,
-      } as never);
-
-    const mounted = mountApp();
-    try {
-      useLegalConsent().acceptLegalConsent("2026-11-22T20:00:00.000Z");
-      await vi.waitFor(() => {
-        expect(redeemPendingInviteMock).toHaveBeenCalledTimes(1);
-      });
-
-      capturePendingInviteMock.mockReturnValueOnce("CODE_B" as never);
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-
-      resolveFirst({
-        isOk: () => false,
-        isErr: () => true,
-        error: "invite-expired",
-      });
-
-      await vi.waitFor(() => {
-        expect(redeemPendingInviteMock).toHaveBeenCalledTimes(2);
-        expect(toastMock).toHaveBeenCalledTimes(2);
-      });
-      expect(toastMock).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({ variant: "destructive", description: "mapped:invite-expired" }),
-      );
-      expect(toastMock).toHaveBeenNthCalledWith(2, expect.objectContaining({ variant: "default" }));
     } finally {
       mounted.unmount();
     }

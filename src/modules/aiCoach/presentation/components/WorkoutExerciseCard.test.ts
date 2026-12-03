@@ -264,4 +264,136 @@ describe("WorkoutExerciseCard", () => {
 
     app.unmount();
   });
+
+  it("renders (2 × X kg) display hint for dumbbell exercises while keeping total weight intact", async () => {
+    setLocale("en");
+    const Host = defineComponent({
+      setup() {
+        return () => [
+          h(WorkoutExerciseCard, {
+            exercise: {
+              exerciseName: "Seitheben mit Kurzhanteln",
+              targetSets: 3,
+              targetReps: "10-12",
+              targetWeight: "30kg",
+            },
+          }),
+          h(WorkoutExerciseCard, {
+            exercise: {
+              exerciseName: "Bankdrücken",
+              targetSets: 3,
+              targetReps: "6-10",
+              targetWeight: "78kg",
+            },
+          }),
+        ];
+      },
+    });
+
+    const container = document.createElement("div");
+    const app = createApp(Host);
+    app.mount(container);
+    await nextTick();
+
+    const hints = container.querySelectorAll("[data-testid='dumbbell-per-hand-hint']");
+    expect(hints).toHaveLength(1);
+    expect(hints[0]?.textContent?.trim()).toBe("(2 × 15 kg)");
+    expect(container.textContent).toContain("30");
+    app.unmount();
+  });
+
+  it("does not render (2 × X kg) hint for unilateral/single dumbbell lifts or pre-multiplied targets", async () => {
+    setLocale("en");
+    const Host = defineComponent({
+      setup() {
+        return () => [
+          h(WorkoutExerciseCard, {
+            exercise: {
+              exerciseName: "Kurzhantelrudern",
+              targetSets: 3,
+              targetReps: "8-10",
+              targetWeight: "30kg",
+            },
+          }),
+          h(WorkoutExerciseCard, {
+            exercise: {
+              exerciseName: "Dumbbell Goblet Squat",
+              targetSets: 3,
+              targetReps: "10-12",
+              targetWeight: "24kg",
+            },
+          }),
+          h(WorkoutExerciseCard, {
+            exercise: {
+              exerciseName: "Seitheben mit Kurzhanteln",
+              targetSets: 3,
+              targetReps: "10-12",
+              targetWeight: "2 × 15 kg",
+            },
+          }),
+          h(WorkoutExerciseCard, {
+            exercise: {
+              exerciseName: "Hammer Curls mit Kurzhanteln",
+              targetSets: 3,
+              targetReps: "8-12",
+              targetWeight: "2 * 15 kg",
+            },
+          }),
+        ];
+      },
+    });
+
+    const container = document.createElement("div");
+    const app = createApp(Host);
+    app.mount(container);
+    await nextTick();
+
+    const hints = container.querySelectorAll("[data-testid='dumbbell-per-hand-hint']");
+    expect(hints).toHaveLength(0);
+    app.unmount();
+  });
+
+  it("shows (2 × X kg) hint for unitless bilateral dumbbell target and skips ranges or non-kg units", async () => {
+    setLocale("en");
+    const Host = defineComponent({
+      setup() {
+        return () => [
+          h(WorkoutExerciseCard, {
+            exercise: {
+              exerciseName: "Seitheben mit Kurzhanteln",
+              targetSets: 3,
+              targetReps: "10-12",
+              targetWeight: "30",
+            },
+          }),
+          h(WorkoutExerciseCard, {
+            exercise: {
+              exerciseName: "Seitheben mit Kurzhanteln",
+              targetSets: 3,
+              targetReps: "10-12",
+              targetWeight: "28-32kg",
+            },
+          }),
+          h(WorkoutExerciseCard, {
+            exercise: {
+              exerciseName: "Hammer Curls mit Kurzhanteln",
+              targetSets: 3,
+              targetReps: "8-12",
+              targetWeight: "65 lb",
+            },
+          }),
+        ];
+      },
+    });
+
+    const container = document.createElement("div");
+    const app = createApp(Host);
+    app.mount(container);
+    await nextTick();
+
+    const hints = container.querySelectorAll("[data-testid='dumbbell-per-hand-hint']");
+    expect(hints).toHaveLength(1);
+    expect(hints[0]?.textContent?.trim()).toBe("(2 × 15 kg)");
+    app.unmount();
+  });
 });

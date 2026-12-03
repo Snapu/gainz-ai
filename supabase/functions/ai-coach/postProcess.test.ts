@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { postProcessCoachingAdvice } from "./postProcess";
+import {
+  type GuardrailOverride,
+  postProcessCoachingAdvice,
+  userExplicitlyRequestedHeavierWeight,
+} from "./postProcess";
 import type { CoachActionRequestDto, CoachingAdvice } from "./schemas";
 
 describe("postProcessCoachingAdvice", () => {
@@ -41,10 +45,10 @@ describe("postProcessCoachingAdvice", () => {
     expect(postProcessCoachingAdvice(baseResponse, "planning", "none").startDeload).toBe(true);
   });
 
-  it("clamps rest periods based on rep ranges while respecting metabolic protocols", () => {
+  it("clamps rest periods based on rep ranges while respecting isolations and metabolic protocols", () => {
     const result = postProcessCoachingAdvice(baseResponse, "planning", "none");
     const workout = result.recommendedWorkout ?? [];
-    expect(workout.find((e) => e.exerciseName === "Bicep Curls")?.restSeconds).toBe(120);
+    expect(workout.find((e) => e.exerciseName === "Bicep Curls")?.restSeconds).toBe(60);
     expect(workout.find((e) => e.exerciseName === "Bench Press")?.restSeconds).toBe(180);
     expect(workout.find((e) => e.exerciseName === "Squat")?.restSeconds).toBe(180);
 
@@ -258,5 +262,382 @@ describe("postProcessCoachingAdvice", () => {
     const result = postProcessCoachingAdvice(zeroAdvice, "planning", "none");
     expect(result.recommendedWorkout?.[0]?.targetDistanceMeters).toBeUndefined();
     expect(result.recommendedWorkout?.[1]?.targetDurationSeconds).toBeUndefined();
+  });
+
+  it("clamps disallowed weight increases when progression.allowWeightIncrease is false, even on skeptical questions", () => {
+    const progression = {
+      action: "hold" as const,
+      reasonCode: "floor_breach_hold",
+      lastWeightKg: 78,
+      lastReps: [6, 5, 5],
+      lastMaxRpe: 9.5,
+      targetRepMin: 6,
+      targetRepMax: 10,
+      targetRpe: 8.5,
+      stepKg: 2.5,
+      prescribedWeightKg: 78,
+      allowWeightIncrease: false,
+      isIsolation: false,
+      adherence: {
+        status: "missed_floor" as const,
+        prescribedWeightKg: 78,
+        prescribedReps: "6-10",
+      },
+    };
+
+    const e1rm: CoachActionRequestDto["insights"]["e1rm"] = {
+      Bankdrücken: {
+        e1rm: 95,
+        trend: [95],
+        trendDates: ["2026-11-28"],
+        plateau: false,
+        rpeOverloadReady: false,
+        targetWeightHyp: { low: 65, high: 75 },
+        targetWeightStr: { low: 80, high: 90 },
+        swapRecommended: false,
+        progressionIncrementKg: 2.5,
+        progression,
+      },
+    };
+
+    const advice: CoachingAdvice = {
+      coachMessage: "Weiter geht's.",
+      recommendedWorkout: [
+        {
+          exerciseName: "Bankdrücken",
+          targetSets: 3,
+          targetReps: "6-10",
+          targetWeight: "80.5kg",
+          targetRpe: 8.5,
+          restSeconds: 150,
+        },
+      ],
+    };
+
+    const skepticalQuestion = "warum denkst du sollte ich bei bankdrücken gewicht erhöhen?";
+    expect(userExplicitlyRequestedHeavierWeight(skepticalQuestion)).toBe(false);
+
+    const overrides: GuardrailOverride[] = [];
+    const clamped = postProcessCoachingAdvice(advice, "planning", "none", new Set(), undefined, {
+      e1rm,
+      question: skepticalQuestion,
+      overridesOut: overrides,
+    });
+
+    expect(clamped.recommendedWorkout?.[0]?.targetWeight).toBe("78kg");
+    expect(overrides).toEqual([
+      {
+        exerciseName: "Bankdrücken",
+        originalWeightKg: 80.5,
+        clampedWeightKg: 78,
+        action: "hold",
+        reasonCode: "floor_breach_hold",
+      },
+    ]);
+
+    // Explicit heavier-weight request bypasses clamp
+    const explicitRequest = "Bitte mach Bankdrücken heute schwerer!";
+    expect(userExplicitlyRequestedHeavierWeight(explicitRequest)).toBe(true);
+    const notClamped = postProcessCoachingAdvice(advice, "planning", "none", new Set(), undefined, {
+      e1rm,
+      question: explicitRequest,
+    });
+    expect(notClamped.recommendedWorkout?.[0]?.targetWeight).toBe("80.5kg");
+  });
+
+  it("allows 60-120s rest intervals for isolation exercises while keeping 120-180s for compounds", () => {
+    const e1rm: CoachActionRequestDto["insights"]["e1rm"] = {
+      "Seitheben mit Kurzhanteln": {
+        e1rm: 40,
+        trend: [40],
+        trendDates: ["2026-11-28"],
+        plateau: false,
+        rpeOverloadReady: false,
+        targetWeightHyp: { low: 28, high: 32 },
+        targetWeightStr: null,
+        swapRecommended: false,
+        progressionIncrementKg: 4,
+        progression: {
+          action: "push_reps",
+          reasonCode: "working_within_range",
+          lastWeightKg: 30,
+          lastReps: [11, 11, 10],
+          targetRepMin: 10,
+          targetRepMax: 12,
+          targetRpe: 8.5,
+          stepKg: 4,
+          prescribedWeightKg: 30,
+          allowWeightIncrease: false,
+          isIsolation: true,
+          adherence: { status: "met" },
+        },
+      },
+    };
+
+    const advice: CoachingAdvice = {
+      coachMessage: "Tight 45m session",
+      recommendedWorkout: [
+        {
+          exerciseName: "Seitheben mit Kurzhanteln",
+          targetSets: 3,
+          targetReps: "10-12",
+          targetWeight: "30kg",
+          restSeconds: 75,
+        },
+      ],
+    };
+
+    const result = postProcessCoachingAdvice(advice, "planning", "none", new Set(), undefined, {
+      e1rm,
+    });
+    expect(result.recommendedWorkout?.[0]?.restSeconds).toBe(75);
+  });
+
+  it("rejects negations/questions in bypass check, scopes explicit overrides to the named exercise, parses pair weights, and preserves trainingPlan Week 2+ progression", () => {
+    const benchProg = {
+      action: "hold" as const,
+      reasonCode: "floor_breach_hold",
+      lastWeightKg: 78,
+      lastReps: [6, 5, 5],
+      targetRepMin: 6,
+      targetRepMax: 10,
+      targetRpe: 8.5,
+      stepKg: 2.5,
+      prescribedWeightKg: 78,
+      allowWeightIncrease: false,
+      isIsolation: false,
+      adherence: { status: "missed_floor" as const },
+    };
+    const rowProg = {
+      ...benchProg,
+      lastWeightKg: 70,
+      prescribedWeightKg: 70,
+    };
+
+    const e1rm: CoachActionRequestDto["insights"]["e1rm"] = {
+      Bankdrücken: {
+        e1rm: 95,
+        trend: [95],
+        trendDates: ["2026-11-28"],
+        plateau: false,
+        rpeOverloadReady: false,
+        targetWeightHyp: null,
+        targetWeightStr: null,
+        swapRecommended: false,
+        progressionIncrementKg: 2.5,
+        progression: benchProg,
+      },
+      "Seated Cable Row": {
+        e1rm: 85,
+        trend: [85],
+        trendDates: ["2026-11-28"],
+        plateau: false,
+        rpeOverloadReady: false,
+        targetWeightHyp: null,
+        targetWeightStr: null,
+        swapRecommended: false,
+        progressionIncrementKg: 2.5,
+        progression: rowProg,
+      },
+    };
+
+    expect(userExplicitlyRequestedHeavierWeight("Ich will nicht mehr Gewicht")).toBe(false);
+    expect(userExplicitlyRequestedHeavierWeight("Why did you increase to a higher weight?")).toBe(
+      false,
+    );
+    expect(userExplicitlyRequestedHeavierWeight("Erhöhe Bankdrücken auf mehr Gewicht")).toBe(true);
+
+    const overrides: GuardrailOverride[] = [];
+    const advice: CoachingAdvice = {
+      coachMessage: "Plan",
+      recommendedWorkout: [
+        {
+          exerciseName: "Bankdrücken",
+          targetSets: 3,
+          targetReps: "6-10",
+          targetWeight: "2 × 42 kg", // pair notation 84kg -> clamped to 78kg unless allowed
+          restSeconds: 150,
+        },
+        {
+          exerciseName: "Seated Cable Row",
+          targetSets: 3,
+          targetReps: "6-10",
+          targetWeight: "75kg",
+          restSeconds: 150,
+        },
+      ],
+      trainingPlan: {
+        cycleWeeks: 2,
+        sessions: [
+          {
+            dayOfWeek: 1,
+            weekNumber: 1,
+            sessionLabel: "W1",
+            focusDescription: "Upper",
+            exercises: [
+              {
+                exerciseName: "Bankdrücken",
+                targetSets: 3,
+                targetReps: "6-10",
+                targetWeight: "78kg",
+              },
+            ],
+          },
+          {
+            dayOfWeek: 1,
+            weekNumber: 2,
+            sessionLabel: "W2",
+            focusDescription: "Upper",
+            exercises: [
+              {
+                exerciseName: "Bankdrücken",
+                targetSets: 3,
+                targetReps: "6-10",
+                targetWeight: "80.5kg",
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    // Negation does NOT bypass pair-notation clamp, and Week 2 in trainingPlan stays 80.5kg without duplicate overrides
+    const clampedAll = postProcessCoachingAdvice(advice, "planning", "none", new Set(), undefined, {
+      e1rm,
+      question: "Ich will nicht mehr Gewicht",
+      overridesOut: overrides,
+    });
+    expect(clampedAll.recommendedWorkout?.[0]?.targetWeight).toBe("78kg");
+    expect(clampedAll.recommendedWorkout?.[1]?.targetWeight).toBe("70kg");
+    expect(clampedAll.trainingPlan?.sessions[1]?.exercises[0]?.targetWeight).toBe("80.5kg");
+    expect(overrides).toHaveLength(2);
+
+    // Explicit per-exercise request unlocks ONLY Bankdrücken, keeping Seated Cable Row clamped
+    const scoped = postProcessCoachingAdvice(advice, "planning", "none", new Set(), undefined, {
+      e1rm,
+      question: "Erhöhe Bankdrücken auf mehr Gewicht",
+    });
+    expect(scoped.recommendedWorkout?.[0]?.targetWeight).toBe("2 × 42 kg");
+    expect(scoped.recommendedWorkout?.[1]?.targetWeight).toBe("70kg");
+  });
+
+  it("handles weighted bodyweight (BW + 25kg), polite questions, substring scoping (Incline Bench Press vs Bench Press), and German isolations", () => {
+    const baseProg = {
+      action: "hold" as const,
+      reasonCode: "floor_breach_hold",
+      lastWeightKg: 20,
+      lastReps: [6, 5, 5],
+      targetRepMin: 6,
+      targetRepMax: 10,
+      targetRpe: 8.5,
+      stepKg: 2.5,
+      prescribedWeightKg: 20,
+      allowWeightIncrease: false,
+      isIsolation: false,
+      adherence: { status: "missed_floor" as const },
+    };
+
+    const e1rm: CoachActionRequestDto["insights"]["e1rm"] = {
+      "Pull-Ups": {
+        e1rm: 30,
+        trend: [30],
+        trendDates: ["2026-11-28"],
+        plateau: false,
+        rpeOverloadReady: false,
+        targetWeightHyp: null,
+        targetWeightStr: null,
+        swapRecommended: false,
+        progressionIncrementKg: 2.5,
+        progression: baseProg,
+      },
+      "Bench Press": {
+        e1rm: 95,
+        trend: [95],
+        trendDates: ["2026-11-28"],
+        plateau: false,
+        rpeOverloadReady: false,
+        targetWeightHyp: null,
+        targetWeightStr: null,
+        swapRecommended: false,
+        progressionIncrementKg: 2.5,
+        progression: { ...baseProg, lastWeightKg: 78, prescribedWeightKg: 78 },
+      },
+      "Incline Bench Press": {
+        e1rm: 80,
+        trend: [80],
+        trendDates: ["2026-11-28"],
+        plateau: false,
+        rpeOverloadReady: false,
+        targetWeightHyp: null,
+        targetWeightStr: null,
+        swapRecommended: false,
+        progressionIncrementKg: 2.5,
+        progression: { ...baseProg, lastWeightKg: 65, prescribedWeightKg: 65 },
+      },
+    };
+
+    expect(userExplicitlyRequestedHeavierWeight("Can we make Bench Press heavier?")).toBe(true);
+    expect(
+      userExplicitlyRequestedHeavierWeight("Können wir Bankdrücken heute schwerer machen?"),
+    ).toBe(true);
+    expect(userExplicitlyRequestedHeavierWeight("Kannst du Bankdrücken schwerer machen?")).toBe(
+      true,
+    );
+    expect(userExplicitlyRequestedHeavierWeight("Könnten wir mehr Gewicht nehmen?")).toBe(true);
+    expect(userExplicitlyRequestedHeavierWeight("Why did you make Bench Press heavier?")).toBe(
+      false,
+    );
+
+    const advice: CoachingAdvice = {
+      coachMessage: "Session",
+      recommendedWorkout: [
+        {
+          exerciseName: "Pull-Ups",
+          targetSets: 3,
+          targetReps: "6-10",
+          targetWeight: "BW + 25kg",
+          restSeconds: 150,
+        },
+        {
+          exerciseName: "Bench Press",
+          targetSets: 3,
+          targetReps: "6-10",
+          targetWeight: "80.5kg",
+          restSeconds: 150,
+        },
+        {
+          exerciseName: "Incline Bench Press",
+          targetSets: 3,
+          targetReps: "6-10",
+          targetWeight: "67.5kg",
+          restSeconds: 150,
+        },
+        {
+          exerciseName: "Bizepscurls",
+          targetSets: 3,
+          targetReps: "10-12",
+          restSeconds: 60,
+        },
+        {
+          exerciseName: "Kabelzug Flys",
+          targetSets: 3,
+          targetReps: "12-15",
+          restSeconds: 60,
+        },
+      ],
+    };
+
+    const result = postProcessCoachingAdvice(advice, "planning", "none", new Set(), undefined, {
+      e1rm,
+      question: "Can we make Incline Bench Press heavier?",
+    });
+
+    expect(result.recommendedWorkout?.[0]?.targetWeight).toBe("BW + 20kg");
+    // Incline Bench Press unlocked, flat Bench Press stays clamped!
+    expect(result.recommendedWorkout?.[1]?.targetWeight).toBe("78kg");
+    expect(result.recommendedWorkout?.[2]?.targetWeight).toBe("67.5kg");
+    // German compound isolations preserve 60s rest
+    expect(result.recommendedWorkout?.[3]?.restSeconds).toBe(60);
+    expect(result.recommendedWorkout?.[4]?.restSeconds).toBe(60);
   });
 });

@@ -7,6 +7,10 @@ const SCHEMA_PATH = resolve(process.cwd(), "supabase/schemas/01_ai_daily_usage.s
 const TOKEN_SCHEMA_PATH = resolve(process.cwd(), "supabase/schemas/03_ai_token_usage.sql");
 const INVITE_SCHEMA_PATH = resolve(process.cwd(), "supabase/schemas/04_invite_grants.sql");
 const SUBSCRIPTION_SCHEMA_PATH = resolve(process.cwd(), "supabase/schemas/05_subscriptions.sql");
+const BETA_EVAL_SCHEMA_PATH = resolve(
+  process.cwd(),
+  "supabase/schemas/06_beta_coach_eval_logs.sql",
+);
 const MIGRATIONS_DIR = resolve(process.cwd(), "supabase/migrations");
 
 const GLOBAL_TABLE_START = "create table if not exists public.ai_daily_global_usage";
@@ -63,7 +67,19 @@ const CHECK_INVITE_RATE_LIMIT_END =
 
 const REDEEM_INVITE_CODE_START = "create or replace function public.redeem_invite_code(";
 const REDEEM_INVITE_CODE_END =
-  "grant execute on function public.redeem_invite_code(text, text) to service_role;";
+  "grant execute on function public.redeem_invite_code(text, text, text) to service_role;";
+
+const BETA_EVAL_LOGS_TABLE_START = "create table if not exists public.beta_coach_eval_logs";
+const BETA_EVAL_LOGS_TABLE_END =
+  "grant select, insert, update, delete on table public.beta_coach_eval_logs to service_role;";
+
+const BETA_EVAL_DAILY_VIEW_START = "create or replace view public.v_beta_coach_eval_daily";
+const BETA_EVAL_DAILY_VIEW_END = "grant select on public.v_beta_coach_eval_daily to service_role;";
+
+const BETA_EVAL_TRANSCRIPTS_VIEW_START =
+  "create or replace view public.v_beta_coach_eval_transcripts";
+const BETA_EVAL_TRANSCRIPTS_VIEW_END =
+  "grant select on public.v_beta_coach_eval_transcripts to service_role;";
 
 const USER_SUBSCRIPTIONS_TABLE_START = "create table if not exists public.user_subscriptions";
 const USER_SUBSCRIPTIONS_TABLE_END =
@@ -84,7 +100,7 @@ const PENDING_CANCELLATIONS_TABLE_END =
 
 const DELETE_USER_ACCOUNT_RPC_START = "create or replace function public.delete_user_account_data(";
 const DELETE_USER_ACCOUNT_RPC_END =
-  "grant execute on function public.delete_user_account_data(text, text, text, text) to service_role;";
+  "grant execute on function public.delete_user_account_data(text, text, text, text, text, text) to service_role;";
 
 function extractSection(sql: string, startMarker: string, endMarker: string): string {
   const start = sql.indexOf(startMarker);
@@ -115,6 +131,7 @@ describe("ai_daily_global_usage schema and migration contract", () => {
   const tokenSchemaSql = readFileSync(TOKEN_SCHEMA_PATH, "utf8");
   const inviteSchemaSql = readFileSync(INVITE_SCHEMA_PATH, "utf8");
   const subscriptionSchemaSql = readFileSync(SUBSCRIPTION_SCHEMA_PATH, "utf8");
+  const betaEvalSchemaSql = readFileSync(BETA_EVAL_SCHEMA_PATH, "utf8");
   const migrations = readdirSync(MIGRATIONS_DIR)
     .filter((file) => file.endsWith(".sql"))
     .sort()
@@ -203,6 +220,21 @@ describe("ai_daily_global_usage schema and migration contract", () => {
     DELETE_USER_ACCOUNT_RPC_START,
     DELETE_USER_ACCOUNT_RPC_END,
   );
+  const betaEvalLogsTableBlock = extractSection(
+    betaEvalSchemaSql,
+    BETA_EVAL_LOGS_TABLE_START,
+    BETA_EVAL_LOGS_TABLE_END,
+  );
+  const betaEvalDailyViewBlock = extractSection(
+    betaEvalSchemaSql,
+    BETA_EVAL_DAILY_VIEW_START,
+    BETA_EVAL_DAILY_VIEW_END,
+  );
+  const betaEvalTranscriptsViewBlock = extractSection(
+    betaEvalSchemaSql,
+    BETA_EVAL_TRANSCRIPTS_VIEW_START,
+    BETA_EVAL_TRANSCRIPTS_VIEW_END,
+  );
 
   it("keeps ai_daily_global_usage, free_allowance_usage, token usage, invite tables, views, and RPCs in zero-drift sync with latest migrations", () => {
     expect(loadLatestMigrationSection(migrations, GLOBAL_TABLE_START, GLOBAL_TABLE_END)).toBe(
@@ -288,6 +320,19 @@ describe("ai_daily_global_usage schema and migration contract", () => {
         DELETE_USER_ACCOUNT_RPC_END,
       ),
     ).toBe(deleteUserAccountRpcBlock);
+    expect(
+      loadLatestMigrationSection(migrations, BETA_EVAL_LOGS_TABLE_START, BETA_EVAL_LOGS_TABLE_END),
+    ).toBe(betaEvalLogsTableBlock);
+    expect(
+      loadLatestMigrationSection(migrations, BETA_EVAL_DAILY_VIEW_START, BETA_EVAL_DAILY_VIEW_END),
+    ).toBe(betaEvalDailyViewBlock);
+    expect(
+      loadLatestMigrationSection(
+        migrations,
+        BETA_EVAL_TRANSCRIPTS_VIEW_START,
+        BETA_EVAL_TRANSCRIPTS_VIEW_END,
+      ),
+    ).toBe(betaEvalTranscriptsViewBlock);
   });
 
   it("wraps LOCK TABLE migrations in an explicit transaction (the Supabase CLI adds none)", () => {
@@ -406,6 +451,7 @@ describe("ai_daily_global_usage schema and migration contract", () => {
       ["user_subscriptions", userSubscriptionsBlock],
       ["processed_webhook_events", processedWebhookBlock],
       ["pending_subscription_cancellations", pendingCancellationsBlock],
+      ["beta_coach_eval_logs", betaEvalLogsTableBlock],
     ] as const) {
       expect(block).toContain(`alter table public.${tableName} enable row level security;`);
       expect(block).toContain('create policy "service_role_full_access"');
@@ -438,13 +484,13 @@ describe("ai_daily_global_usage schema and migration contract", () => {
         "text, text, integer, integer, integer",
         checkInviteRateLimitBlock,
       ],
-      ["redeem_invite_code", "text, text", redeemInviteCodeBlock],
+      ["redeem_invite_code", "text, text, text", redeemInviteCodeBlock],
       [
         "sync_subscription_webhook",
         "text, bigint, text, text, text, text, text, text, boolean, timestamptz",
         syncSubscriptionRpcBlock,
       ],
-      ["delete_user_account_data", "text, text, text, text", deleteUserAccountRpcBlock],
+      ["delete_user_account_data", "text, text, text, text, text, text", deleteUserAccountRpcBlock],
     ] as const) {
       expect(block).toMatch(/security invoker/i);
       expect(block).toContain("set search_path = ''");
@@ -459,6 +505,8 @@ describe("ai_daily_global_usage schema and migration contract", () => {
     for (const [viewName, block] of [
       ["v_ai_user_costs", userCostsViewBlock],
       ["v_ai_unit_economics_monthly", unitEconomicsViewBlock],
+      ["v_beta_coach_eval_daily", betaEvalDailyViewBlock],
+      ["v_beta_coach_eval_transcripts", betaEvalTranscriptsViewBlock],
     ] as const) {
       expect(block).toMatch(/with\s*\(\s*security_invoker\s*=\s*true\s*\)/i);
       expect(block).toContain(`revoke all on public.${viewName} from public, anon, authenticated;`);
@@ -541,5 +589,30 @@ describe("ai_daily_global_usage schema and migration contract", () => {
     );
     expect(deleteUserAccountRpcBlock).toContain("pg_catalog.gen_random_uuid()");
     expect(deleteUserAccountRpcBlock).toContain("is_anonymized = true");
+
+    // Beta evaluation logging: consent gate on invite_grants, zero raw PII on beta_coach_eval_logs,
+    // 30-day TTL pruning on authorize_ai_request, and cascade erasure on delete_user_account_data.
+    expect(inviteGrantsBlock).toContain("eval_consent_version text");
+    expect(inviteGrantsBlock).toContain("eval_consent_at timestamptz");
+    expect(redeemInviteCodeBlock).toContain("'beta-consent-required'::text");
+    expect(authorizeBlock).toContain("beta_eval_logging_enabled boolean");
+    expect(authorizeBlock).toContain("(g.eval_consent_at is not null)");
+    expect(authorizeBlock).toContain("delete from public.beta_coach_eval_logs");
+    expect(betaEvalLogsTableBlock).not.toMatch(/\buser_id\b/i);
+    expect(betaEvalLogsTableBlock).not.toMatch(/\bemail\b/i);
+    expect(betaEvalLogsTableBlock).toContain(
+      "workout_phase in ('planning', 'mid-workout', 'post-workout')",
+    );
+    expect(betaEvalLogsTableBlock).toContain("expires_at timestamptz not null");
+    expect(betaEvalDailyViewBlock).toContain("turns_with_overrides");
+    expect(betaEvalTranscriptsViewBlock).toContain("left(subject_digest, 15) as tester_alias");
+    expect(betaEvalTranscriptsViewBlock).toContain("advice->>'coachMessage' as coach_message");
+    expect(deleteUserAccountRpcBlock).toContain("delete from public.beta_coach_eval_logs");
+    expect(allMigrationsSql).toContain(
+      "drop function if exists public.redeem_invite_code(text, text);",
+    );
+    expect(allMigrationsSql).toContain(
+      "drop function if exists public.delete_user_account_data(text, text, text, text);",
+    );
   });
 });

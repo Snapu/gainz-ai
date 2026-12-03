@@ -260,6 +260,8 @@ export async function deleteUserAccountData(
     canceledSubscriptionId?: string | null;
     pendingCancelSubscriptionId?: string | null;
     pendingCancelError?: string | null;
+    subjectDigest?: string | null;
+    previousSubjectDigest?: string | null;
   },
 ): Promise<{ ok: true; billingCancellationPending: boolean } | { ok: false }> {
   try {
@@ -277,6 +279,8 @@ export async function deleteUserAccountData(
           p_canceled_subscription_id: params.canceledSubscriptionId ?? null,
           p_pending_cancel_subscription_id: params.pendingCancelSubscriptionId ?? null,
           p_pending_cancel_error: params.pendingCancelError ?? null,
+          p_subject_digest: params.subjectDigest ?? null,
+          p_previous_subject_digest: params.previousSubjectDigest ?? null,
         }),
       },
       SUBSCRIPTIONS_RPC_TIMEOUT_MS,

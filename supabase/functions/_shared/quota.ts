@@ -15,6 +15,7 @@ export interface AuthorizeAiRequestRow extends EntitlementRow {
   daily_limit: number;
   reset_at: string;
   global_capped?: boolean;
+  beta_eval_logging_enabled?: boolean | null;
 }
 
 export interface QuotaPayload {

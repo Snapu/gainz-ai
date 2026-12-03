@@ -41,6 +41,7 @@ export * from "./e1rm";
 export * from "./ewma";
 export * from "./exerciseMuscleMap";
 export * from "./fatigueDetection";
+export * from "./progression";
 export * from "./volumeLandmarks";
 
 /** High-level training phase shown in the UI. */

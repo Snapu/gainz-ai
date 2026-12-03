@@ -16,6 +16,7 @@ const KNOWN_INVITE_ERRORS = new Set<BillingError>([
   "invite-exhausted",
   "invite-expired",
   "invite-already-redeemed",
+  "beta-consent-required",
   "rate-limit-exceeded",
 ]);
 
@@ -122,11 +123,15 @@ export function createBillingGateway(): BillingGateway {
         mapBillingEdgeError,
       );
     },
-    redeemInvite(accessToken: string, code: string): ResultAsync<Entitlement, BillingError> {
+    redeemInvite(
+      accessToken: string,
+      code: string,
+      evalConsentVersion: string,
+    ): ResultAsync<Entitlement, BillingError> {
       return ResultAsync.fromPromise(
         callBillingEdge(
           accessToken,
-          { action: "redeem-invite", code },
+          { action: "redeem-invite", code, evalConsentVersion },
           billingStatusResponseSchema,
         ).then((res) => res.entitlement),
         mapBillingEdgeError,

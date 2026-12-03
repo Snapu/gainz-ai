@@ -11,7 +11,6 @@ import {
   capturePendingInviteFromUrl,
   clearPendingCheckoutRoute,
   hasPendingCheckoutReturn,
-  resolveInviteErrorMessage,
   useBillingStore,
 } from "@/modules/billing/presentation";
 import { useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
@@ -33,25 +32,6 @@ const authStore = useAuthStore();
 const { handleAuthError } = useAuthErrorHandler();
 const { hasLegalConsent } = useLegalConsent();
 const { toast } = useToast();
-
-function showPendingInviteToast(
-  result: Awaited<ReturnType<ReturnType<typeof useBillingStore>["redeemPendingInviteIfPresent"]>>,
-): void {
-  if (!result) return;
-  if (result.isOk()) {
-    toast({
-      variant: "default",
-      title: t("billing.inviteRedeemSuccessTitle"),
-      description: t("billing.inviteRedeemSuccessDesc"),
-    });
-    return;
-  }
-  toast({
-    variant: "destructive",
-    title: t("billing.inviteRedeemErrorTitle"),
-    description: resolveInviteErrorMessage(result.error),
-  });
-}
 
 function showCheckoutSyncToast(outcome: "activated" | "pending" | null): void {
   if (!outcome) return;
@@ -80,15 +60,9 @@ function startConsentedServices(): void {
     let pendingResync = false;
     const billingStore = useBillingStore();
     const isScopeActive = () => !disposed && authStore.isLoggedIn;
-    const syncPendingInvite = async () => {
-      const result = await billingStore.redeemPendingInviteIfPresent();
-      if (!isScopeActive() || !result) return false;
-      showPendingInviteToast(result);
-      return result.isOk() && !hasPendingCheckoutReturn();
-    };
     const runSingleBillingSync = async () => {
-      if (await syncPendingInvite()) return;
       if (!isScopeActive()) return;
+      billingStore.refreshPendingInviteCode();
       if (hasPendingCheckoutReturn()) {
         const pollOutcome = await billingStore.pollCheckoutEntitlementIfPending();
         if (isScopeActive()) showCheckoutSyncToast(pollOutcome);

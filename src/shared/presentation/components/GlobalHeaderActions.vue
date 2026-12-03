@@ -11,7 +11,7 @@ import {
   Menu,
   Trash2,
 } from "@lucide/vue";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { MembershipSheet, useBillingStore } from "@/modules/billing/presentation";
 import { useSpreadsheetStore } from "@/modules/platform/presentation";
@@ -37,6 +37,35 @@ const { locale, setLocale } = useLocale();
 const { signOut } = useAccountActions();
 const isDeleteDialogOpen = ref(false);
 const isMembershipSheetOpen = ref(false);
+const lastAutoOpenedInviteCode = ref<string | null>(null);
+
+watch(
+  () =>
+    [
+      billingStore.pendingInviteCode,
+      billingStore.entitlement !== null,
+      billingStore.isInviteGrant,
+      billingStore.isSubscription,
+    ] as const,
+  ([pendingCode, hasEntitlement, hasInvite, hasSub]) => {
+    if (!pendingCode || !hasEntitlement) return;
+    if (hasInvite || hasSub) {
+      billingStore.dismissPendingInviteCode();
+      return;
+    }
+    if (lastAutoOpenedInviteCode.value === pendingCode) return;
+    lastAutoOpenedInviteCode.value = pendingCode;
+    isMembershipSheetOpen.value = true;
+  },
+  { immediate: true },
+);
+
+function handleMembershipSheetOpenChange(open: boolean): void {
+  isMembershipSheetOpen.value = open;
+  if (!open && billingStore.pendingInviteCode) {
+    billingStore.dismissPendingInviteCode();
+  }
+}
 
 const membershipStatusBadge = computed(() => {
   if (billingStore.isInPastDueGrace) {
@@ -253,7 +282,10 @@ function handleSwitchSpreadsheet(): void {
       </UiDropdownMenuItem>
     </UiDropdownMenu>
 
-    <MembershipSheet v-model:open="isMembershipSheetOpen" />
+    <MembershipSheet
+      :open="isMembershipSheetOpen"
+      @update:open="handleMembershipSheetOpenChange"
+    />
     <DeleteAccountSheet v-model:open="isDeleteDialogOpen" />
   </div>
 </template>
