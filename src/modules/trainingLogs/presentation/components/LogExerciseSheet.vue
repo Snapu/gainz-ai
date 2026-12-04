@@ -4,8 +4,10 @@ import { storeToRefs } from "pinia";
 import { computed, nextTick, ref, watch } from "vue";
 import { useDeloadStore } from "@/modules/deload/presentation";
 import { useRestTimerStore } from "@/modules/platform/presentation";
+import { exerciseNameKey, formatDurationMinutes } from "@/modules/sharedKernel/presentation";
 import type { ExerciseLog } from "@/modules/trainingLogs/presentation";
 import {
+  buildExerciseLogErrorToast,
   buildExerciseProgression,
   computeExercisePr,
   useExerciseLogsStore,
@@ -18,6 +20,9 @@ import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
 import UiNumberField from "@/shared/presentation/components/ui/UiNumberField.vue";
 import UiProgressionLine from "@/shared/presentation/components/ui/UiProgressionLine.vue";
 import { useToast } from "@/shared/presentation/composables/useToast";
+import { t } from "@/shared/presentation/i18n";
+import { formatRelativeDays } from "@/shared/presentation/i18n/formatters";
+import { useLocale } from "@/shared/presentation/i18n/useLocale";
 
 const props = defineProps<{
   open: boolean;
@@ -43,6 +48,7 @@ const deloadStore = useDeloadStore();
 const logsStore = useExerciseLogsStore();
 const restTimerStore = useRestTimerStore();
 const { toast } = useToast();
+const { bcp47Locale } = useLocale();
 
 const { exerciseLogs } = storeToRefs(logsStore);
 
@@ -51,7 +57,17 @@ const internalOpen = computed({
   set: (val) => emit("update:open", val),
 });
 
-const WEIGHT_STEPS = [2.5, 5, 0.5] as const;
+const WEIGHT_STEPS = [0.5, 1, 2.5] as const;
+const DEFAULT_WEIGHT_STEP = 1;
+const DISTANCE_UNITS = ["m", "km"] as const;
+const DISTANCE_STEPS = { m: [10, 50, 100], km: [0.1, 0.5, 1] } as const;
+const DEFAULT_DISTANCE_STEP = { m: 50, km: 0.5 } as const;
+const DURATION_UNITS = ["min", "sec"] as const;
+const DURATION_STEPS = { min: [1, 5, 10], sec: [5, 15, 30] } as const;
+const DEFAULT_DURATION_STEP = { min: 1, sec: 5 } as const;
+
+type DistanceUnit = (typeof DISTANCE_UNITS)[number];
+type DurationUnit = (typeof DURATION_UNITS)[number];
 
 const formExerciseName = ref("");
 const formReps = ref<number | null>(null);
@@ -63,14 +79,99 @@ const isRpeEnabled = ref(false);
 const isApplyingPrefill = ref(false);
 const isProgressionExpanded = ref(false);
 
-const weightStep = ref<number>(2.5);
-const distanceUnit = ref<"m" | "km">("m");
-const durationUnit = ref<"min" | "sec">("min");
-const showExtraMetrics = ref(false);
-const lastConfiguredExerciseName = ref("");
+type MetricKey = "reps" | "weight" | "distance" | "duration";
+type VisibleMetrics = Record<MetricKey, boolean>;
+const METRIC_CHIP_ORDER = ["weight", "reps", "duration", "distance"] as const;
 
-const distanceStep = computed(() => (distanceUnit.value === "m" ? 50 : 0.5));
-const durationStep = computed(() => (durationUnit.value === "min" ? 1 : 5));
+const weightStep = ref<number>(DEFAULT_WEIGHT_STEP);
+const distanceUnit = ref<DistanceUnit>("m");
+const distanceStep = ref<number>(DEFAULT_DISTANCE_STEP.m);
+const durationUnit = ref<DurationUnit>("min");
+const durationStep = ref<number>(DEFAULT_DURATION_STEP.min);
+const visibleMetrics = ref<VisibleMetrics>({
+  reps: true,
+  weight: true,
+  distance: false,
+  duration: false,
+});
+const metricsContainerRef = ref<HTMLElement | null>(null);
+
+interface SavedExercisePrefs {
+  exerciseKey: string;
+  weightStep: number;
+  distanceUnit?: DistanceUnit;
+  distanceStep?: number;
+  durationUnit?: DurationUnit;
+  durationStep?: number;
+}
+let savedExercisePrefs: SavedExercisePrefs | null = null;
+
+function isPositiveMetric(value: number | null | undefined): boolean {
+  return value != null && value > 0;
+}
+
+function resolveVisibleMetrics(metrics: Partial<Record<MetricKey, number | null>>): VisibleMetrics {
+  const hasDistance = isPositiveMetric(metrics.distance);
+  const hasDuration = isPositiveMetric(metrics.duration);
+  if (!hasDistance && !hasDuration) {
+    return { reps: true, weight: true, distance: false, duration: false };
+  }
+  return {
+    reps: isPositiveMetric(metrics.reps),
+    weight: isPositiveMetric(metrics.weight),
+    distance: hasDistance,
+    duration: hasDuration,
+  };
+}
+
+const metricChipLabelKey = {
+  weight: "logSheet.weightChip",
+  reps: "logSheet.repsChip",
+  duration: "logSheet.duration",
+  distance: "logSheet.distance",
+} as const satisfies Record<MetricKey, string>;
+
+const hiddenMetricChips = computed(() =>
+  METRIC_CHIP_ORDER.filter((key) => !visibleMetrics.value[key]).map((key) => ({
+    key,
+    label: t(metricChipLabelKey[key]),
+  })),
+);
+
+function showMetric(key: MetricKey) {
+  visibleMetrics.value[key] = true;
+  void nextTick().then(() => {
+    metricsContainerRef.value
+      ?.querySelector<HTMLInputElement>(`[data-metric="${key}"] input`)
+      ?.focus();
+  });
+}
+
+const stepFormatter = computed(
+  () =>
+    new Intl.NumberFormat(bcp47Locale.value, {
+      useGrouping: false,
+      maximumFractionDigits: 2,
+    }),
+);
+
+function formatStepOption(step: number): string {
+  return stepFormatter.value.format(step);
+}
+
+const pillGroupClass =
+  "inline-flex items-center rounded-lg bg-white/5 p-0.5 border border-white/5 shrink-0";
+
+function pillButtonClass(active: boolean): string {
+  const base =
+    "cursor-pointer rounded-lg px-2 py-0.5 text-micro font-bold tabular-nums transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background";
+  return active
+    ? `${base} bg-primary/10 text-primary border border-primary/20`
+    : `${base} text-muted-foreground border border-transparent hover:bg-white/5 hover:text-foreground`;
+}
+
+const activeDistanceSteps = computed(() => DISTANCE_STEPS[distanceUnit.value]);
+const activeDurationSteps = computed(() => DURATION_STEPS[durationUnit.value]);
 
 const isDumbbellExercise = computed(() => /kurzhantel|dumbbell/i.test(formExerciseName.value));
 
@@ -86,12 +187,17 @@ interface ExerciseFormData {
 function applyDistanceAndDuration(
   rawDistance: number | null | undefined,
   rawDuration: number | null | undefined,
-  preserveUnits = false,
+  preserveDistanceUnit = false,
+  preserveDurationUnit = false,
 ) {
-  if (!preserveUnits) {
+  if (!preserveDistanceUnit) {
     distanceUnit.value =
       rawDistance != null && rawDistance >= 1000 && rawDistance % 100 === 0 ? "km" : "m";
+    distanceStep.value = DEFAULT_DISTANCE_STEP[distanceUnit.value];
+  }
+  if (!preserveDurationUnit) {
     durationUnit.value = rawDuration != null && rawDuration > 0 && rawDuration < 1 ? "sec" : "min";
+    durationStep.value = DEFAULT_DURATION_STEP[durationUnit.value];
   }
 
   formDistance.value =
@@ -107,76 +213,95 @@ function applyDistanceAndDuration(
         ? Math.round(rawDuration * 60)
         : rawDuration
       : null;
-
-  showExtraMetrics.value = rawDistance != null || rawDuration != null;
 }
 
-function cycleWeightStep() {
-  const currentIdx = WEIGHT_STEPS.indexOf(weightStep.value as (typeof WEIGHT_STEPS)[number]);
-  weightStep.value = WEIGHT_STEPS[(currentIdx + 1) % WEIGHT_STEPS.length] ?? 2.5;
+function selectDistanceUnit(nextUnit: DistanceUnit) {
+  if (distanceUnit.value === nextUnit) return;
+  distanceUnit.value = nextUnit;
+  distanceStep.value = DEFAULT_DISTANCE_STEP[nextUnit];
+  if (formDistance.value == null) return;
+  formDistance.value =
+    nextUnit === "km"
+      ? Math.round(formDistance.value) / 1000
+      : Math.round(formDistance.value * 1000);
 }
 
-function toggleDistanceUnit() {
-  if (distanceUnit.value === "m") {
-    distanceUnit.value = "km";
-    if (formDistance.value != null) {
-      formDistance.value = Math.round(formDistance.value) / 1000;
-    }
-  } else {
-    distanceUnit.value = "m";
-    if (formDistance.value != null) {
-      formDistance.value = Math.round(formDistance.value * 1000);
-    }
+function selectDurationUnit(nextUnit: DurationUnit) {
+  if (durationUnit.value === nextUnit) return;
+  durationUnit.value = nextUnit;
+  durationStep.value = DEFAULT_DURATION_STEP[nextUnit];
+  if (formDuration.value == null) return;
+  formDuration.value =
+    nextUnit === "sec"
+      ? Math.round(formDuration.value * 60)
+      : Math.round((formDuration.value / 60) * 100) / 100;
+}
+
+function snapshotExercisePrefs() {
+  const key = exerciseNameKey(formExerciseName.value);
+  if (!key) return;
+  savedExercisePrefs = {
+    exerciseKey: key,
+    weightStep: weightStep.value,
+    distanceUnit: visibleMetrics.value.distance ? distanceUnit.value : undefined,
+    distanceStep: visibleMetrics.value.distance ? distanceStep.value : undefined,
+    durationUnit: visibleMetrics.value.duration ? durationUnit.value : undefined,
+    durationStep: visibleMetrics.value.duration ? durationStep.value : undefined,
+  };
+}
+
+function restoreSavedPrefs(exerciseName: string): {
+  preserveDistanceUnit: boolean;
+  preserveDurationUnit: boolean;
+} {
+  const normalizedName = exerciseName ? exerciseNameKey(exerciseName) : "";
+  const prefs =
+    normalizedName && savedExercisePrefs?.exerciseKey === normalizedName
+      ? savedExercisePrefs
+      : null;
+  if (normalizedName && !prefs) {
+    savedExercisePrefs = null;
   }
+  weightStep.value = prefs?.weightStep ?? DEFAULT_WEIGHT_STEP;
+
+  const preserveDistanceUnit = prefs?.distanceUnit != null && prefs.distanceStep != null;
+  if (prefs?.distanceUnit != null && prefs.distanceStep != null) {
+    distanceUnit.value = prefs.distanceUnit;
+    distanceStep.value = prefs.distanceStep;
+  }
+
+  const preserveDurationUnit = prefs?.durationUnit != null && prefs.durationStep != null;
+  if (prefs?.durationUnit != null && prefs.durationStep != null) {
+    durationUnit.value = prefs.durationUnit;
+    durationStep.value = prefs.durationStep;
+  }
+
+  return { preserveDistanceUnit, preserveDurationUnit };
 }
 
-function toggleDurationUnit() {
-  if (durationUnit.value === "min") {
-    durationUnit.value = "sec";
-    if (formDuration.value != null) {
-      formDuration.value = Math.round(formDuration.value * 60);
-    }
-  } else {
-    durationUnit.value = "min";
-    if (formDuration.value != null) {
-      formDuration.value = Math.round((formDuration.value / 60) * 100) / 100;
-    }
-  }
+function applyExerciseMetrics(
+  exerciseName: string,
+  metrics: Omit<ExerciseFormData, "exerciseName"> | null | undefined,
+) {
+  const { preserveDistanceUnit, preserveDurationUnit } = restoreSavedPrefs(exerciseName);
+  const nextVisible = resolveVisibleMetrics(metrics ?? {});
+  formReps.value = nextVisible.reps ? (metrics?.reps ?? null) : null;
+  formWeight.value = nextVisible.weight ? (metrics?.weight ?? null) : null;
+  applyDistanceAndDuration(
+    nextVisible.distance ? metrics?.distance : null,
+    nextVisible.duration ? metrics?.duration : null,
+    preserveDistanceUnit,
+    preserveDurationUnit,
+  );
+  visibleMetrics.value = nextVisible;
+  formRpe.value = metrics?.rpe ?? (deloadStore.active ? 6 : 8.5);
+  isRpeEnabled.value = metrics?.rpe != null;
 }
 
 function applyFormData(data: ExerciseFormData | null | undefined) {
   isApplyingPrefill.value = true;
-  const normalizedName = data?.exerciseName?.trim().toLowerCase() ?? "";
-  const isSameExercise = Boolean(
-    normalizedName && normalizedName === lastConfiguredExerciseName.value,
-  );
-  if (normalizedName) {
-    lastConfiguredExerciseName.value = normalizedName;
-  }
-
-  if (!isSameExercise) {
-    weightStep.value = 2.5;
-  }
-
-  if (data) {
-    formExerciseName.value = data.exerciseName;
-    formReps.value = data.reps ?? null;
-    formWeight.value = data.weight ?? null;
-    applyDistanceAndDuration(
-      data.distance,
-      data.duration,
-      isSameExercise && showExtraMetrics.value,
-    );
-    formRpe.value = data.rpe ?? (deloadStore.active ? 6 : 8.5);
-    isRpeEnabled.value = data.rpe != null;
-  } else {
-    formExerciseName.value = "";
-    formReps.value = null;
-    formWeight.value = null;
-    applyDistanceAndDuration(null, null, false);
-    formRpe.value = deloadStore.active ? 6 : 8.5;
-    isRpeEnabled.value = false;
-  }
+  formExerciseName.value = data?.exerciseName ?? "";
+  applyExerciseMetrics(data?.exerciseName ?? "", data);
   nextTick().then(() => {
     isApplyingPrefill.value = false;
   });
@@ -188,6 +313,7 @@ watch(
   (isOpen) => {
     isProgressionExpanded.value = false;
     if (!isOpen) {
+      snapshotExercisePrefs();
       formExerciseName.value = "";
       isApplyingPrefill.value = false;
       return;
@@ -203,28 +329,7 @@ watch(formExerciseName, (name) => {
   isProgressionExpanded.value = false;
   if (!name || isApplyingPrefill.value) return;
 
-  const normalizedName = name.trim().toLowerCase();
-  const isSameExercise = Boolean(
-    normalizedName && normalizedName === lastConfiguredExerciseName.value,
-  );
-  if (normalizedName) {
-    lastConfiguredExerciseName.value = normalizedName;
-  }
-
-  if (!isSameExercise) {
-    weightStep.value = 2.5;
-  }
-
-  const lastLog = logsStore.lastLogForExercise(name);
-  formReps.value = lastLog?.reps ?? null;
-  formWeight.value = lastLog?.weight ?? null;
-  applyDistanceAndDuration(
-    lastLog?.distance,
-    lastLog?.duration,
-    isSameExercise && showExtraMetrics.value,
-  );
-  formRpe.value = lastLog?.rpe ?? (deloadStore.active ? 6 : 8.5);
-  isRpeEnabled.value = lastLog?.rpe != null;
+  applyExerciseMetrics(name, logsStore.lastLogForExercise(name));
 });
 
 const latestExerciseLogs = computed(() => {
@@ -233,8 +338,9 @@ const latestExerciseLogs = computed(() => {
   for (const log of [...exerciseLogs.value].sort(
     (a, b) => b.loggedAt.getTime() - a.loggedAt.getTime(),
   )) {
-    if (!latestByExercise.has(log.exerciseName)) {
-      latestByExercise.set(log.exerciseName, log);
+    const key = exerciseNameKey(log.exerciseName);
+    if (!latestByExercise.has(key)) {
+      latestByExercise.set(key, log);
     }
   }
 
@@ -242,12 +348,14 @@ const latestExerciseLogs = computed(() => {
 });
 
 const exerciseOptions = computed(() => {
-  return [...latestExerciseLogs.value.entries()]
+  return [...latestExerciseLogs.value.values()]
     .sort((left, right) => {
-      const loggedAtDiff = right[1].loggedAt.getTime() - left[1].loggedAt.getTime();
-      return loggedAtDiff !== 0 ? loggedAtDiff : left[0].localeCompare(right[0]);
+      const loggedAtDiff = right.loggedAt.getTime() - left.loggedAt.getTime();
+      return loggedAtDiff !== 0
+        ? loggedAtDiff
+        : left.exerciseName.localeCompare(right.exerciseName);
     })
-    .map(([exerciseName]) => exerciseName);
+    .map((log) => log.exerciseName);
 });
 
 function formatMetric(value: number | undefined, suffix: string): string | null {
@@ -255,42 +363,22 @@ function formatMetric(value: number | undefined, suffix: string): string | null 
   return `${value}${suffix}`;
 }
 
-function formatLastUsed(loggedAt: Date): string {
-  const today = new Date();
-  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  const startOfLoggedDay = new Date(
-    loggedAt.getFullYear(),
-    loggedAt.getMonth(),
-    loggedAt.getDate(),
-  );
-  const dayDiff = Math.round(
-    (startOfToday.getTime() - startOfLoggedDay.getTime()) / (1000 * 60 * 60 * 24),
-  );
-
-  if (dayDiff <= 0) return "Today";
-  if (dayDiff === 1) return "Yesterday";
-  if (dayDiff < 7) return `${dayDiff}d ago`;
-
-  const weekDiff = Math.round(dayDiff / 7);
-  if (weekDiff < 5) return `${weekDiff}w ago`;
-
-  const monthDiff =
-    (today.getFullYear() - loggedAt.getFullYear()) * 12 + today.getMonth() - loggedAt.getMonth();
-  if (monthDiff < 12) return `${monthDiff}mo ago`;
-
-  const yearDiff = today.getFullYear() - loggedAt.getFullYear();
-  return `${yearDiff}y ago`;
-}
-
 const exerciseOptionDetails = computed<Record<string, ExerciseSelectorOptionDetails>>(() => {
   return Object.fromEntries(
     exerciseOptions.value.map((exerciseName) => {
-      const lastLog = latestExerciseLogs.value.get(exerciseName);
+      const lastLog = latestExerciseLogs.value.get(exerciseNameKey(exerciseName));
+      const formattedDur =
+        typeof lastLog?.duration === "number" && lastLog.duration > 0
+          ? formatDurationMinutes(lastLog.duration)
+          : null;
+      const durationMeta = formattedDur
+        ? `${formattedDur.value} ${formattedDur.unit === "min" ? t("common.min") : t("common.s")}`
+        : null;
       const meta = [
-        formatMetric(lastLog?.weight, "kg"),
-        formatMetric(lastLog?.reps, " reps"),
-        formatMetric(lastLog?.distance, "m"),
-        formatMetric(lastLog?.duration, " min"),
+        formatMetric(lastLog?.weight, ` ${t("common.kg")}`),
+        formatMetric(lastLog?.reps, ` ${t("common.reps")}`),
+        formatMetric(lastLog?.distance, ` ${t("common.m")}`),
+        durationMeta,
       ]
         .filter((label): label is string => Boolean(label))
         .map((label, index) => ({
@@ -301,7 +389,7 @@ const exerciseOptionDetails = computed<Record<string, ExerciseSelectorOptionDeta
       return [
         exerciseName,
         {
-          description: lastLog ? formatLastUsed(lastLog.loggedAt) : undefined,
+          description: lastLog ? formatRelativeDays(lastLog.loggedAt) : undefined,
           meta,
         },
       ];
@@ -310,9 +398,9 @@ const exerciseOptionDetails = computed<Record<string, ExerciseSelectorOptionDeta
 });
 
 const exerciseLogsForCurrentName = computed(() => {
-  const name = formExerciseName.value.trim().toLowerCase();
+  const name = exerciseNameKey(formExerciseName.value);
   if (!name) return [];
-  return exerciseLogs.value.filter((l) => l.exerciseName.trim().toLowerCase() === name);
+  return exerciseLogs.value.filter((l) => exerciseNameKey(l.exerciseName) === name);
 });
 
 const exerciseProgression = computed(() => {
@@ -324,19 +412,19 @@ const exercisePrSummary = computed(() => {
 });
 
 const rpeLabel = computed(() => {
-  if (formRpe.value === 10) return "10 - Absolute Max (0 RIR)";
-  if (formRpe.value === 9.5) return "9.5 - Maybe 1 more (0-1 RIR)";
-  if (formRpe.value === 9) return "9 - 1 Rep Left (1 RIR)";
-  if (formRpe.value === 8.5) return "8.5 - Definitely 1, maybe 2";
-  if (formRpe.value === 8) return "8 - 2 Reps Left (2 RIR)";
-  if (formRpe.value === 7.5) return "7.5 - Definitely 2, maybe 3";
-  if (formRpe.value === 7) return "7 - 3 Reps Left (3 RIR)";
-  return `${formRpe.value} - Lower Intensity`;
+  if (formRpe.value === 10) return t("logSheet.rpeLabels.rpe10");
+  if (formRpe.value === 9.5) return t("logSheet.rpeLabels.rpe9_5");
+  if (formRpe.value === 9) return t("logSheet.rpeLabels.rpe9");
+  if (formRpe.value === 8.5) return t("logSheet.rpeLabels.rpe8_5");
+  if (formRpe.value === 8) return t("logSheet.rpeLabels.rpe8");
+  if (formRpe.value === 7.5) return t("logSheet.rpeLabels.rpe7_5");
+  if (formRpe.value === 7) return t("logSheet.rpeLabels.rpe7");
+  return t("logSheet.rpeLabels.lower", { rpe: formRpe.value });
 });
 
 async function saveLog() {
   if (!formExerciseName.value) {
-    toast({ title: "Exercise Name Required", variant: "destructive" });
+    toast({ title: t("logSheet.nameRequired"), variant: "destructive" });
     return;
   }
 
@@ -365,31 +453,65 @@ async function saveLog() {
     loggedAt: props.logToEdit?.loggedAt || new Date(),
   };
 
-  if (props.logToEdit) {
-    logsStore.updateExerciseLog(log);
-  } else {
-    logsStore.addExerciseLog(log);
-    const DEFAULT_REST_SECONDS = 120; // 2 minutes generic fallback
-    restTimerStore.reset();
-    restTimerStore.start(props.restSeconds ?? DEFAULT_REST_SECONDS);
-  }
+  const result = props.logToEdit
+    ? await logsStore.updateExerciseLog(log)
+    : await logsStore.addExerciseLog(log);
 
-  internalOpen.value = false;
-  emit("saved");
+  result.match(
+    (status) => {
+      if (!props.logToEdit) {
+        const DEFAULT_REST_SECONDS = 120; // 2 minutes generic fallback
+        const matchesPrefilledExercise =
+          !props.prefillData?.exerciseName ||
+          exerciseNameKey(formExerciseName.value) ===
+            exerciseNameKey(props.prefillData.exerciseName);
+        restTimerStore.reset();
+        restTimerStore.start(
+          matchesPrefilledExercise
+            ? (props.restSeconds ?? DEFAULT_REST_SECONDS)
+            : DEFAULT_REST_SECONDS,
+        );
+      }
+      if (status === "queued-offline") {
+        toast({
+          title: t("logSheet.savedOfflineTitle"),
+          description: t("logSheet.savedOfflineDesc"),
+        });
+      }
+      internalOpen.value = false;
+      emit("saved");
+    },
+    (error) => {
+      toast(buildExerciseLogErrorToast("save", error));
+    },
+  );
 }
 
 async function deleteLog() {
   if (!props.logToEdit) return;
-  logsStore.removeExerciseLog(props.logToEdit);
-  internalOpen.value = false;
-  emit("saved");
+  const result = await logsStore.removeExerciseLog(props.logToEdit);
+  result.match(
+    (status) => {
+      if (status === "queued-offline") {
+        toast({
+          title: t("logSheet.deletedOfflineTitle"),
+          description: t("logSheet.deletedOfflineDesc"),
+        });
+      }
+      internalOpen.value = false;
+      emit("saved");
+    },
+    (error) => {
+      toast(buildExerciseLogErrorToast("delete", error));
+    },
+  );
 }
 </script>
 
 <template>
   <UiBottomSheet 
     v-model:open="internalOpen" 
-    :title="props.logToEdit ? 'Edit Exercise' : 'Log Exercise'"
+    :title="props.logToEdit ? t('logSheet.editSetTitle') : t('logSheet.logSetTitle')"
     title-class="text-xl font-black"
   >
     <!-- Scrollable Form Content -->
@@ -399,7 +521,7 @@ async function deleteLog() {
         v-model="formExerciseName"
         :options="exerciseOptions"
         :option-details="exerciseOptionDetails"
-        placeholder="Select or Search Exercise..."
+        :placeholder="t('logSheet.selectPlaceholder')"
         class="bg-card shrink-0"
       />
 
@@ -416,21 +538,21 @@ async function deleteLog() {
           class="w-full flex items-center justify-between p-3.5 hover:bg-white/5 active:scale-95 transition-all text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         >
           <div class="flex items-center gap-2.5 min-w-0">
-            <span class="text-micro font-bold uppercase tracking-wider text-muted-foreground/80">
-              Progression
+            <span class="text-micro tracking-widest text-muted-foreground">
+              {{ t("logSheet.progression") }}
             </span>
             <UiBadge
               v-if="exercisePrSummary"
-              variant="outline"
-              class="text-micro font-bold uppercase tracking-wider text-primary border-primary/20 bg-primary/10 px-2 py-0.5 truncate"
+              variant="info"
+              class="px-2 py-0.5 truncate"
             >
               {{ exercisePrSummary }}
             </UiBadge>
           </div>
 
           <div class="flex items-center gap-1.5 shrink-0 ml-2">
-            <span class="text-micro font-bold uppercase tracking-wider text-muted-foreground/50">
-              History
+            <span class="text-micro text-muted-foreground/60">
+              {{ t("logSheet.history") }}
             </span>
             <ChevronDown
               class="w-4 h-4 text-muted-foreground/60 transition-transform duration-200"
@@ -449,92 +571,194 @@ async function deleteLog() {
       </div>
       
       <!-- Metrics -->
-      <div class="flex flex-col gap-3 shrink-0">
-        <div class="grid grid-cols-2 gap-4">
-          <UiNumberField v-model="formReps" label="Reps" :min="0" :step="1" />
-          <UiNumberField
-            v-model="formWeight"
-            label="Weight (kg)"
-            :min="0"
-            :step="weightStep"
-            :description="isDumbbellExercise ? 'Total (both hands)' : undefined"
+      <div ref="metricsContainerRef" class="flex flex-col gap-3 shrink-0">
+        <div class="flex flex-col gap-4">
+          <div
+            v-if="visibleMetrics.reps || visibleMetrics.weight"
+            :class="
+              visibleMetrics.reps && visibleMetrics.weight
+                ? 'grid grid-cols-[1fr_2fr] gap-4'
+                : undefined
+            "
           >
-            <template #label-trailing>
-              <UiButton
-                variant="tonal"
-                size="micro"
-                data-testid="weight-step-toggle"
-                aria-label="Cycle weight step size"
-                @click="cycleWeightStep"
-              >
-                ±{{ weightStep }}
-              </UiButton>
-            </template>
-          </UiNumberField>
-        </div>
+            <UiNumberField
+              v-if="visibleMetrics.reps"
+              v-model="formReps"
+              data-metric="reps"
+              layout="cross"
+              class="animate-in fade-in duration-200"
+              :show-rounding="false"
+              :label="t('logSheet.reps')"
+              :min="0"
+              :step="1"
+            />
+            <UiNumberField
+              v-if="visibleMetrics.weight"
+              v-model="formWeight"
+              data-metric="weight"
+              layout="cross"
+              class="animate-in fade-in duration-200"
+              :label="t('logSheet.weightKg')"
+              :min="0"
+              :step="weightStep"
+              :description="isDumbbellExercise ? t('logSheet.dumbbellHint') : undefined"
+            >
+              <template #label-trailing>
+                <div
+                  role="group"
+                  :aria-label="t('logSheet.weightStepGroupAria')"
+                  :class="pillGroupClass"
+                >
+                  <button
+                    v-for="step in WEIGHT_STEPS"
+                    :key="step"
+                    type="button"
+                    data-testid="weight-step-option"
+                    :data-step="step"
+                    :aria-pressed="weightStep === step"
+                    @click="weightStep = step"
+                    :class="pillButtonClass(weightStep === step)"
+                  >
+                    {{ formatStepOption(step) }}
+                  </button>
+                </div>
+              </template>
+            </UiNumberField>
+          </div>
 
-        <div v-if="showExtraMetrics" class="grid grid-cols-2 gap-4 animate-in fade-in duration-200">
           <UiNumberField
+            v-if="visibleMetrics.distance"
             v-model="formDistance"
-            label="Distance"
+            data-metric="distance"
+            layout="cross"
+            class="animate-in fade-in duration-200"
+            :label="t('logSheet.distance')"
             :min="0"
             :step="distanceStep"
           >
             <template #label-trailing>
-              <UiButton
-                variant="tonal"
-                size="micro"
-                data-testid="distance-unit-toggle"
-                aria-label="Toggle distance unit and step size"
-                @click="toggleDistanceUnit"
-              >
-                {{ distanceUnit === 'm' ? 'm · ±50' : 'km · ±0.5' }}
-              </UiButton>
+              <div class="flex items-center gap-2 shrink-0">
+                <div
+                  role="group"
+                  :aria-label="t('logSheet.distanceUnitGroupAria')"
+                  :class="pillGroupClass"
+                >
+                  <button
+                    v-for="unit in DISTANCE_UNITS"
+                    :key="unit"
+                    type="button"
+                    data-testid="distance-unit-option"
+                    :data-unit="unit"
+                    :aria-pressed="distanceUnit === unit"
+                    @click="selectDistanceUnit(unit)"
+                    :class="[pillButtonClass(distanceUnit === unit), 'normal-case']"
+                  >
+                    {{ t(`common.${unit}`) }}
+                  </button>
+                </div>
+                <div
+                  role="group"
+                  :aria-label="t('logSheet.distanceStepGroupAria')"
+                  :class="pillGroupClass"
+                >
+                  <button
+                    v-for="step in activeDistanceSteps"
+                    :key="step"
+                    type="button"
+                    data-testid="distance-step-option"
+                    :data-step="step"
+                    :aria-pressed="distanceStep === step"
+                    @click="distanceStep = step"
+                    :class="pillButtonClass(distanceStep === step)"
+                  >
+                    {{ formatStepOption(step) }}
+                  </button>
+                </div>
+              </div>
             </template>
           </UiNumberField>
 
           <UiNumberField
+            v-if="visibleMetrics.duration"
             v-model="formDuration"
-            label="Duration"
+            data-metric="duration"
+            layout="cross"
+            class="animate-in fade-in duration-200"
+            :label="t('logSheet.duration')"
             :min="0"
             :step="durationStep"
           >
             <template #label-trailing>
-              <UiButton
-                variant="tonal"
-                size="micro"
-                data-testid="duration-unit-toggle"
-                aria-label="Toggle duration unit and step size"
-                @click="toggleDurationUnit"
-              >
-                {{ durationUnit === 'min' ? 'min · ±1' : 'sec · ±5' }}
-              </UiButton>
+              <div class="flex items-center gap-2 shrink-0">
+                <div
+                  role="group"
+                  :aria-label="t('logSheet.durationUnitGroupAria')"
+                  :class="pillGroupClass"
+                >
+                  <button
+                    v-for="unit in DURATION_UNITS"
+                    :key="unit"
+                    type="button"
+                    data-testid="duration-unit-option"
+                    :data-unit="unit"
+                    :aria-pressed="durationUnit === unit"
+                    @click="selectDurationUnit(unit)"
+                    :class="[pillButtonClass(durationUnit === unit), 'normal-case']"
+                  >
+                    {{ t(`common.${unit}`) }}
+                  </button>
+                </div>
+                <div
+                  role="group"
+                  :aria-label="t('logSheet.durationStepGroupAria')"
+                  :class="pillGroupClass"
+                >
+                  <button
+                    v-for="step in activeDurationSteps"
+                    :key="step"
+                    type="button"
+                    data-testid="duration-step-option"
+                    :data-step="step"
+                    :aria-pressed="durationStep === step"
+                    @click="durationStep = step"
+                    :class="pillButtonClass(durationStep === step)"
+                  >
+                    {{ formatStepOption(step) }}
+                  </button>
+                </div>
+              </div>
             </template>
           </UiNumberField>
         </div>
 
-        <UiButton
-          v-else
-          variant="chip"
-          size="xs"
-          data-testid="toggle-extra-metrics"
-          class="self-start"
-          @click="showExtraMetrics = true"
+        <div
+          v-if="hiddenMetricChips.length > 0"
+          class="flex flex-wrap items-center gap-2"
         >
-          <Plus class="w-3.5 h-3.5 text-primary shrink-0" />
-          <span>Distance &amp; Duration</span>
-        </UiButton>
+          <UiButton
+            v-for="chip in hiddenMetricChips"
+            :key="chip.key"
+            variant="chip"
+            size="xs"
+            :data-testid="`show-metric-${chip.key}`"
+            :aria-label="t('logSheet.showMetricAria', { metric: chip.label })"
+            @click="showMetric(chip.key)"
+          >
+            <Plus class="w-3.5 h-3.5 text-primary shrink-0" />
+            <span>{{ chip.label }}</span>
+          </UiButton>
+        </div>
       </div>
 
       <!-- RPE Slider -->
       <div class="space-y-3 px-1 mt-1 shrink-0">
         <div class="flex items-center justify-between">
-          <span class="text-micro font-bold uppercase tracking-wider text-muted-foreground/60">Effort (RPE)</span>
+          <span class="text-micro text-muted-foreground/60">{{ t("logSheet.effortRpe") }}</span>
           <span
-            class="text-xs font-bold transition-colors duration-200"
+            class="text-xs font-bold tabular-nums transition-colors duration-200"
             :class="isRpeEnabled ? 'text-primary' : 'text-muted-foreground/50'"
           >
-            {{ isRpeEnabled ? rpeLabel : 'Optional' }}
+            {{ isRpeEnabled ? rpeLabel : t("common.optional") }}
           </span>
         </div>
         
@@ -543,7 +767,7 @@ async function deleteLog() {
             <input
               type="checkbox"
               v-model="isRpeEnabled"
-              aria-label="Enable RPE tracking"
+              :aria-label="t('logSheet.enableRpeAria')"
               class="sr-only peer"
             />
             <div class="w-full h-full bg-white/10 rounded-full peer peer-focus-visible:outline-none peer-focus-visible:ring-2 peer-focus-visible:ring-primary peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-background peer-checked:bg-primary transition-colors duration-200 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-transform after:duration-200 peer-checked:after:translate-x-4 shadow-sm"></div>
@@ -555,7 +779,7 @@ async function deleteLog() {
             max="10" 
             step="0.5" 
             v-model.number="formRpe"
-            aria-label="Effort (RPE)"
+            :aria-label="t('logSheet.effortRpe')"
             @input="isRpeEnabled = true"
             @change="isRpeEnabled = true"
             @click="isRpeEnabled = true"
@@ -577,12 +801,12 @@ async function deleteLog() {
           variant="outline" 
           class="h-14 rounded-xl px-5 border-destructive/20 text-destructive hover:bg-destructive/10 active:scale-95 transition-transform" 
           @click="deleteLog"
-          aria-label="Delete Set"
+          :aria-label="t('logSheet.deleteSetAria')"
         >
           <Trash class="w-5 h-5" />
         </UiButton>
         <UiButton haptic class="flex-1 h-14 rounded-xl text-base font-bold shadow-lg shadow-primary/10 active:scale-95 transition-transform" @click="saveLog">
-          {{ props.logToEdit ? 'Save Changes' : 'Save Set' }}
+          {{ props.logToEdit ? t("logSheet.saveChanges") : t("logSheet.saveSet") }}
         </UiButton>
       </div>
     </template>

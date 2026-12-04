@@ -2,9 +2,12 @@ import * as Sentry from "@sentry/vue";
 import type { GoogleSpreadsheet } from "google-spreadsheet";
 import { ResultAsync } from "neverthrow";
 import type { DeloadPhaseRepository } from "@/modules/deload/application";
-import { isDeloadFatigueTriggerId } from "@/modules/deload/domain";
-import { isAuthError } from "@/modules/platform/infrastructure";
-import type { FatigueTriggerId } from "@/modules/sharedKernel/domain";
+import {
+  ensureSheetHeaders,
+  getOrCreateSheet,
+  isAuthError,
+} from "@/modules/platform/infrastructure";
+import { type FatigueTriggerId, isFatigueTriggerId } from "@/modules/sharedKernel/domain";
 import type { DeloadPhase } from "../domain/types";
 
 const SHEET_NAME = "DeloadPhase";
@@ -12,29 +15,6 @@ const HEADERS = ["startedAt", "endsAt", "fatigueRiskScore", "triggeredBy", "canc
 
 type DeloadPhaseLoadError = "load-failed" | "auth-failed";
 type DeloadPhaseSaveError = "save-failed" | "auth-failed";
-
-function getSheet(doc: GoogleSpreadsheet) {
-  return doc.sheetsByTitle[SHEET_NAME];
-}
-
-async function ensureSheet(doc: GoogleSpreadsheet) {
-  return getSheet(doc) ?? (await doc.addSheet({ title: SHEET_NAME, headerValues: [...HEADERS] }));
-}
-
-interface HeaderManagedSheet {
-  loadHeaderRow: () => Promise<void>;
-  setHeaderRow: (headers: string[]) => Promise<void>;
-  headerValues?: string[];
-}
-
-async function ensureHeaders(sheet: HeaderManagedSheet): Promise<void> {
-  await sheet.loadHeaderRow();
-  const current: string[] = Array.isArray(sheet.headerValues) ? sheet.headerValues : [];
-  const missing = HEADERS.filter((h) => !current.includes(h));
-  if (missing.length === 0) return;
-  await sheet.setHeaderRow([...current, ...missing]);
-  await sheet.loadHeaderRow();
-}
 
 function deserialize(raw: Record<string, string>): DeloadPhase | null {
   const { startedAt, endsAt, fatigueRiskScore, triggeredBy, canceledAt } = raw;
@@ -44,7 +24,7 @@ function deserialize(raw: Record<string, string>): DeloadPhase | null {
   const triggers = (triggeredBy ?? "")
     .split(",")
     .map((t) => t.trim())
-    .filter((t): t is FatigueTriggerId => isDeloadFatigueTriggerId(t));
+    .filter((t): t is FatigueTriggerId => isFatigueTriggerId(t));
 
   return {
     startedAt,
@@ -55,10 +35,7 @@ function deserialize(raw: Record<string, string>): DeloadPhase | null {
   };
 }
 
-function serialize(phase: DeloadPhase | null): Record<string, string> {
-  if (!phase) {
-    return { startedAt: "", endsAt: "", fatigueRiskScore: "", triggeredBy: "", canceledAt: "" };
-  }
+function serialize(phase: DeloadPhase): Record<string, string> {
   return {
     startedAt: phase.startedAt,
     endsAt: phase.endsAt,
@@ -82,31 +59,52 @@ function mapSaveError(error: unknown): DeloadPhaseSaveError {
 
 export function loadDeloadPhaseInfra(
   doc: GoogleSpreadsheet,
-): ResultAsync<DeloadPhase | null, DeloadPhaseLoadError> {
+): ResultAsync<DeloadPhase[], DeloadPhaseLoadError> {
   return ResultAsync.fromThrowable(async () => {
-    const sheet = getSheet(doc) ?? (await ensureSheet(doc));
-    await ensureHeaders(sheet);
+    const sheet = await getOrCreateSheet(doc, SHEET_NAME, HEADERS);
+    await ensureSheetHeaders(sheet, HEADERS);
     const rows = await sheet.getRows();
-    if (rows.length === 0) return null;
-    return deserialize(rows[0]?.toObject());
+    const phases: DeloadPhase[] = [];
+    for (const row of rows) {
+      const parsed = deserialize(row.toObject());
+      if (parsed) phases.push(parsed);
+    }
+    return phases.sort((a, b) => new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime());
   }, mapLoadError)();
 }
 
 export function saveDeloadPhaseInfra(
-  phase: DeloadPhase | null,
+  phase: DeloadPhase,
   doc: GoogleSpreadsheet,
 ): ResultAsync<void, DeloadPhaseSaveError> {
   return ResultAsync.fromThrowable(async () => {
-    const sheet = await ensureSheet(doc);
-    await ensureHeaders(sheet);
+    const sheet = await getOrCreateSheet(doc, SHEET_NAME, HEADERS);
+    await ensureSheetHeaders(sheet, HEADERS);
     const rows = await sheet.getRows();
     const data = serialize(phase);
-    if (rows.length > 0) {
-      rows[0]?.assign(data);
-      await rows[0]?.save();
-    } else {
-      await sheet.addRow(data);
+
+    // Upsert by startedAt from newest to oldest so edits/cancellations/extensions update in-place
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (!row) continue;
+      if (row.toObject().startedAt === phase.startedAt) {
+        row.assign(data);
+        await row.save();
+        return;
+      }
     }
+
+    // Overwrite legacy single blank row emitted by historical serialize(null)
+    if (rows.length === 1) {
+      const firstObj = rows[0]?.toObject();
+      if (!firstObj?.startedAt && !firstObj?.endsAt) {
+        rows[0]?.assign(data);
+        await rows[0]?.save();
+        return;
+      }
+    }
+
+    await sheet.addRow(data);
   }, mapSaveError)();
 }
 

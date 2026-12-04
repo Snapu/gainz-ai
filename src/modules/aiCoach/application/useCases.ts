@@ -1,4 +1,5 @@
 import { errAsync, ResultAsync } from "neverthrow";
+import type { Entitlement } from "@/modules/billing/domain";
 import type { WorkoutSession } from "@/modules/trainingLogs/application";
 
 /**
@@ -11,13 +12,20 @@ import type {
   CoachingAdviceRequest,
   CoachingAdviceResult,
   ExerciseCleanupResult,
+  RecoverCoachingAdviceError,
+  RecoverCoachingAdviceResult,
 } from "../domain/types";
 
 export interface AiCoachService {
   ask(options: CoachingAdviceRequest): ResultAsync<CoachingAdviceResult, CoachingAdviceError>;
+  recover(
+    clientRequestId: string,
+    accessToken: string | undefined,
+  ): ResultAsync<RecoverCoachingAdviceResult, RecoverCoachingAdviceError>;
   classifyExercises(
     exerciseNames: string[],
-    apiKey: string | undefined,
+    accessToken: string | undefined,
+    onEntitlementUpdate?: (entitlement: Entitlement) => void,
   ): ResultAsync<ExerciseCleanupResult, CoachingAdviceError>;
   getTodayLogsCount(session: WorkoutSession | null): number;
 }
@@ -32,9 +40,12 @@ export function requestAdvice(
 export function classifyExerciseNames(
   service: AiCoachService,
   exerciseNames: string[],
-  apiKey: string | undefined,
+  accessToken: string | undefined,
+  onEntitlementUpdate?: (entitlement: Entitlement) => void,
 ): ResultAsync<ExerciseCleanupResult, CoachingAdviceError> {
-  return service.classifyExercises(exerciseNames, apiKey);
+  return onEntitlementUpdate
+    ? service.classifyExercises(exerciseNames, accessToken, onEntitlementUpdate)
+    : service.classifyExercises(exerciseNames, accessToken);
 }
 
 export function getTodayLogsCount(service: AiCoachService, session: WorkoutSession | null): number {
@@ -47,25 +58,31 @@ function delay(ms: number): Promise<void> {
 
 /**
  * Retries once, but only when the model produced unusable output
- * (`generate-content-stream-failed`). Request failures (`coaching-request-failed`) already
- * went through the primary → fallback model sequence, so repeating them would only extend
- * the loading time; `missing-api-key` can never succeed on retry.
+ * (`generate-content-stream-failed`). Request failures (`coaching-request-failed`),
+ * `unauthorized`, and `rate-limit-exceeded` are never retried.
  */
 export function requestAdviceWithSingleRetry(
   service: AiCoachService,
   options: CoachingAdviceRequest,
   retryDelayMs = 2000,
+  onRetry?: (retryClientRequestId: string) => void,
 ): ResultAsync<CoachingAdviceResult, CoachingAdviceError> {
-  const askOnce = () => requestAdvice(service, options);
+  const askWithOptions = (reqOptions: CoachingAdviceRequest) => requestAdvice(service, reqOptions);
 
-  return askOnce().orElse((error) => {
+  return askWithOptions(options).orElse((error) => {
     if (error !== "generate-content-stream-failed") return errAsync(error);
+
+    const retryClientRequestId = options.clientRequestId ? crypto.randomUUID() : undefined;
+    if (retryClientRequestId) {
+      onRetry?.(retryClientRequestId);
+    }
+    const retryOptions = retryClientRequestId
+      ? { ...options, clientRequestId: retryClientRequestId }
+      : options;
 
     return ResultAsync.fromPromise(
       delay(retryDelayMs),
       () => "coaching-request-failed" as const,
-    ).andThen(() => askOnce());
+    ).andThen(() => askWithOptions(retryOptions));
   });
 }
-
-export * from "./fatigueTriggerMapper";

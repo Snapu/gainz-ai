@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { getCurrentLocale, setLocale } from "@/shared/presentation/i18n";
 import {
+  formatDurationMinutes,
+  formatDurationSeconds,
+  formatExercisePrescription,
+  formatTrainingPlanForShare,
   getValidSupersetId,
   groupWorkout,
   isDuration,
@@ -7,6 +12,7 @@ import {
   parseFirstRep,
   parseWeight,
   renderMarkdown,
+  resolveTodaysCoachWorkoutWithMeta,
   setSegments,
   shouldShowWeekBadge,
   splitReps,
@@ -158,6 +164,48 @@ describe("groupWorkout", () => {
     const groups = groupWorkout(workout);
     expect(groups?.[0].id).not.toBe(groups?.[1].id);
   });
+
+  it("produces identical group ids when called twice with identical exercise sequences", () => {
+    const createWorkout = () => [
+      { exerciseName: "Squat", targetSets: 3, targetReps: "8" },
+      { exerciseName: "Curl", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
+      { exerciseName: "Tricep Extension", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
+      { exerciseName: "Bench Press", targetSets: 4, targetReps: "6" },
+    ];
+
+    const firstIds = groupWorkout(createWorkout())?.map((g) => g.id);
+    const secondIds = groupWorkout(createWorkout())?.map((g) => g.id);
+
+    expect(firstIds).toEqual(secondIds);
+    expect(new Set(firstIds).size).toBe(3);
+  });
+
+  it("assigns unique deterministic ids when duplicate standalone exercises exist", () => {
+    const createWorkout = () => [
+      { exerciseName: "Bench Press", targetSets: 3, targetReps: "5" },
+      { exerciseName: "  bench  press ", targetSets: 2, targetReps: "12" },
+    ];
+
+    const firstIds = groupWorkout(createWorkout())?.map((g) => g.id);
+    const secondIds = groupWorkout(createWorkout())?.map((g) => g.id);
+
+    expect(firstIds).toHaveLength(2);
+    expect(new Set(firstIds).size).toBe(2);
+    expect(firstIds).toEqual(secondIds);
+  });
+
+  it("does not collide when a standalone exercise name matches a supersetId", () => {
+    const workout = [
+      { exerciseName: "ss-1", targetSets: 3, targetReps: "10" },
+      { exerciseName: "Curl", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
+      { exerciseName: "Pushdown", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
+    ];
+
+    const groups = groupWorkout(workout);
+    expect(groups).toHaveLength(2);
+    expect(groups?.[0].id).not.toBe(groups?.[1].id);
+    expect(groups?.[1].id).toBe("ss-1");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -225,12 +273,17 @@ describe("splitWeight", () => {
   it("handles pure bodyweight string gracefully", () => {
     expect(splitWeight("bodyweight")).toEqual({ value: "BW", unit: "" });
     expect(splitWeight("BW")).toEqual({ value: "BW", unit: "" });
+    expect(splitWeight("Körpergewicht")).toEqual({ value: "BW", unit: "" });
+    expect(splitWeight("Eigengewicht")).toEqual({ value: "BW", unit: "" });
+    expect(splitWeight("Eigengew.")).toEqual({ value: "BW", unit: "" });
   });
 
   it("handles bodyweight plus additional weight gracefully", () => {
     expect(splitWeight("bodyweight + 10kg")).toEqual({ value: "BW + 10", unit: "kg" });
     expect(splitWeight("BW + 20")).toEqual({ value: "BW + 20", unit: "kg" });
     expect(splitWeight("bw+5.5 lbs")).toEqual({ value: "BW + 5.5", unit: "lbs" });
+    expect(splitWeight("Körpergewicht + 10 kg")).toEqual({ value: "BW + 10", unit: "kg" });
+    expect(splitWeight("Eigengewicht + 12.5")).toEqual({ value: "BW + 12.5", unit: "kg" });
   });
 
   it("returns empty strings for undefined", () => {
@@ -281,73 +334,44 @@ describe("splitReps", () => {
 });
 
 // ---------------------------------------------------------------------------
-// renderMarkdown
+// formatDurationSeconds & formatDurationMinutes
+// ---------------------------------------------------------------------------
+describe("formatDurationSeconds", () => {
+  it("formats zero, negative, non-finite, and sub-minute seconds", () => {
+    expect(formatDurationSeconds(0)).toEqual({ value: "0", unit: "s" });
+    expect(formatDurationSeconds(-10)).toEqual({ value: "0", unit: "s" });
+    expect(formatDurationSeconds(Number.NaN)).toEqual({ value: "0", unit: "s" });
+    expect(formatDurationSeconds(Number.POSITIVE_INFINITY)).toEqual({ value: "0", unit: "s" });
+    expect(formatDurationSeconds(45)).toEqual({ value: "45", unit: "s" });
+  });
+
+  it("formats exact minute multiples without seconds", () => {
+    expect(formatDurationSeconds(60)).toEqual({ value: "1", unit: "min" });
+    expect(formatDurationSeconds(120)).toEqual({ value: "2", unit: "min" });
+  });
+
+  it("formats non-integer minute durations as m:ss min", () => {
+    expect(formatDurationSeconds(65)).toEqual({ value: "1:05", unit: "min" });
+    expect(formatDurationSeconds(90)).toEqual({ value: "1:30", unit: "min" });
+  });
+});
+
+describe("formatDurationMinutes", () => {
+  it("formats fractional and whole minutes consistently", () => {
+    expect(formatDurationMinutes(0.75)).toEqual({ value: "45", unit: "s" });
+    expect(formatDurationMinutes(1)).toEqual({ value: "1", unit: "min" });
+    expect(formatDurationMinutes(1.08)).toEqual({ value: "1:05", unit: "min" });
+    expect(formatDurationMinutes(1.5)).toEqual({ value: "1:30", unit: "min" });
+    expect(formatDurationMinutes(2)).toEqual({ value: "2", unit: "min" });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// renderMarkdown (re-export smoke check; full suite in shared/presentation/lib/markdown.test.ts)
 // ---------------------------------------------------------------------------
 describe("renderMarkdown", () => {
-  it("wraps content in <p> tags", () => {
-    const result = renderMarkdown("Hello");
-    expect(result).toContain("<p>");
-  });
-
-  it("renders bold text", () => {
-    const result = renderMarkdown("**bold**");
-    expect(result).toContain("<strong>bold</strong>");
-  });
-
-  it("renders italic text", () => {
-    const result = renderMarkdown("*italic*");
-    expect(result).toContain("<em>italic</em>");
-  });
-
-  it("converts double newlines to paragraph breaks", () => {
-    const result = renderMarkdown("line1\n\nline2");
-    expect(result).toContain("<p>line1</p>");
-    expect(result).toContain("<p>line2</p>");
-  });
-
-  it("converts single newlines to br tags", () => {
-    const result = renderMarkdown("line1\nline2");
-    expect(result).toContain("<br");
-  });
-
-  it("renders bullet points starting with asterisk into unordered lists", () => {
-    const result = renderMarkdown("* Item 1\n* Item 2");
-    expect(result).toContain("<ul>");
-    expect(result).toContain("<li>Item 1</li>");
-    expect(result).toContain("<li>Item 2</li>");
-    expect(result).toContain("</ul>");
-  });
-
-  it("renders bullet points starting with hyphen into unordered lists", () => {
-    const result = renderMarkdown("- Item A\n- Item B");
-    expect(result).toContain("<ul>");
-    expect(result).toContain("<li>Item A</li>");
-    expect(result).toContain("<li>Item B</li>");
-    expect(result).toContain("</ul>");
-  });
-
-  it("renders bold text inside bullet points correctly without asterisk collisions", () => {
-    const result = renderMarkdown("* **Bench Press**: 3 sets\n* **Incline Press**: 3 sets");
-    expect(result).toContain("<li><strong>Bench Press</strong>: 3 sets</li>");
-    expect(result).toContain("<li><strong>Incline Press</strong>: 3 sets</li>");
-  });
-
-  it("renders numbered lists into ordered lists", () => {
-    const result = renderMarkdown("1. First step\n2. Second step");
-    expect(result).toContain("<ol>");
-    expect(result).toContain("<li>First step</li>");
-    expect(result).toContain("<li>Second step</li>");
-    expect(result).toContain("</ol>");
-  });
-
-  it("returns empty string for empty input", () => {
-    expect(renderMarkdown("")).toBe("");
-  });
-
-  it("strips disallowed HTML tags (XSS protection)", () => {
-    const result = renderMarkdown('<script>alert("xss")</script>\n\n**safe**');
-    expect(result).not.toContain("<script>");
-    expect(result).toContain("<strong>safe</strong>");
+  it("re-exports shared renderMarkdown helper", () => {
+    expect(renderMarkdown("**bold**")).toContain("<strong>bold</strong>");
   });
 });
 
@@ -449,5 +473,286 @@ describe("supersetConnectorClass and isSupersetStart", () => {
   it("returns empty string and false for non-superset exercises", () => {
     expect(supersetConnectorClass(5, exercises)).toBe("");
     expect(isSupersetStart(5, exercises)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// formatExercisePrescription & formatTrainingPlanForShare
+// ---------------------------------------------------------------------------
+describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
+  const initialLocale = getCurrentLocale();
+
+  afterEach(() => {
+    setLocale(initialLocale);
+  });
+
+  it("formats distance, duration, reps, and sets-only fallback consistently", () => {
+    setLocale("en");
+    expect(
+      formatExercisePrescription({
+        targetSets: 3,
+        targetDistanceMeters: 40,
+        targetDurationSeconds: 60,
+        targetReps: "10",
+      }),
+    ).toBe("3 × 40 m");
+    expect(
+      formatExercisePrescription({
+        targetSets: 3,
+        targetDurationSeconds: 60,
+        targetReps: "60s",
+      }),
+    ).toBe("3 × 1 min");
+    expect(formatExercisePrescription({ targetSets: 3, targetDurationSeconds: 45 })).toBe(
+      "3 × 45 s",
+    );
+    expect(formatExercisePrescription({ targetSets: 4, targetReps: " 8-10 " })).toBe("4 × 8-10");
+    expect(formatExercisePrescription({ targetSets: 3, targetReps: "   " })).toBe("3 sets");
+    expect(formatExercisePrescription({ targetSets: 1 })).toBe("1 set");
+  });
+
+  it("formats a German training plan with messenger markers, supersets, details, and no branding/notes", () => {
+    setLocale("de");
+
+    const output = formatTrainingPlanForShare({
+      cycleWeeks: 2,
+      sessions: [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Upper A",
+          focusDescription: "Push & Pull Fokus",
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetReps: "8-10",
+              targetWeight: "80kg",
+              targetRpe: 8,
+              restSeconds: 120,
+              notes: "Pause 1s on chest",
+            },
+            {
+              exerciseName: "Barbell Row",
+              targetSets: 3,
+              targetReps: "10-12",
+              restSeconds: 90,
+              supersetId: "ss-1",
+            },
+            {
+              exerciseName: "Face Pulls",
+              targetSets: 3,
+              targetReps: "15",
+              supersetId: "ss-1",
+            },
+          ],
+        },
+        {
+          weekNumber: 2,
+          dayOfWeek: 3,
+          sessionLabel: "Woche 2 - Conditioning",
+          focusDescription: "  ",
+          exercises: [
+            {
+              exerciseName: "Farmer's Walk",
+              targetSets: 4,
+              targetDistanceMeters: 40,
+              restSeconds: 0,
+              supersetId: "orphan-ss",
+            },
+            {
+              exerciseName: "Plank",
+              targetSets: 3,
+              targetDurationSeconds: 60,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(output).toBe(
+      [
+        "*Trainingsplan (2 Wochen)*",
+        "",
+        "*Upper A · Woche 1*  ",
+        "_Push & Pull Fokus_",
+        "",
+        "- Bench Press — 3 × 8-10 · 80kg · RPE 8 · 120 s Pause",
+        "- *Supersatz*",
+        "  - Barbell Row — 3 × 10-12 · 90 s Pause",
+        "  - Face Pulls — 3 × 15",
+        "",
+        "*Woche 2 - Conditioning*",
+        "",
+        "- Farmer's Walk — 4 × 40 m",
+        "- Plank — 3 × 1 Min.",
+      ].join("\n"),
+    );
+    expect(output).not.toContain("Pause 1s on chest");
+    expect(output).not.toMatch(/GainzAI|Erstellt mit/i);
+  });
+
+  it("formats an English training plan with singular cycle week and week fallback when label is blank", () => {
+    setLocale("en");
+
+    const output = formatTrainingPlanForShare({
+      cycleWeeks: 1,
+      sessions: [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "  ",
+          focusDescription: "Strength",
+          exercises: [
+            {
+              exerciseName: "Deadlift",
+              targetSets: 3,
+              targetReps: "5",
+              targetWeight: "140 kg",
+              targetRpe: 8.5,
+              restSeconds: 180,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(output).toBe(
+      [
+        "*Training Plan (1 Week)*",
+        "",
+        "*Week 1*  ",
+        "_Strength_",
+        "",
+        "- Deadlift — 3 × 5 · 140 kg · RPE 8.5 · 180 s rest",
+      ].join("\n"),
+    );
+  });
+
+  it("returns only the header without trailing blank lines when sessions are empty", () => {
+    setLocale("en");
+    expect(formatTrainingPlanForShare({ cycleWeeks: 2, sessions: [] })).toBe(
+      "*Training Plan (2 Weeks)*",
+    );
+  });
+
+  it("sanitizes markers and newlines, ignores non-positive/non-finite RPE and rest, and handles edge-case superset/empty sessions", () => {
+    setLocale("en");
+
+    const output = formatTrainingPlanForShare({
+      cycleWeeks: 1,
+      sessions: [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "*Upper\nHeavy*",
+          focusDescription: "_Push_\nFocus",
+          exercises: [
+            {
+              exerciseName: "Bench\nPress",
+              targetSets: 3,
+              targetReps: "8-\n10",
+              targetWeight: "80\nkg",
+              targetRpe: 0,
+              restSeconds: Number.POSITIVE_INFINITY,
+              supersetId: "ss-split",
+            },
+            {
+              exerciseName: "Squat",
+              targetSets: 3,
+              targetReps: "5",
+              targetRpe: Number.NaN,
+              supersetId: "   ",
+            },
+            {
+              exerciseName: "Row",
+              targetSets: 3,
+              targetReps: "10",
+              supersetId: "ss-split",
+            },
+            {
+              exerciseName: "Curl",
+              targetSets: 2,
+              targetReps: "12",
+              supersetId: "   ",
+            },
+          ],
+        },
+        {
+          weekNumber: 1,
+          dayOfWeek: 3,
+          sessionLabel: "***",
+          focusDescription: "___",
+          exercises: [],
+        },
+      ],
+    });
+
+    expect(output).toBe(
+      [
+        "*Training Plan (1 Week)*",
+        "",
+        "*Upper Heavy · Week 1*  ",
+        "_Push Focus_",
+        "",
+        "- *Superset*",
+        "  - Bench Press — 3 × 8- 10 · 80 kg",
+        "  - Row — 3 × 10",
+        "- Squat — 3 × 5",
+        "- Curl — 2 × 12",
+        "",
+        "*Week 1*",
+      ].join("\n"),
+    );
+  });
+});
+
+describe("resolveTodaysCoachWorkoutWithMeta", () => {
+  it("skips coach workouts generated inside closed deload windows while returning workouts outside them", () => {
+    const todayIso = "2026-12-03";
+    const closedStart = new Date("2026-12-03T08:00:00.000Z");
+    const closedEnd = new Date("2026-12-03T10:00:00.000Z");
+
+    const messages = [
+      {
+        id: "coach-pre",
+        role: "coach" as const,
+        content: JSON.stringify({
+          coachMessage: "Regular session",
+          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        }),
+        timestamp: "2026-12-03T07:00:00.000Z",
+        sessionId: "s1",
+        logsCount: 0,
+      },
+      {
+        id: "coach-deload",
+        role: "coach" as const,
+        content: JSON.stringify({
+          coachMessage: "Deload session",
+          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        }),
+        timestamp: "2026-12-03T09:00:00.000Z",
+        sessionId: "s1",
+        logsCount: 0,
+      },
+    ];
+
+    const withoutFilter = resolveTodaysCoachWorkoutWithMeta({
+      messages,
+      todayIso,
+      completedSessions: new Set(),
+    });
+    expect(withoutFilter?.workout[0]?.targetSets).toBe(2);
+    expect(withoutFilter?.timestamp).toBe("2026-12-03T09:00:00.000Z");
+
+    const withClosedWindow = resolveTodaysCoachWorkoutWithMeta({
+      messages,
+      todayIso,
+      completedSessions: new Set(),
+      ignoredWindows: [{ start: closedStart, end: closedEnd }],
+    });
+    expect(withClosedWindow?.workout[0]?.targetSets).toBe(3);
+    expect(withClosedWindow?.timestamp).toBe("2026-12-03T07:00:00.000Z");
   });
 });

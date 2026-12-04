@@ -4,5 +4,14 @@ export {
   clearLearnedMap,
   getLearnedMuscleMap,
 } from "@/modules/sharedKernel/application";
-export type { FatigueTriggerId, UserProgress } from "@/modules/sharedKernel/domain";
-export { isoDateString, localeDateString } from "@/modules/sharedKernel/domain";
+export type {
+  FatigueTriggerId,
+  RankTierId,
+  UserProgress,
+} from "@/modules/sharedKernel/domain";
+export {
+  exerciseNameKey,
+  formatDurationMinutes,
+  formatDurationSeconds,
+  isoDateString,
+} from "@/modules/sharedKernel/domain";

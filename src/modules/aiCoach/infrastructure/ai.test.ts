@@ -54,6 +54,12 @@ function createMockInsights(): TrainingInsights {
       shouldDeload: false,
       reason: undefined,
       hasSufficientHistory: false,
+      deloadCheckIn: {
+        accumulatedWeeks: 0,
+        thresholdWeeks: 6,
+        due: false,
+        snoozedUntil: null,
+      },
 
       loadWindow: {
         sets: {
@@ -85,6 +91,8 @@ function createMockInsights(): TrainingInsights {
     e1rmPaused: false,
     plateauPaused: false,
     deloadTriggerSnapshot: null,
+    isInPostDeloadReentry: false,
+    daysSinceDeloadEnd: null,
   };
 }
 
@@ -95,11 +103,12 @@ describe("AI application service port", () => {
 
   const aiService: AiCoachService = {
     ask: askMock,
+    recover: vi.fn(),
     classifyExercises: classifyMock,
     getTodayLogsCount: getTodayLogsCountMock,
   };
 
-  const mockApiKey = "test-api-key";
+  const mockAccessToken = "test-access-token";
   const mockUserProfile = createUserProfile();
   const mockExerciseLogs = [
     createExerciseLog("Bench Press", new Date("2026-03-11T10:00:00"), {
@@ -125,7 +134,7 @@ describe("AI application service port", () => {
     });
 
     await requestAdvice(aiService, {
-      apiKey: mockApiKey,
+      accessToken: mockAccessToken,
       userProfile: mockUserProfile,
       insights: createMockInsights(),
       exerciseLogs: mockExerciseLogs,
@@ -136,7 +145,7 @@ describe("AI application service port", () => {
 
     expect(askMock).toHaveBeenCalledTimes(1);
     expect(askMock).toHaveBeenCalledWith({
-      apiKey: mockApiKey,
+      accessToken: mockAccessToken,
       userProfile: mockUserProfile,
       insights: expect.objectContaining({ phase: "Maintain" }),
       exerciseLogs: mockExerciseLogs,
@@ -163,10 +172,10 @@ describe("AI application service port", () => {
       value: result,
     });
 
-    const response = await classifyExerciseNames(aiService, ["Bench Press"], mockApiKey);
+    const response = await classifyExerciseNames(aiService, ["Bench Press"], mockAccessToken);
 
     expect(classifyMock).toHaveBeenCalledTimes(1);
-    expect(classifyMock).toHaveBeenCalledWith(["Bench Press"], mockApiKey);
+    expect(classifyMock).toHaveBeenCalledWith(["Bench Press"], mockAccessToken);
     expect(response.isOk()).toBe(true);
   });
 

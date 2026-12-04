@@ -8,16 +8,17 @@ import {
 } from "@/modules/aiCoach/domain";
 import {
   type DisplayExercise,
-  type DisplayInsight,
   getAiErrorDescription,
   renderMarkdown,
   tryParseCoachingAdvice,
   useAiOrchestratorStore,
   useCoachChatStore,
 } from "@/modules/aiCoach/presentation";
-import { useUserProfileStore } from "@/modules/profile/presentation";
+import { useBillingStore } from "@/modules/billing/presentation";
 import { useKeyboard } from "@/shared/presentation/composables/useKeyboard";
 import { useToast } from "@/shared/presentation/composables/useToast";
+import { t } from "@/shared/presentation/i18n";
+import { formatTime } from "@/shared/presentation/i18n/formatters";
 import { extractUserQuestion } from "../helpers/aiCoachPageHelpers";
 
 export { extractUserQuestion };
@@ -78,11 +79,13 @@ function toCoachBubble(
   allMessages: CoachingMessage[],
   indexById: Map<string, number>,
   formatTimeFn: (d: Date | string) => string,
+  isDev: boolean,
 ): ChatBubbleMessage {
   const parsedData = tryParseCoachingAdvice(msg.content);
   const msgIndex = indexById.get(msg.id);
   const previous = typeof msgIndex === "number" && msgIndex > 0 ? allMessages[msgIndex - 1] : null;
   const requestPayload =
+    isDev &&
     previous?.role === "user" &&
     previous.content &&
     previous.content !== "AI request" &&
@@ -104,52 +107,30 @@ function toCoachBubble(
   };
 }
 
-export function useCoachChatViewModel() {
+export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
+  const isDev = options.isDev ?? import.meta.env.DEV;
   const router = useRouter();
   const orchestratorStore = useAiOrchestratorStore();
   const chatStore = useCoachChatStore();
-  const profileStore = useUserProfileStore();
+  const billingStore = useBillingStore();
   const { toast } = useToast();
   const { isKeyboardVisible } = useKeyboard();
 
-  const currentPageIndex = ref(0);
   const userQuestion = ref("");
   const openScratchpads = ref<string[]>([]);
   const openRequestPayloads = ref<string[]>([]);
   const scrollContainerRef = ref<HTMLElement | null>(null);
 
   const isLoading = computed<boolean>(() => chatStore.isLoading);
-  const hasApiKey = computed<boolean>(() => Boolean(profileStore.apiKey));
-
-  function formatTime(d: Date | string): string {
-    const date = typeof d === "string" ? new Date(d) : d;
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  }
-
-  // Preserved for backwards compatibility with tests and existing callers
-  const coachMessages = computed<DisplayInsight[]>(() => {
-    const allMessages = chatStore.messages;
-    const indexById = new Map(allMessages.map((m, i) => [m.id, i]));
-    const coachMessagesList = allMessages.filter((m) => m.role === "coach");
-    return coachMessagesList.map((msg, idx) => {
-      const parsedData = tryParseCoachingAdvice(msg.content);
-      const msgIndex = indexById.get(msg.id);
-      const previous =
-        typeof msgIndex === "number" && msgIndex > 0 ? allMessages[msgIndex - 1] : null;
-      const requestPayload =
-        previous?.role === "user" && previous.content && previous.content !== "AI request"
-          ? previous.content
-          : null;
-      return {
-        id: msg.id,
-        timestamp: msg.timestamp,
-        isLatest: idx === coachMessagesList.length - 1,
-        rawContent: msg.content,
-        parsedData,
-        requestPayload,
-      };
-    });
-  });
+  const streamingCoachMessage = computed<string>(() => chatStore.streamingCoachMessage);
+  const showStarterBadge = computed<boolean>(
+    () => billingStore.isFreeAllowance && billingStore.canUseCoach,
+  );
+  const starterRemainingCount = computed<number>(() => billingStore.freeCoachRemaining);
+  const starterLimitCount = computed<number>(() => billingStore.freeCoachLimit);
+  const isCoachLocked = computed<boolean>(() => !billingStore.canUseCoach);
+  const isInPastDueGrace = computed<boolean>(() => billingStore.isInPastDueGrace);
+  const isPollingCheckout = computed<boolean>(() => billingStore.isPollingCheckout);
 
   // Conversation stream containing user questions and coach responses
   const chatMessages = computed<ChatBubbleMessage[]>(() => {
@@ -162,7 +143,7 @@ export function useCoachChatViewModel() {
         const bubble = toUserBubble(msg, formatTime);
         if (bubble) bubbles.push(bubble);
       } else if (msg.role === "coach") {
-        bubbles.push(toCoachBubble(msg, allMessages, indexById, formatTime));
+        bubbles.push(toCoachBubble(msg, allMessages, indexById, formatTime, isDev));
       }
     }
 
@@ -175,7 +156,7 @@ export function useCoachChatViewModel() {
 
   function handleAskQuestion(): void {
     const question = userQuestion.value.trim();
-    if (!question || isLoading.value) return;
+    if (!question || isLoading.value || isCoachLocked.value) return;
     userQuestion.value = "";
     scrollToBottom();
     void orchestratorStore.requestAdvice(question).match(
@@ -183,11 +164,12 @@ export function useCoachChatViewModel() {
         scrollToBottom();
       },
       (error) => {
+        if (error === "payment-required") return;
         if (!userQuestion.value.trim()) {
           userQuestion.value = question;
         }
         toast({
-          title: "Error",
+          title: t("common.error"),
           description: getAiErrorDescription(error),
           variant: "destructive",
         });
@@ -196,7 +178,7 @@ export function useCoachChatViewModel() {
   }
 
   function applyQuickPrompt(promptText: string): void {
-    if (isLoading.value) return;
+    if (isLoading.value || isCoachLocked.value) return;
     userQuestion.value = promptText;
   }
 
@@ -222,21 +204,17 @@ export function useCoachChatViewModel() {
       .writeText(text)
       .then(() => {
         toast({
-          title: "Copied!",
-          description: "Debug prompt payload copied to clipboard.",
+          title: t("common.copied"),
+          description: t("coach.copiedPayloadDesc"),
         });
       })
       .catch(() => {
         toast({
-          title: "Error",
-          description: "Failed to copy payload.",
+          title: t("common.error"),
+          description: t("coach.copyPayloadFailedDesc"),
           variant: "destructive",
         });
       });
-  }
-
-  function navigateToApiKeySetup(): void {
-    router.push("/wizard/apikey?mode=edit");
   }
 
   function navigateToTrainTab(): void {
@@ -255,22 +233,19 @@ export function useCoachChatViewModel() {
   }
 
   function triggerEnsureSessionAdvice(): void {
-    if (profileStore.apiKey) {
-      void orchestratorStore
-        .ensureSessionAdvice()
-        .andTee(() => {
-          scrollToBottom(false);
-        })
-        .orTee((error) => {
-          if (error !== "missing-api-key") {
-            toast({
-              title: "AI Coaching Error",
-              description: getAiErrorDescription(error),
-              variant: "destructive",
-            });
-          }
+    void orchestratorStore
+      .ensureSessionAdvice()
+      .andTee(() => {
+        scrollToBottom(false);
+      })
+      .orTee((error) => {
+        if (error === "payment-required") return;
+        toast({
+          title: t("coach.errorTitle"),
+          description: getAiErrorDescription(error),
+          variant: "destructive",
         });
-    }
+      });
   }
 
   if (getCurrentInstance()) {
@@ -289,25 +264,7 @@ export function useCoachChatViewModel() {
       triggerEnsureSessionAdvice();
       scrollToBottom(false);
     });
-
-    // Reactively trigger session advice if user configures API key while cached in <keep-alive>
-    watch(
-      () => profileStore.apiKey,
-      (newKey, oldKey) => {
-        if (newKey && !oldKey && chatStore.messages.length === 0) {
-          triggerEnsureSessionAdvice();
-        }
-      },
-    );
   }
-
-  watch(
-    () => coachMessages.value.length,
-    (newLength) => {
-      currentPageIndex.value = newLength > 0 ? newLength - 1 : 0;
-    },
-    { immediate: true },
-  );
 
   watch(
     () => chatStore.messages.length,
@@ -324,6 +281,15 @@ export function useCoachChatViewModel() {
     }
   });
 
+  watch(streamingCoachMessage, (next, prev) => {
+    if (!next) return;
+    const el = scrollContainerRef.value;
+    const isNearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (!prev || isNearBottom) {
+      scrollToBottom(false);
+    }
+  });
+
   watch(isKeyboardVisible, (visible) => {
     if (visible) {
       scrollToBottom(true);
@@ -331,23 +297,27 @@ export function useCoachChatViewModel() {
   });
 
   return {
+    isDev,
     isLoading,
-    currentPageIndex,
+    streamingCoachMessage,
     userQuestion,
     openScratchpads,
     openRequestPayloads,
     scrollContainerRef,
-    coachMessages,
     chatMessages,
     quickPrompts,
-    hasApiKey,
     isKeyboardVisible,
+    showStarterBadge,
+    starterRemainingCount,
+    starterLimitCount,
+    isCoachLocked,
+    isInPastDueGrace,
+    isPollingCheckout,
     handleAskQuestion,
     applyQuickPrompt,
     toggleScratchpad,
     togglePayload,
     copyPayload,
-    navigateToApiKeySetup,
     navigateToTrainTab,
     scrollToBottom,
     renderMarkdown,

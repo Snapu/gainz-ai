@@ -1,15 +1,20 @@
 import { storeToRefs } from "pinia";
 import { computed, onMounted, watch } from "vue";
-import { useAiOrchestratorStore } from "@/modules/aiCoach/presentation";
+import { useRouter } from "vue-router";
+import { useAiOrchestratorStore, useTrainingPlanStore } from "@/modules/aiCoach/presentation";
+import { useBillingStore } from "@/modules/billing/presentation";
 import { useDeloadStore } from "@/modules/deload/presentation";
 import { useExerciseMuscleMapStore, useUserProgressStore } from "@/modules/platform/presentation";
 import { useMetricsStore } from "@/modules/profile/presentation";
-import type { MuscleGroup } from "@/modules/sharedKernel/domain";
+import { getLocalDayIndex, type MuscleGroup } from "@/modules/sharedKernel/domain";
 import {
   MAX_FATIGUE_RISK_SCORE,
   normalizeExerciseName,
+  resolveDeloadRecommendationKind,
   useTrainingInsightsStore,
 } from "@/modules/trainingInsights/presentation";
+import { t } from "@/shared/presentation/i18n";
+import { formatNumber } from "@/shared/presentation/i18n/formatters";
 
 type AcwrZoneViewModel = {
   label: string;
@@ -33,15 +38,88 @@ type ExerciseMetric = {
 };
 
 export function useInsightsTabViewModel() {
+  const router = useRouter();
   const muscleMapStore = useExerciseMuscleMapStore();
   const userProgressStore = useUserProgressStore();
   const deloadStore = useDeloadStore();
   const orchestratorStore = useAiOrchestratorStore();
+  const planStore = useTrainingPlanStore();
+  const billingStore = useBillingStore();
   const trainingInsightsStore = useTrainingInsightsStore();
   const metricsStore = useMetricsStore();
   const { insights } = storeToRefs(trainingInsightsStore);
 
   const userProgress = computed(() => userProgressStore.userProgress);
+  const isDeloadActive = computed(() => deloadStore.active);
+  const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
+  const deloadProgressPercent = computed(() => deloadStore.progressPercent ?? 0);
+  const deloadCurrentDay = computed(() => deloadStore.currentDay);
+  const isDeloadReadyToComplete = computed(() => deloadStore.isReadyToComplete);
+  const canCompleteDeloadEarly = computed(() => deloadStore.canCompleteEarly);
+  const showPostDeloadTransition = computed(
+    () => deloadStore.showPostDeloadTransition && !deloadStore.active,
+  );
+  const isCoachLocked = computed(() => !billingStore.canUseCoach);
+
+  const fatigueRecommendationKind = computed(() =>
+    resolveDeloadRecommendationKind(insights.value.fatigue, deloadStore.active),
+  );
+  const showManualDeloadTrigger = computed(
+    () => !deloadStore.active && fatigueRecommendationKind.value === null,
+  );
+  const accumulatedWeeks = computed(
+    () => insights.value.fatigue.deloadCheckIn?.accumulatedWeeks ?? 0,
+  );
+  const thresholdWeeks = computed(() => insights.value.fatigue.deloadCheckIn?.thresholdWeeks ?? 6);
+
+  function triggerDeload(fallback: "manual" | "accumulatedWeeks") {
+    const fatigue = insights.value.fatigue;
+    deloadStore.startDeload(
+      fatigue.riskScore,
+      fatigue.triggeredBy.length > 0 ? fatigue.triggeredBy : [fallback],
+    );
+  }
+
+  function startReactiveDeload() {
+    triggerDeload("manual");
+  }
+
+  function startProactiveDeload() {
+    triggerDeload("accumulatedWeeks");
+  }
+
+  function startManualDeload() {
+    triggerDeload("manual");
+  }
+
+  function snoozeDeloadCheckIn() {
+    deloadStore.snoozeDeloadCheckIn();
+  }
+
+  function completeDeloadEarly() {
+    deloadStore.completeDeloadEarly();
+  }
+
+  function cancelDeload() {
+    deloadStore.cancelDeload();
+  }
+
+  function continueCurrentPlan() {
+    planStore.restartCycle();
+    deloadStore.dismissPostDeloadTransition();
+  }
+
+  function buildNewMesocycleWithCoach() {
+    deloadStore.dismissPostDeloadTransition();
+    if (!isCoachLocked.value) {
+      void orchestratorStore.generateNewPlan();
+    }
+    void router.push({ name: "plan" });
+  }
+
+  function dismissPostDeloadTransition() {
+    deloadStore.dismissPostDeloadTransition();
+  }
 
   onMounted(() => {
     void orchestratorStore.classifyExercisesIfNeeded();
@@ -68,50 +146,54 @@ export function useInsightsTabViewModel() {
   );
 
   const acwrValueLabel = computed(() =>
-    insights.value.acwr === null ? "No baseline" : insights.value.acwr.toFixed(2),
+    insights.value.acwr === null
+      ? t("insights.buildingBaseline")
+      : formatNumber(insights.value.acwr, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        }),
   );
 
   const acwrZone = computed<AcwrZoneViewModel>(() => {
     const acwr = insights.value.acwr;
     if (acwr === null) {
       return {
-        label: "No baseline",
-        range: "Need 4-week history",
-        detail: "Log more sessions to unlock ACWR trend and workload zone.",
+        label: t("insights.acwrZones.noBaseline.label"),
+        range: t("insights.acwrZones.noBaseline.range"),
+        detail: t("insights.acwrZones.noBaseline.detail"),
         toneClass: "surface",
       };
     }
 
     if (acwr < 0.6) {
-      const now = Date.now();
+      const todayDayIndex = getLocalDayIndex(new Date());
       const hasRecentLogs = trainingInsightsStore.allLogs.some(
-        (log) => (now - log.loggedAt.getTime()) / (1000 * 60 * 60 * 24) <= 7,
+        (log) => todayDayIndex - getLocalDayIndex(log.loggedAt) <= 7,
       );
 
       return {
-        label: "Low",
-        range: "< 0.60",
+        label: t("insights.acwrZones.low.label"),
+        range: t("insights.acwrZones.low.range"),
         detail: hasRecentLogs
-          ? "Low relative load — this is common when switching training phases or reducing volume."
-          : "Training load is low relative to your recent baseline. Normal during deload weeks or rest periods.",
+          ? t("insights.acwrZones.low.detailRecent")
+          : t("insights.acwrZones.low.detailRest"),
         toneClass: "neutral",
       };
     }
 
     if (acwr <= 1.3) {
       return {
-        label: "Optimal",
-        range: "0.60 - 1.30",
-        detail: "Workload is in the productive range for build/maintain progression.",
+        label: t("insights.acwrZones.optimal.label"),
+        range: t("insights.acwrZones.optimal.range"),
+        detail: t("insights.acwrZones.optimal.detail"),
         toneClass: "success",
       };
     }
 
     return {
-      label: "Elevated",
-      range: "> 1.30",
-      detail:
-        "Acute load is rising quickly vs your baseline. Normal during planned overreach — monitor recovery if unintentional.",
+      label: t("insights.acwrZones.elevated.label"),
+      range: t("insights.acwrZones.elevated.range"),
+      detail: t("insights.acwrZones.elevated.detail"),
       toneClass: "warning",
     };
   });
@@ -126,10 +208,10 @@ export function useInsightsTabViewModel() {
 
   const fatigueRiskLabel = computed(() => {
     const score = insights.value.fatigue.riskScore;
-    if (score >= 5) return "High";
-    if (score >= 3) return "Elevated";
-    if (score >= 1) return "Mild";
-    return "Low";
+    if (score >= 5) return t("insights.fatigueLevels.high");
+    if (score >= 3) return t("insights.fatigueLevels.elevated");
+    if (score >= 1) return t("insights.fatigueLevels.mild");
+    return t("insights.fatigueLevels.low");
   });
 
   const fatigueRiskPercent = computed(() => {
@@ -141,25 +223,25 @@ export function useInsightsTabViewModel() {
     return [
       {
         key: "weekMinus3",
-        label: "3 Wks Ago",
+        label: t("insights.weekRows.w3"),
         sets: loadWindow.sets.weekMinus3,
         tonnage: loadWindow.tonnage.weekMinus3,
       },
       {
         key: "weekMinus2",
-        label: "2 Wks Ago",
+        label: t("insights.weekRows.w2"),
         sets: loadWindow.sets.weekMinus2,
         tonnage: loadWindow.tonnage.weekMinus2,
       },
       {
         key: "weekMinus1",
-        label: "1 Wk Ago",
+        label: t("insights.weekRows.w1"),
         sets: loadWindow.sets.weekMinus1,
         tonnage: loadWindow.tonnage.weekMinus1,
       },
       {
         key: "current",
-        label: "Past 7 Days",
+        label: t("insights.weekRows.current"),
         sets: loadWindow.sets.current,
         tonnage: loadWindow.tonnage.current,
       },
@@ -190,7 +272,7 @@ export function useInsightsTabViewModel() {
       }
     }
 
-    const now = Date.now();
+    const todayDayIndex = getLocalDayIndex(new Date());
 
     return Object.entries(insights.value.e1rm)
       .map(([name, data]) => {
@@ -219,12 +301,16 @@ export function useInsightsTabViewModel() {
         const canonical = normalizeExerciseName(name);
         const lastLogTime = latestDates.get(canonical) ?? 0;
 
-        const daysAgo = Math.floor((now - lastLogTime) / (1000 * 60 * 60 * 24));
+        const daysAgo =
+          lastLogTime > 0
+            ? Math.max(0, todayDayIndex - getLocalDayIndex(new Date(lastLogTime)))
+            : Number.POSITIVE_INFINITY;
         let lastTrainedLabel = "";
-        if (daysAgo === 0) lastTrainedLabel = "Today";
-        else if (daysAgo < 7) lastTrainedLabel = `${daysAgo}d ago`;
-        else if (daysAgo < 28) lastTrainedLabel = `${Math.floor(daysAgo / 7)}w ago`;
-        else lastTrainedLabel = "4w+ ago";
+        if (daysAgo === 0) lastTrainedLabel = t("relativeTime.today");
+        else if (daysAgo < 7) lastTrainedLabel = t("relativeTime.daysAgo", { count: daysAgo });
+        else if (daysAgo < 28)
+          lastTrainedLabel = t("relativeTime.weeksAgo", { count: Math.floor(daysAgo / 7) });
+        else lastTrainedLabel = t("relativeTime.fourWeeksPlus");
 
         return {
           name,
@@ -248,13 +334,14 @@ export function useInsightsTabViewModel() {
   const activeExerciseMetrics = computed(() => allExerciseMetrics.value.filter((m) => !m.isStale));
 
   const exerciseStatusNote = computed(() => {
-    if (insights.value.plateauPaused) return "Plateau & drop detection paused during deload.";
+    if (insights.value.plateauPaused) return t("insights.statusNote.deloadPaused");
     const plateaus = activeExerciseMetrics.value.filter((m) => m.status === "plateau").length;
     const improving = activeExerciseMetrics.value.filter((m) => m.status === "improving").length;
-    if (plateaus === 0 && improving === 0) return "No significant strength trends detected yet.";
+    if (plateaus === 0 && improving === 0) return t("insights.statusNote.none");
     const parts: string[] = [];
-    if (improving > 0) parts.push(`${improving} exercise${improving > 1 ? "s" : ""} improving`);
-    if (plateaus > 0) parts.push(`${plateaus} plateau${plateaus > 1 ? "s" : ""} detected`);
+    if (improving > 0)
+      parts.push(t("insights.statusNote.improving", { count: improving }, improving));
+    if (plateaus > 0) parts.push(t("insights.statusNote.plateaus", { count: plateaus }, plateaus));
     return `${parts.join(", ")}.`;
   });
 
@@ -281,7 +368,6 @@ export function useInsightsTabViewModel() {
 
   return {
     userProgress,
-    deloadStore,
     insights,
     acwrValueLabel,
     acwrZone,
@@ -295,5 +381,26 @@ export function useInsightsTabViewModel() {
     exerciseStatusNote,
     topImprovingExercises,
     attentionRequiredExercises,
+    isDeloadActive,
+    deloadDaysRemaining,
+    deloadProgressPercent,
+    deloadCurrentDay,
+    isDeloadReadyToComplete,
+    canCompleteDeloadEarly,
+    fatigueRecommendationKind,
+    showManualDeloadTrigger,
+    accumulatedWeeks,
+    thresholdWeeks,
+    showPostDeloadTransition,
+    isCoachLocked,
+    startReactiveDeload,
+    startProactiveDeload,
+    startManualDeload,
+    snoozeDeloadCheckIn,
+    completeDeloadEarly,
+    cancelDeload,
+    continueCurrentPlan,
+    buildNewMesocycleWithCoach,
+    dismissPostDeloadTransition,
   };
 }

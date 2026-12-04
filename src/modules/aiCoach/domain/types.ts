@@ -1,6 +1,11 @@
+import type { Entitlement } from "@/modules/billing/domain";
 import type { Event } from "@/modules/events/domain";
 import type { UserProfile } from "@/modules/profile/domain";
-import type { TrainingInsights } from "@/modules/trainingInsights/domain";
+import type {
+  DeloadExcludeRange,
+  PriorPrescriptionTarget,
+  TrainingInsights,
+} from "@/modules/trainingInsights/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import type { TrainingSummary } from "@/modules/trainingSummary/domain";
 import type { TrainingPlan } from "./trainingPlan";
@@ -13,7 +18,9 @@ import type { TrainingPlan } from "./trainingPlan";
 export type CoachingMode = "planning" | "execution";
 
 export interface CoachingAdviceRequest {
-  apiKey: string | undefined;
+  accessToken: string | undefined;
+  clientRequestId?: string;
+  locale?: string;
   userProfile: UserProfile;
   insights: TrainingInsights;
   exerciseLogs: ExerciseLog[];
@@ -24,6 +31,10 @@ export interface CoachingAdviceRequest {
   mode?: CoachingMode;
   activePlan?: TrainingPlan | null;
   completedSessionKeys?: ReadonlySet<string>;
+  priorPrescriptions?: Record<string, PriorPrescriptionTarget>;
+  deloadExcludeRanges?: readonly DeloadExcludeRange[];
+  onStreamPreview?: (textSoFar: string) => void;
+  onEntitlementUpdate?: (entitlement: Entitlement) => void;
 }
 
 export type CoachingMessage = {
@@ -38,14 +49,24 @@ export type CoachingMessage = {
 };
 
 export type CoachingAdviceError =
-  | "missing-api-key"
+  | "unauthorized"
+  | "payment-required"
+  | "rate-limit-exceeded"
   | "generate-content-stream-failed"
-  | "coaching-request-failed";
+  | "coaching-request-failed"
+  | "coaching-request-server-error";
 
 export interface CoachingAdviceResult {
   advice: CoachingAdvice;
-  requestPayload: string;
+  entitlement?: Entitlement;
+  requestPayload?: string;
 }
+
+export type RecoverCoachingAdviceError = CoachingAdviceError | "not-found" | "server-failed";
+
+export type RecoverCoachingAdviceResult =
+  | { status: "completed"; advice: CoachingAdvice; entitlement?: Entitlement }
+  | { status: "processing" };
 
 export interface ExerciseCleanupResult {
   classifications: Array<{
@@ -54,6 +75,7 @@ export interface ExerciseCleanupResult {
     secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
     confidence: number;
   }>;
+  entitlement?: Entitlement;
 }
 
 export interface SuggestedFollowUp {
@@ -98,7 +120,7 @@ export function sanitizeSuggestedFollowUps(items: unknown): SuggestedFollowUp[] 
 export interface CoachingAdvice {
   scratchpad?: string;
   coachMessage: string;
-  /** Set to true by AI when fatigue detection signals shouldDeload=true. App auto-starts the deload. */
+  /** Set to true only when the athlete explicitly requests or confirms starting a deload phase. */
   startDeload?: boolean;
   suggestedFollowUps?: SuggestedFollowUp[];
   recommendedWorkout?: {
@@ -130,7 +152,7 @@ export interface PlannedSession {
   exercises: PlannedExercise[];
 }
 
-export interface PlannedExercise {
+interface PlannedExercise {
   exerciseName: string;
   targetSets: number;
   targetReps?: string;
@@ -141,6 +163,7 @@ export interface PlannedExercise {
   restSeconds?: number;
   notes?: string;
   supersetId?: string;
+  isMetabolicProtocol?: boolean;
   primaryMuscle?: string;
   secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
 }

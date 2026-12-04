@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
-import { createDeloadPhase, DELOAD_DURATION_MS } from "./deloadPhase";
+import { createDeloadPhase, DELOAD_DURATION_MS, getDeloadTargetEndsAt } from "./deloadPhase";
 import { calculateTrainingInsights } from "./index";
 
 function makeLog(exerciseName: string, loggedAt: Date, weight = 80, reps = 10): ExerciseLog {
@@ -180,15 +180,13 @@ describe("calculateTrainingInsights", () => {
         undefined,
       );
 
-      // Both completed and canceled should exclude the light deload logs and match the pure trend
+      // Completed deloads exclude light deload sets; canceled deloads do NOT exclude sets.
       expect(withCompletedDeload.e1rm.Squat?.e1rm).toBeCloseTo(
         withoutDeloadPhase.e1rm.Squat?.e1rm ?? 0,
         0,
       );
-      expect(withCanceledDeload.e1rm.Squat?.e1rm).toBeCloseTo(
-        withoutDeloadPhase.e1rm.Squat?.e1rm ?? 0,
-        0,
-      );
+      expect(withCompletedDeload.e1rm.Squat?.trend).toHaveLength(2);
+      expect(withCanceledDeload.e1rm.Squat?.trend).toHaveLength(3);
     });
 
     it("deloadEndsAt and deloadTimeRemainingMs are set during active deload", () => {
@@ -198,7 +196,7 @@ describe("calculateTrainingInsights", () => {
         new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000),
       );
       const result = calculateTrainingInsights([], now, undefined, undefined, deloadPhase);
-      expect(result.deloadEndsAt).toBe(deloadPhase.endsAt);
+      expect(result.deloadEndsAt).toBe(getDeloadTargetEndsAt(deloadPhase).toISOString());
       expect(result.deloadTimeRemainingMs).toBeGreaterThan(0);
       expect(result.deloadTimeRemainingMs).toBeLessThan(DELOAD_DURATION_MS);
     });
@@ -224,11 +222,11 @@ describe("calculateTrainingInsights", () => {
       addLogs(10, 5); // Week -1 (Deload week)
       addLogs(3, 15); // Current week
 
-      const completedDeload = createDeloadPhase(
-        4,
-        ["performanceDecline"],
-        new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000), // Started 14 days ago, ended 7 days ago
-      );
+      const startedAt = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000); // Started 14 days ago
+      const completedDeload = {
+        ...createDeloadPhase(4, ["performanceDecline"], startedAt),
+        endsAt: new Date(startedAt.getTime() + DELOAD_DURATION_MS).toISOString(), // Ended 7 days ago
+      };
 
       const result = calculateTrainingInsights(logs, now, undefined, undefined, completedDeload);
 
@@ -277,7 +275,7 @@ describe("calculateTrainingInsights", () => {
       const deloadPhase = createDeloadPhase(
         4,
         ["volumeSpike"],
-        new Date(now.getTime() - 8 * 24 * 60 * 60 * 1000),
+        new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000),
       );
       const result = calculateTrainingInsights([], now, undefined, undefined, deloadPhase);
       expect(result.deloadStatus).toBe("completed");
@@ -312,12 +310,13 @@ describe("calculateTrainingInsights", () => {
         riskScore: 5,
       });
 
-      const completedDeload = createDeloadPhase(
-        3,
-        ["performanceDecline"],
-        new Date(now.getTime() - 10 * 24 * 60 * 60 * 1000),
-      );
+      const completedStart = new Date(now.getTime() - 10 * 24 * 60 * 60 * 1000);
+      const completedDeload = {
+        ...createDeloadPhase(3, ["performanceDecline"], completedStart),
+        endsAt: new Date(completedStart.getTime() + DELOAD_DURATION_MS).toISOString(),
+      };
       const completed = calculateTrainingInsights([], now, undefined, undefined, completedDeload);
+      expect(completed.deloadStatus).toBe("completed");
       expect(completed.deloadTriggerSnapshot?.triggeredBy).toContain("performanceDecline");
     });
 

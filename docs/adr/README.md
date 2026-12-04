@@ -1,0 +1,8 @@
+# Architecture Decision Records (ADRs)
+
+This directory documents key architectural decisions made in Gainz AI using the ADR pattern.
+
+| ID | Title | Status | Date |
+| :--- | :--- | :--- | :--- |
+| [ADR-0001](file:///Users/sabahattingiritli/dev/gainz-ai/docs/adr/0001-it-security-concept-and-confidential-backend.md) | IT Security Architecture, Confidential Client OAuth 2.0 & Server-Side AI Gateway | Accepted | 2026-11-12 |
+| [ADR-0002](file:///Users/sabahattingiritli/dev/gainz-ai/docs/adr/0002-monetization-mor-and-entitlements.md) | Web-First Monetization via Stripe Managed Payments (MoR) & Decoupled Entitlements | Accepted | 2026-11-26 |

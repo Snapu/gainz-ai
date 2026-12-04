@@ -3,7 +3,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, defineComponent, h, KeepAlive } from "vue";
 import { useAiOrchestratorStore, useCoachChatStore } from "@/modules/aiCoach/presentation";
-import { useUserProfileStore } from "@/modules/profile/presentation";
+import { useAuthStore } from "@/modules/auth/presentation";
+import { useBillingStore } from "@/modules/billing/presentation";
 import { extractUserQuestion, useCoachChatViewModel } from "./useCoachChatViewModel";
 
 const mockPush = vi.fn();
@@ -161,17 +162,6 @@ describe("useCoachChatViewModel", () => {
   it("exposes reactive isLoading matching chatStore", () => {
     const vm = useCoachChatViewModel();
     expect(vm.isLoading.value).toBe(false);
-  });
-
-  it("reflects hasApiKey accurately from userProfileStore", () => {
-    const profileStore = useUserProfileStore();
-    const vm = useCoachChatViewModel();
-
-    profileStore.apiKey = "";
-    expect(vm.hasApiKey.value).toBe(false);
-
-    profileStore.apiKey = "gemini-api-key-123";
-    expect(vm.hasApiKey.value).toBe(true);
   });
 
   it("filters automated trigger messages from chatMessages while including real user questions and coach advice", () => {
@@ -541,11 +531,8 @@ describe("useCoachChatViewModel", () => {
     expect(vm.quickPrompts.value).toEqual([]);
   });
 
-  it("navigates to apikey setup and train tabs", () => {
+  it("navigates to train tab", () => {
     const vm = useCoachChatViewModel();
-
-    vm.navigateToApiKeySetup();
-    expect(mockPush).toHaveBeenCalledWith("/wizard/apikey?mode=edit");
 
     vm.navigateToTrainTab();
     expect(mockPush).toHaveBeenCalledWith("/app/home");
@@ -572,9 +559,6 @@ describe("useCoachChatViewModel", () => {
   });
 
   it("only calls triggerEnsureSessionAdvice once on initial mount inside <KeepAlive>", () => {
-    const profileStore = useUserProfileStore();
-    profileStore.apiKey = "gemini-api-key-test";
-
     const orchestratorStore = useAiOrchestratorStore();
     const ensureAdviceSpy = vi
       .spyOn(orchestratorStore, "ensureSessionAdvice")
@@ -599,5 +583,95 @@ describe("useCoachChatViewModel", () => {
 
     expect(ensureAdviceSpy).toHaveBeenCalledTimes(1);
     app.unmount();
+  });
+
+  it("strips requestPayload in non-dev mode while keeping scratchpad intact", () => {
+    const store = useCoachChatStore();
+    store.messages = [
+      {
+        id: "u1",
+        role: "user",
+        content: "# session\ndate: 2026-11-15\n# question\nHow heavy?",
+        sessionId: "s1",
+        timestamp: new Date().toISOString(),
+        logsCount: 0,
+      },
+      {
+        id: "c1",
+        role: "coach",
+        content: JSON.stringify({
+          coachMessage: "Aim for 80kg.",
+          scratchpad: "Solid progression from last week.",
+        }),
+        sessionId: "s1",
+        timestamp: new Date().toISOString(),
+        logsCount: 0,
+      },
+    ];
+
+    const prodVm = useCoachChatViewModel({ isDev: false });
+    expect(prodVm.isDev).toBe(false);
+    const coachBubble = prodVm.chatMessages.value.find((m) => m.role === "coach");
+    expect(coachBubble?.requestPayload).toBeNull();
+    expect(coachBubble?.scratchpad).toBe("Solid progression from last week.");
+  });
+
+  it("exposes reactive streamingCoachMessage from chatStore", () => {
+    const store = useCoachChatStore();
+    const vm = useCoachChatViewModel();
+
+    expect(vm.streamingCoachMessage.value).toBe("");
+    store.streamingCoachMessage = "Live progressive overload preview...";
+    expect(vm.streamingCoachMessage.value).toBe("Live progressive overload preview...");
+    store.streamingCoachMessage = "";
+    expect(vm.streamingCoachMessage.value).toBe("");
+  });
+
+  it("exposes starter counter while FreeAllowance active and suppresses error toasts on payment-required", async () => {
+    useAuthStore().refreshToken = "test-refresh-token";
+    const billingStore = useBillingStore();
+    billingStore.applyEntitlement({
+      source: "free_allowance",
+      canUseCoach: true,
+      canUseClassify: true,
+      evaluatedAt: "2026-11-26T12:00:00.000Z",
+      freeAllowance: { coachUsed: 6, coachLimit: 30, classifyUsed: 2, classifyLimit: 40 },
+      subscription: null,
+      inviteGrant: null,
+      hasCustomerPortal: false,
+    });
+
+    const vm = useCoachChatViewModel();
+    expect(vm.showStarterBadge.value).toBe(true);
+    expect(vm.starterRemainingCount.value).toBe(24);
+    expect(vm.starterLimitCount.value).toBe(30);
+    expect(vm.isCoachLocked.value).toBe(false);
+
+    mockToast.mockClear();
+    const orchestrator = useAiOrchestratorStore();
+    vi.spyOn(orchestrator, "requestAdvice").mockReturnValueOnce(errAsync("payment-required"));
+    vm.userQuestion.value = "How many sets today?";
+    vm.handleAskQuestion();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(vm.userQuestion.value).toBe("");
+
+    billingStore.applyEntitlement({
+      source: "none",
+      canUseCoach: false,
+      canUseClassify: false,
+      evaluatedAt: "2026-11-26T12:05:00.000Z",
+      freeAllowance: { coachUsed: 30, coachLimit: 30, classifyUsed: 40, classifyLimit: 40 },
+      subscription: null,
+      inviteGrant: null,
+      hasCustomerPortal: false,
+    });
+    expect(vm.showStarterBadge.value).toBe(false);
+    expect(vm.isCoachLocked.value).toBe(true);
+
+    vm.applyQuickPrompt("Should not fill disabled textarea");
+    expect(vm.userQuestion.value).toBe("");
   });
 });

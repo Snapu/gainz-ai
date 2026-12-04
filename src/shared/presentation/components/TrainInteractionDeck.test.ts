@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp, defineComponent, h, nextTick, ref } from "vue";
 import TrainInteractionDeck from "./TrainInteractionDeck.vue";
 
@@ -35,7 +35,9 @@ describe("TrainInteractionDeck", () => {
     app.mount(container);
     await nextTick();
 
-    expect(container.textContent).toContain("Log Bench Press");
+    const eyebrow = container.querySelector("[data-testid='deck-mode-eyebrow']");
+    expect(eyebrow?.textContent?.trim()).toBe("Log");
+    expect(eyebrow?.nextElementSibling?.textContent?.trim()).toBe("Bench Press");
     expect(container.textContent).not.toContain("Set 2 of 3");
 
     const mainContainer = container.querySelector("[data-testid='deck-main-container']");
@@ -57,9 +59,7 @@ describe("TrainInteractionDeck", () => {
     app.unmount();
   });
 
-  it("emits logCustom when Log Custom Exercise chip is clicked and matches CoachTab chip dimensions", async () => {
-    let emittedLogCustom = false;
-
+  it("does not render Tier 1 custom exercise or superset chips during an active workout", async () => {
     const Host = defineComponent({
       setup() {
         return () =>
@@ -69,9 +69,6 @@ describe("TrainInteractionDeck", () => {
             isResting: false,
             restFormattedTime: "00:00",
             isOvertime: false,
-            onLogCustom: () => {
-              emittedLogCustom = true;
-            },
           });
       },
     });
@@ -81,17 +78,8 @@ describe("TrainInteractionDeck", () => {
     app.mount(container);
     await nextTick();
 
-    const customBtn = container.querySelector(
-      "button[data-testid='deck-custom-exercise']",
-    ) as HTMLButtonElement | null;
-    expect(customBtn).not.toBeNull();
-    expect(customBtn?.textContent).toContain("Log Custom Exercise");
-    expect(customBtn?.className).toContain("h-8");
-    expect(customBtn?.className).toContain("px-3");
-    customBtn?.click();
-    await nextTick();
-
-    expect(emittedLogCustom).toBe(true);
+    expect(container.querySelector("button[data-testid='deck-custom-exercise']")).toBeNull();
+    expect(container.querySelector("button[data-testid='deck-superset-chip']")).toBeNull();
     app.unmount();
   });
 
@@ -125,10 +113,31 @@ describe("TrainInteractionDeck", () => {
     app.mount(container);
     await nextTick();
 
-    const timerRing = container.querySelector("[data-testid='deck-timer-ring']");
-    expect(timerRing).not.toBeNull();
-    expect(timerRing?.textContent).toContain("1:05");
-    expect(container.textContent).toContain("Log Bench Press");
+    const mainContainer = container.querySelector("[data-testid='deck-main-container']");
+    expect(mainContainer?.className).toContain("bg-emerald-500/10");
+    expect(mainContainer?.className).toContain("border-emerald-500/20");
+
+    const eyebrow = container.querySelector("[data-testid='deck-mode-eyebrow']");
+    expect(eyebrow?.textContent?.trim()).toBe("Rest");
+    expect(eyebrow?.nextElementSibling?.textContent?.trim()).toBe("Bench Press");
+
+    expect(container.querySelector("[data-testid='deck-hold-ring']")).toBeNull();
+
+    const restRing = container.querySelector("[data-testid='deck-rest-ring']");
+    expect(restRing).not.toBeNull();
+    expect(restRing?.textContent).toContain("1:05");
+    expect(restRing?.querySelector("span")?.className).toContain("text-emerald-400");
+
+    const circles = restRing?.querySelectorAll("circle") ?? [];
+    expect(circles.length).toBe(2);
+    const progressCircle = circles[1];
+    const progressClass = progressCircle?.getAttribute("class") ?? "";
+    expect(progressClass).toContain("stroke-emerald-400");
+    expect(progressClass).not.toContain("opacity-0");
+
+    const dashArray = Number.parseFloat(progressCircle?.getAttribute("stroke-dasharray") ?? "0");
+    const dashOffset = Number.parseFloat(progressCircle?.getAttribute("stroke-dashoffset") ?? "0");
+    expect(dashOffset / dashArray).toBeCloseTo(25 / 90, 3);
 
     const add30Btn = container.querySelector("button[data-testid='deck-add-30s']");
     expect(add30Btn).toBeNull();
@@ -152,8 +161,8 @@ describe("TrainInteractionDeck", () => {
     await nextTick();
     expect(emittedLogCurrent).toBe(true);
 
-    // Ensure timer ring, skip icon button, and primary action share the right-side controls container (after exercise title)
-    expect(timerRing?.parentElement).toBe(logNextBtn?.parentElement);
+    // Ensure rest ring, skip icon button, and primary action share the right-side controls container (after exercise title)
+    expect(restRing?.parentElement).toBe(logNextBtn?.parentElement);
     expect(skipBtn?.parentElement).toBe(logNextBtn?.parentElement);
 
     app.unmount();
@@ -161,6 +170,7 @@ describe("TrainInteractionDeck", () => {
 
   it("renders Finish Rest button when resting and workout is completed", async () => {
     let emittedSkipRest = false;
+    const isOvertime = ref(false);
 
     const Host = defineComponent({
       setup() {
@@ -169,9 +179,9 @@ describe("TrainInteractionDeck", () => {
             currentExercise: defaultExercise,
             currentProgress: { done: 3, isCompleted: true },
             isResting: true,
-            restFormattedTime: "1:00",
+            restFormattedTime: isOvertime.value ? "+0:15" : "1:00",
             targetRestSeconds: 90,
-            isOvertime: false,
+            isOvertime: isOvertime.value,
             isWorkoutComplete: true,
             onSkipRest: () => {
               emittedSkipRest = true;
@@ -185,6 +195,12 @@ describe("TrainInteractionDeck", () => {
     app.mount(container);
     await nextTick();
 
+    const mainContainer = container.querySelector("[data-testid='deck-main-container']");
+    expect(mainContainer?.className).toContain("bg-emerald-500/10");
+    expect(mainContainer?.className).toContain("border-emerald-500/20");
+    expect(container.querySelector("[data-testid='deck-workout-complete-icon']")).toBeNull();
+    const eyebrow = container.querySelector("[data-testid='deck-mode-eyebrow']");
+    expect(eyebrow?.textContent?.trim()).toBe("Rest");
     expect(container.textContent).toContain("Workout Complete");
 
     const finishBtn = container.querySelector(
@@ -195,10 +211,20 @@ describe("TrainInteractionDeck", () => {
     await nextTick();
 
     expect(emittedSkipRest).toBe(true);
+
+    isOvertime.value = true;
+    await nextTick();
+
+    expect(mainContainer?.className).toContain("bg-red-500/10");
+    expect(mainContainer?.className).toContain("border-red-500/20");
+    expect(mainContainer?.className).not.toContain("bg-emerald-500/10");
+    expect(eyebrow?.textContent?.trim()).toBe("Rest Overtime");
+    expect(container.querySelector("[data-testid='deck-workout-complete-icon']")).toBeNull();
+
     app.unmount();
   });
 
-  it("renders overtime visual styling on radial ring when isOvertime is true", async () => {
+  it("renders overtime visual styling on rest ring and deck container when isOvertime is true", async () => {
     const Host = defineComponent({
       setup() {
         return () =>
@@ -219,16 +245,69 @@ describe("TrainInteractionDeck", () => {
     app.mount(container);
     await nextTick();
 
-    const timerRing = container.querySelector("[data-testid='deck-timer-ring']");
-    expect(timerRing).not.toBeNull();
-    expect(timerRing?.textContent).toContain("+0:30");
-    expect(timerRing?.querySelector(".stroke-destructive")).not.toBeNull();
-    const overtimeSpan = container.querySelector(".text-destructive");
-    expect(overtimeSpan).not.toBeNull();
+    const mainContainer = container.querySelector("[data-testid='deck-main-container']");
+    expect(mainContainer?.className).toContain("bg-red-500/10");
+    expect(mainContainer?.className).toContain("border-red-500/20");
+
+    const eyebrow = container.querySelector("[data-testid='deck-mode-eyebrow']");
+    expect(eyebrow?.textContent?.trim()).toBe("Rest Overtime");
+
+    const restRing = container.querySelector("[data-testid='deck-rest-ring']");
+    expect(restRing).not.toBeNull();
+    expect(restRing?.textContent).toContain("+0:30");
+    expect(restRing?.querySelector("span")?.className).toContain("text-red-400");
+
+    const circles = restRing?.querySelectorAll("circle") ?? [];
+    expect(circles.length).toBe(2);
+    const progressCircle = circles[1];
+    const progressClass = progressCircle?.getAttribute("class") ?? "";
+    expect(progressClass).toContain("stroke-red-400");
+    expect(progressClass).toContain("animate-pulse");
+    expect(progressCircle?.getAttribute("stroke-dashoffset")).toBe("0");
     app.unmount();
   });
 
-  it("renders exercise duration timer with Start and Reset icon toggle and no pause button", async () => {
+  it("compacts long rest readouts inside the 40px rest ring for both overtime and open-ended count-up", async () => {
+    const restFormattedTime = ref("+10:05");
+    const isOvertime = ref(true);
+    const targetRestSeconds = ref<number | null>(90);
+
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(TrainInteractionDeck, {
+            currentExercise: defaultExercise,
+            currentProgress: { done: 1, isCompleted: false },
+            isResting: true,
+            restFormattedTime: restFormattedTime.value,
+            restElapsed: 695,
+            targetRestSeconds: targetRestSeconds.value,
+            isOvertime: isOvertime.value,
+          });
+      },
+    });
+
+    const container = document.createElement("div");
+    const app = createApp(Host);
+    try {
+      app.mount(container);
+      await nextTick();
+
+      const restRing = container.querySelector("[data-testid='deck-rest-ring']");
+      expect(restRing?.textContent?.trim()).toBe("+10m");
+
+      restFormattedTime.value = "100:00";
+      isOvertime.value = false;
+      targetRestSeconds.value = null;
+      await nextTick();
+
+      expect(restRing?.textContent?.trim()).toBe("100m");
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("renders exercise duration timer with Start and Reset icon toggle and distinct Hold styling", async () => {
     const timedExercise = {
       exerciseName: "Plank",
       targetSets: 3,
@@ -254,10 +333,18 @@ describe("TrainInteractionDeck", () => {
     app.mount(container);
     await nextTick();
 
-    const timerRing = container.querySelector("[data-testid='deck-timer-ring']");
-    expect(timerRing).not.toBeNull();
-    expect(timerRing?.textContent).toContain("1:00");
-    expect(container.textContent).toContain("Log Plank");
+    const mainContainer = container.querySelector("[data-testid='deck-main-container']");
+    expect(mainContainer?.className).toContain("bg-white/5");
+
+    const eyebrow = container.querySelector("[data-testid='deck-mode-eyebrow']");
+    expect(eyebrow?.textContent?.trim()).toBe("Hold");
+
+    expect(container.querySelector("[data-testid='deck-rest-ring']")).toBeNull();
+
+    const holdRing = container.querySelector("[data-testid='deck-hold-ring']");
+    expect(holdRing).not.toBeNull();
+    expect(holdRing?.textContent).toContain("1:00");
+    expect(eyebrow?.nextElementSibling?.textContent?.trim()).toBe("Plank");
 
     const timerActionBtn = container.querySelector(
       "button[data-testid='deck-timer-toggle']",
@@ -265,26 +352,94 @@ describe("TrainInteractionDeck", () => {
     const primaryBtn = container.querySelector("button[data-testid='deck-primary-action']");
     expect(timerActionBtn).not.toBeNull();
     expect(primaryBtn).not.toBeNull();
-    expect(timerRing?.parentElement).toBe(primaryBtn?.parentElement);
+    expect(holdRing?.parentElement).toBe(primaryBtn?.parentElement);
     expect(timerActionBtn?.parentElement).toBe(primaryBtn?.parentElement);
 
-    // Initially shows Start Timer
+    // Initially shows Start Timer with tonal primary contrast
     expect(timerActionBtn?.getAttribute("aria-label")).toBe("Start Timer");
+    expect(timerActionBtn?.className).toContain("bg-primary/10");
     expect(timerActionBtn?.textContent?.trim()).toBe("");
 
-    // Clicking starts timer and switches button to Reset Timer (no Pause button, no Tier 1 reset chip)
+    // Clicking starts timer, switches eyebrow to Holding, tints deck primary, and switches button to Reset Timer
     timerActionBtn?.click();
     await nextTick();
+    expect(eyebrow?.textContent?.trim()).toBe("Holding");
+    expect(mainContainer?.className).toContain("bg-primary/10");
+    expect(mainContainer?.className).toContain("border-primary/20");
+    expect(holdRing?.querySelector(".stroke-primary")).not.toBeNull();
     expect(timerActionBtn?.getAttribute("aria-label")).toBe("Reset Timer");
     expect(container.querySelector("button[data-testid='deck-timer-reset']")).toBeNull();
 
-    // Clicking again resets timer and returns to Start Timer
+    // Clicking again resets timer and returns to idle Hold state
     timerActionBtn?.click();
     await nextTick();
+    expect(eyebrow?.textContent?.trim()).toBe("Hold");
+    expect(mainContainer?.className).toContain("bg-white/5");
     expect(timerActionBtn?.getAttribute("aria-label")).toBe("Start Timer");
-    expect(timerRing?.textContent).toContain("1:00");
+    expect(holdRing?.textContent).toContain("1:00");
 
     app.unmount();
+  });
+
+  it("transitions hold timer to emerald Hold Complete state when countdown reaches zero", async () => {
+    vi.useFakeTimers();
+    let app: ReturnType<typeof createApp> | null = null;
+    try {
+      const Host = defineComponent({
+        setup() {
+          return () =>
+            h(TrainInteractionDeck, {
+              currentExercise: {
+                exerciseName: "Plank",
+                targetSets: 3,
+                targetReps: "5s",
+                targetDurationSeconds: 5,
+              },
+              currentProgress: { done: 0, isCompleted: false },
+              isResting: false,
+              restFormattedTime: "0:00",
+              isOvertime: false,
+            });
+        },
+      });
+
+      const container = document.createElement("div");
+      app = createApp(Host);
+      app.mount(container);
+      await nextTick();
+
+      const timerActionBtn = container.querySelector(
+        "button[data-testid='deck-timer-toggle']",
+      ) as HTMLButtonElement | null;
+      timerActionBtn?.click();
+      await nextTick();
+
+      vi.advanceTimersByTime(5200);
+      await nextTick();
+
+      const eyebrow = container.querySelector("[data-testid='deck-mode-eyebrow']");
+      expect(eyebrow?.textContent?.trim()).toBe("Hold Complete");
+
+      const mainContainer = container.querySelector("[data-testid='deck-main-container']");
+      expect(mainContainer?.className).toContain("bg-emerald-500/10");
+      expect(mainContainer?.className).toContain("border-emerald-500/20");
+
+      const holdRing = container.querySelector("[data-testid='deck-hold-ring']");
+      expect(holdRing?.querySelector(".stroke-emerald-400")).not.toBeNull();
+      const completeIcon = holdRing?.querySelector("[data-testid='deck-hold-complete-icon']");
+      expect(completeIcon).not.toBeNull();
+      expect(completeIcon?.getAttribute("aria-hidden")).toBe("true");
+
+      // Clicking Reset returns to idle Hold state
+      timerActionBtn?.click();
+      await nextTick();
+      expect(eyebrow?.textContent?.trim()).toBe("Hold");
+      expect(holdRing?.textContent).toContain("0:05");
+      expect(timerActionBtn?.getAttribute("aria-label")).toBe("Start Timer");
+    } finally {
+      app?.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it("resets countdown timer when swiping to a different exercise", async () => {
@@ -368,7 +523,7 @@ describe("TrainInteractionDeck", () => {
     progress.value = { done: 1, isCompleted: false };
     await nextTick();
     expect(timerActionBtn?.getAttribute("aria-label")).toBe("Start Timer");
-    expect(container.querySelector("[data-testid='deck-timer-ring']")?.textContent).toContain(
+    expect(container.querySelector("[data-testid='deck-hold-ring']")?.textContent).toContain(
       "1:00",
     );
 
@@ -400,7 +555,9 @@ describe("TrainInteractionDeck", () => {
     app.mount(container);
     await nextTick();
 
-    expect(container.textContent).toContain("Log extra Bench Press");
+    const eyebrow = container.querySelector("[data-testid='deck-mode-eyebrow']");
+    expect(eyebrow?.textContent?.trim()).toBe("Log Extra");
+    expect(eyebrow?.nextElementSibling?.textContent?.trim()).toBe("Bench Press");
 
     const extraBtn = container.querySelector(
       "button[data-testid='deck-primary-action']",
@@ -415,7 +572,7 @@ describe("TrainInteractionDeck", () => {
     app.unmount();
   });
 
-  it("renders Workout Complete without duplicate custom buttons when isWorkoutComplete is true", async () => {
+  it("renders Workout Complete with emerald success highlight without duplicate custom buttons when isWorkoutComplete is true", async () => {
     let emittedLogCustom = false;
 
     const Host = defineComponent({
@@ -440,19 +597,32 @@ describe("TrainInteractionDeck", () => {
     app.mount(container);
     await nextTick();
 
-    expect(container.textContent).toContain("Workout Complete");
+    const mainContainer = container.querySelector("[data-testid='deck-main-container']");
+    expect(mainContainer?.className).toContain("bg-emerald-500/10");
+    expect(mainContainer?.className).toContain("border-emerald-500/20");
+
+    const completeIcon = container.querySelector("[data-testid='deck-workout-complete-icon']");
+    expect(completeIcon).not.toBeNull();
+    expect(completeIcon?.getAttribute("class")).toContain("text-emerald-400");
+    expect(completeIcon?.getAttribute("aria-hidden")).toBe("true");
+
+    const eyebrow = container.querySelector("[data-testid='deck-mode-eyebrow']");
+    expect(eyebrow?.textContent?.trim()).toBe("All Sets Logged");
+    expect(eyebrow?.className).toContain("text-emerald-400");
+    expect(eyebrow?.nextElementSibling?.textContent?.trim()).toBe("Workout Complete");
 
     // Tier 1 custom button must NOT be rendered in State D
     const tier1Btn = container.querySelector("button[data-testid='deck-custom-exercise']");
     expect(tier1Btn).toBeNull();
 
-    // Single State D button exists
+    // Single State D button exists with secondary styling
     const actionBtn = container.querySelector(
       "button[data-testid='deck-log-exercise']",
     ) as HTMLButtonElement | null;
     expect(actionBtn).not.toBeNull();
     expect(actionBtn?.getAttribute("aria-label")).toBe("Log Exercise");
-    expect(actionBtn?.className).toContain("bg-primary");
+    expect(actionBtn?.className).toContain("bg-white/5");
+    expect(actionBtn?.className).not.toContain("bg-primary");
     actionBtn?.click();
     await nextTick();
 
@@ -460,7 +630,7 @@ describe("TrainInteractionDeck", () => {
     app.unmount();
   });
 
-  it("renders Rest Day state with Log Exercise button when isRestDay is true", async () => {
+  it("renders Rest Day state with neutral surface and primary Log Exercise button when isRestDay is true", async () => {
     let emittedLogCustom = false;
 
     const Host = defineComponent({
@@ -485,12 +655,18 @@ describe("TrainInteractionDeck", () => {
     app.mount(container);
     await nextTick();
 
+    const mainContainer = container.querySelector("[data-testid='deck-main-container']");
+    expect(mainContainer?.className).toContain("bg-white/5");
+    expect(mainContainer?.className).not.toContain("bg-emerald-500/10");
+    expect(container.querySelector("[data-testid='deck-workout-complete-icon']")).toBeNull();
+
     expect(container.textContent).toContain("Rest Day");
 
     const actionBtn = container.querySelector(
       "button[data-testid='deck-log-exercise']",
     ) as HTMLButtonElement | null;
     expect(actionBtn).not.toBeNull();
+    expect(actionBtn?.className).toContain("bg-primary");
     actionBtn?.click();
     await nextTick();
 
@@ -498,27 +674,22 @@ describe("TrainInteractionDeck", () => {
     app.unmount();
   });
 
-  it("renders superset alternative chip and emits selectSupersetExercise when clicked", async () => {
-    let selectedName = "";
-    const partnerExercise = {
-      exerciseName: "Barbell Row",
-      targetSets: 3,
-      targetReps: "8",
-      targetWeight: "70 kg",
-    };
+  it("renders No Active Workout state with neutral surface and primary Log Exercise button when no exercise is active", async () => {
+    let emittedLogCustom = false;
 
     const Host = defineComponent({
       setup() {
         return () =>
           h(TrainInteractionDeck, {
-            currentExercise: defaultExercise,
-            currentProgress: { done: 0, isCompleted: false },
-            supersetAlternatives: [partnerExercise],
+            currentExercise: null,
+            currentProgress: null,
             isResting: false,
-            restFormattedTime: "0:00",
+            restFormattedTime: "00:00",
             isOvertime: false,
-            onSelectSupersetExercise: (name: string) => {
-              selectedName = name;
+            isWorkoutComplete: false,
+            isRestDay: false,
+            onLogCustom: () => {
+              emittedLogCustom = true;
             },
           });
       },
@@ -529,18 +700,162 @@ describe("TrainInteractionDeck", () => {
     app.mount(container);
     await nextTick();
 
-    const supersetChip = container.querySelector(
-      "button[data-testid='deck-superset-chip']",
+    const mainContainer = container.querySelector("[data-testid='deck-main-container']");
+    expect(mainContainer?.className).toContain("bg-white/5");
+    expect(mainContainer?.className).not.toContain("bg-emerald-500/10");
+    expect(container.querySelector("[data-testid='deck-workout-complete-icon']")).toBeNull();
+
+    expect(container.textContent).toContain("No Active Workout");
+
+    const actionBtn = container.querySelector(
+      "button[data-testid='deck-log-exercise']",
     ) as HTMLButtonElement | null;
-    expect(supersetChip).not.toBeNull();
-    expect(supersetChip?.textContent).toContain("Barbell Row");
-    expect(supersetChip?.className).toContain("h-8");
-    expect(supersetChip?.className).toContain("px-3");
-
-    supersetChip?.click();
+    expect(actionBtn).not.toBeNull();
+    expect(actionBtn?.className).toContain("bg-primary");
+    actionBtn?.click();
     await nextTick();
-    expect(selectedName).toBe("Barbell Row");
 
+    expect(emittedLogCustom).toBe(true);
     app.unmount();
+  });
+
+  it("renders static emerald track without progress arc for open-ended count-up rest when targetRestSeconds is null", async () => {
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(TrainInteractionDeck, {
+            currentExercise: defaultExercise,
+            currentProgress: { done: 1, isCompleted: false },
+            isResting: true,
+            restFormattedTime: "0:42",
+            restElapsed: 42,
+            targetRestSeconds: null,
+            isOvertime: false,
+          });
+      },
+    });
+
+    const container = document.createElement("div");
+    const app = createApp(Host);
+    try {
+      app.mount(container);
+      await nextTick();
+
+      const restRing = container.querySelector("[data-testid='deck-rest-ring']");
+      expect(restRing).not.toBeNull();
+      expect(restRing?.textContent).toContain("0:42");
+      expect(restRing?.querySelector("span")?.className).toContain("text-emerald-400");
+
+      const circles = restRing?.querySelectorAll("circle") ?? [];
+      expect(circles.length).toBe(2);
+      expect(circles[0]?.getAttribute("class")).toContain("text-emerald-400/30");
+      expect(circles[1]?.getAttribute("class")).toContain("opacity-0");
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("requests screen wake lock while hold timer runs, releases on reset or pending cancellation, and degrades silently on NotAllowedError", async () => {
+    const releaseMock = vi.fn().mockResolvedValue(undefined);
+    const pendingReleaseMock = vi.fn().mockResolvedValue(undefined);
+    let resolvePendingWakeLock!: (sentinel: unknown) => void;
+    const pendingWakeLockPromise = new Promise((resolve) => {
+      resolvePendingWakeLock = resolve;
+    });
+
+    const requestWakeLockMock = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException("Low power mode", "NotAllowedError"))
+      .mockResolvedValueOnce({
+        released: false,
+        type: "screen",
+        release: releaseMock,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })
+      .mockReturnValueOnce(pendingWakeLockPromise);
+
+    Object.defineProperty(navigator, "wakeLock", {
+      value: { request: requestWakeLockMock },
+      configurable: true,
+    });
+
+    let app: ReturnType<typeof createApp> | null = null;
+    try {
+      const Host = defineComponent({
+        setup() {
+          return () =>
+            h(TrainInteractionDeck, {
+              currentExercise: {
+                exerciseName: "Plank",
+                targetSets: 3,
+                targetReps: "60s",
+                targetDurationSeconds: 60,
+              },
+              currentProgress: { done: 0, isCompleted: false },
+              isResting: false,
+              restFormattedTime: "0:00",
+              isOvertime: false,
+            });
+        },
+      });
+
+      const container = document.createElement("div");
+      app = createApp(Host);
+      app.mount(container);
+      await nextTick();
+
+      const timerActionBtn = container.querySelector(
+        "button[data-testid='deck-timer-toggle']",
+      ) as HTMLButtonElement | null;
+      const eyebrow = container.querySelector("[data-testid='deck-mode-eyebrow']");
+
+      // 1. NotAllowedError must degrade silently without blocking the hold timer
+      timerActionBtn?.click();
+      await nextTick();
+      await Promise.resolve();
+      expect(requestWakeLockMock).toHaveBeenCalledWith("screen");
+      expect(eyebrow?.textContent?.trim()).toBe("Holding");
+      expect(timerActionBtn?.getAttribute("aria-label")).toBe("Reset Timer");
+
+      // Reset back to idle
+      timerActionBtn?.click();
+      await nextTick();
+      await Promise.resolve();
+      expect(eyebrow?.textContent?.trim()).toBe("Hold");
+
+      // 2. Normal acquisition and release on reset
+      timerActionBtn?.click();
+      await nextTick();
+      await Promise.resolve();
+      expect(requestWakeLockMock).toHaveBeenCalledTimes(2);
+
+      timerActionBtn?.click();
+      await nextTick();
+      await Promise.resolve();
+      expect(releaseMock).toHaveBeenCalled();
+
+      // 3. Rapid Start -> Reset while wake lock request is still pending releases once resolved
+      timerActionBtn?.click();
+      await nextTick();
+      expect(requestWakeLockMock).toHaveBeenCalledTimes(3);
+
+      timerActionBtn?.click();
+      await nextTick();
+      expect(eyebrow?.textContent?.trim()).toBe("Hold");
+
+      resolvePendingWakeLock({
+        released: false,
+        type: "screen",
+        release: pendingReleaseMock,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(pendingReleaseMock).toHaveBeenCalled();
+    } finally {
+      app?.unmount();
+      delete (navigator as unknown as { wakeLock?: unknown }).wakeLock;
+    }
   });
 });

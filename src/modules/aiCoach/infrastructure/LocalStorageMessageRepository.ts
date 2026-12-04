@@ -1,15 +1,13 @@
-import { ok, Result, type Result as ResultType } from "neverthrow";
+import { err, ok, Result, type Result as ResultType } from "neverthrow";
+import { isoDateString } from "@/modules/sharedKernel/domain";
 import type { CoachingMessage } from "../domain";
 
 const STORAGE_KEY = "ai-sessions-v1";
 const LEGACY_STORAGE_KEY_PREFIX = "ai-messages-";
+const PENDING_REQUEST_STORAGE_KEY = "ai-coach:pending-request";
 // Match plan cycle length so messages survive the full 2-week mesocycle.
 // Plan-scoped session IDs (plan-YYYY-MM-DD) need this to stay alive for 28 days.
 const MAX_SESSION_AGE_DAYS = 28;
-
-export function createPlanSessionId(dateIsoString: string): string {
-  return `plan-${dateIsoString}`;
-}
 
 export function extractDateFromSessionId(sessionId: string): string {
   return sessionId.startsWith("plan-") ? sessionId.slice(5) : sessionId;
@@ -24,9 +22,13 @@ function getSessionsMap(): ResultType<SessionsMap, "load-failed"> {
   )().andThen((stored) => {
     if (!stored) return ok({});
     return Result.fromThrowable(
-      (data: string) => JSON.parse(data) as SessionsMap,
+      (data: string): unknown => JSON.parse(data),
       () => "load-failed" as const,
-    )(stored);
+    )(stored).andThen((parsed) =>
+      parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+        ? ok(parsed as SessionsMap)
+        : err("load-failed" as const),
+    );
   });
 }
 
@@ -40,6 +42,10 @@ function saveSessionsMap(sessionsMap: SessionsMap): ResultType<void, "save-faile
 }
 
 export class LocalStorageMessageRepository {
+  public loadAllSessions(): ResultType<SessionsMap, "load-failed"> {
+    return getSessionsMap();
+  }
+
   public loadMessages(sessionId: string): ResultType<CoachingMessage[], "load-failed"> {
     return getSessionsMap().map((sessionsMap) => {
       const sessionMessages = sessionsMap[sessionId];
@@ -67,10 +73,15 @@ export class LocalStorageMessageRepository {
     });
   }
 
+  public clearAllSessions(): void {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(PENDING_REQUEST_STORAGE_KEY);
+  }
+
   public cleanOldSessions(): void {
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() - MAX_SESSION_AGE_DAYS);
-    const cutoffIsoString = cutoffDate.toISOString().slice(0, 10);
+    const cutoffIsoString = isoDateString(cutoffDate);
 
     getSessionsMap().andTee((sessionsMap) => {
       let hasChanges = false;

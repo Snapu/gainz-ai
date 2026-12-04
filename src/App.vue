@@ -2,19 +2,144 @@
 import { useRegisterSW } from "virtual:pwa-register/vue";
 import { App as CapacitorApp } from "@capacitor/app";
 import { ConfigProvider } from "reka-ui";
-import { onMounted, onUnmounted, watch } from "vue";
+import { type EffectScope, effectScope, onMounted, onScopeDispose, onUnmounted, watch } from "vue";
 import { useRouter } from "vue-router";
-import { useAuthStore } from "@/modules/auth/presentation";
+import { useAiOrchestratorStore } from "@/modules/aiCoach/presentation";
+import { useAuthErrorHandler, useAuthStore } from "@/modules/auth/presentation";
+import {
+  capturePendingCheckoutReturnFromUrl,
+  capturePendingInviteFromUrl,
+  clearPendingCheckoutRoute,
+  hasPendingCheckoutReturn,
+  useBillingStore,
+} from "@/modules/billing/presentation";
 import { useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
+import { isPublicRoute } from "@/router/routePolicy";
 import UiToaster from "@/shared/presentation/components/ui/UiToaster.vue";
 import { useAuthExpirationWatcher } from "@/shared/presentation/composables/useAuthExpirationWatcher";
+import { useLegalConsent } from "@/shared/presentation/composables/useLegalConsent";
+import { useSheetCacheSync } from "@/shared/presentation/composables/useSheetCacheSync";
 import { useToast } from "@/shared/presentation/composables/useToast";
+import { useViewportRecovery } from "@/shared/presentation/composables/useViewportRecovery";
+import { t } from "@/shared/presentation/i18n";
+import { useLocale } from "@/shared/presentation/i18n/useLocale";
+
+const { bcp47Locale } = useLocale();
+useViewportRecovery();
 
 const router = useRouter();
 const authStore = useAuthStore();
+const { handleAuthError } = useAuthErrorHandler();
+const { hasLegalConsent } = useLegalConsent();
+const { toast } = useToast();
 
-// Start watching for auth expiration
-useAuthExpirationWatcher();
+function showCheckoutSyncToast(outcome: "activated" | "pending" | null): void {
+  if (!outcome) return;
+  toast({
+    variant: "default",
+    title:
+      outcome === "activated"
+        ? t("billing.checkoutSuccessTitle")
+        : t("billing.checkoutPendingTitle"),
+    description:
+      outcome === "activated" ? t("billing.checkoutSuccessDesc") : t("billing.checkoutPendingDesc"),
+  });
+}
+
+let consentedServicesScope: EffectScope | null = null;
+let triggerConsentedBillingSync: (() => void) | null = null;
+
+function startConsentedServices(): void {
+  if (consentedServicesScope) return;
+  consentedServicesScope = effectScope();
+  consentedServicesScope.run(() => {
+    useAuthExpirationWatcher();
+    useSheetCacheSync();
+    let disposed = false;
+    let isSyncing = false;
+    let pendingResync = false;
+    const billingStore = useBillingStore();
+    const isScopeActive = () => !disposed && authStore.isLoggedIn;
+    const runSingleBillingSync = async () => {
+      if (!isScopeActive()) return;
+      billingStore.refreshPendingInviteCode();
+      if (hasPendingCheckoutReturn()) {
+        const pollOutcome = await billingStore.pollCheckoutEntitlementIfPending();
+        if (isScopeActive()) showCheckoutSyncToast(pollOutcome);
+        return;
+      }
+      await billingStore.fetchEntitlement();
+    };
+    const syncBillingOnConnect = async () => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      if (isSyncing) {
+        pendingResync = true;
+        return;
+      }
+      isSyncing = true;
+      try {
+        do {
+          pendingResync = false;
+          await runSingleBillingSync();
+        } while (pendingResync && !disposed && authStore.isLoggedIn);
+      } finally {
+        isSyncing = false;
+      }
+    };
+    const triggerSync = () => {
+      void syncBillingOnConnect();
+    };
+    triggerConsentedBillingSync = triggerSync;
+    triggerSync();
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", triggerSync);
+    }
+    onScopeDispose(() => {
+      disposed = true;
+      if (triggerConsentedBillingSync === triggerSync) {
+        triggerConsentedBillingSync = null;
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", triggerSync);
+      }
+    });
+  });
+}
+
+function handleHashChange(): void {
+  const capturedInvite = capturePendingInviteFromUrl();
+  const capturedCheckout = capturePendingCheckoutReturnFromUrl();
+  if (!authStore.isLoggedIn || !hasLegalConsent.value) {
+    return;
+  }
+  if (capturedCheckout) {
+    if (router.currentRoute.value.path === "/app/coach") {
+      clearPendingCheckoutRoute();
+    } else {
+      void router.push("/app/coach");
+    }
+  }
+  if (capturedInvite || capturedCheckout) {
+    triggerConsentedBillingSync?.();
+  }
+}
+
+function stopConsentedServices(): void {
+  consentedServicesScope?.stop();
+  consentedServicesScope = null;
+}
+
+watch(
+  () => authStore.isLoggedIn && hasLegalConsent.value,
+  (canRunServices) => {
+    if (canRunServices) {
+      startConsentedServices();
+    } else {
+      stopConsentedServices();
+    }
+  },
+  { immediate: true },
+);
 
 let swUpdateInterval: ReturnType<typeof setInterval> | undefined;
 
@@ -51,32 +176,49 @@ const { needRefresh, updateServiceWorker } = useRegisterSW({
   },
 });
 
+function postToServiceWorker(message: Record<string, unknown>): void {
+  if ("serviceWorker" in navigator && navigator.serviceWorker.controller) {
+    navigator.serviceWorker.controller.postMessage(message);
+  }
+}
+
 function handleServiceWorkerMessage(event: MessageEvent) {
-  if (event.data && event.data.type === "BACKGROUND_SYNC_SUCCESS") {
-    const exerciseLogsStore = useExerciseLogsStore();
-    exerciseLogsStore.refresh();
+  if (!authStore.isLoggedIn || !hasLegalConsent.value) return;
+
+  const type = (event.data as { type?: string } | null)?.type;
+  if (type === "BACKGROUND_SYNC_SUCCESS") {
+    void useExerciseLogsStore().refresh();
+  } else if (type === "BACKGROUND_SYNC_AUTH_REQUIRED") {
+    const previousToken = authStore.accessToken;
+    void handleAuthError("service-worker-sync").then((recovered) => {
+      if (recovered && authStore.accessToken && authStore.accessToken === previousToken) {
+        postToServiceWorker({ type: "AUTH_TOKEN_UPDATED", accessToken: authStore.accessToken });
+      }
+    });
   }
 }
 
 onUnmounted(() => {
+  stopConsentedServices();
   clearInterval(swUpdateInterval);
+  if (typeof window !== "undefined") {
+    window.removeEventListener("hashchange", handleHashChange);
+  }
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.removeEventListener("message", handleServiceWorkerMessage);
   }
 });
-
-const { toast } = useToast();
 
 watch(
   needRefresh,
   (isNeeded) => {
     if (isNeeded) {
       toast({
-        title: "Update Available",
-        description: "A new version of GainzAI is ready.",
+        title: t("pwa.updateTitle"),
+        description: t("pwa.updateDescription"),
         duration: 100000,
         action: {
-          label: "Reload",
+          label: t("pwa.reload"),
           onClick: () => updateServiceWorker(true),
         },
       });
@@ -90,7 +232,20 @@ onMounted(() => {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", handleServiceWorkerMessage);
   }
+  if (typeof window !== "undefined") {
+    window.addEventListener("hashchange", handleHashChange);
+  }
 });
+
+watch(
+  () => [authStore.accessToken, hasLegalConsent.value] as const,
+  ([token, consented]) => {
+    if (token && consented) {
+      postToServiceWorker({ type: "AUTH_TOKEN_UPDATED", accessToken: token });
+    }
+  },
+  { immediate: true },
+);
 
 // Keep runtime session-loss handling here; router guards remain the single source
 // for normal auth/setup/document routing decisions.
@@ -99,18 +254,20 @@ watch(
   (isLoggedIn) => {
     if (isLoggedIn) return;
 
+    useAiOrchestratorStore().clearPendingRequest();
+    useBillingStore().clear();
+    postToServiceWorker({ type: "CLEAR_SYNC_QUEUE" });
     const currentPath = router.currentRoute.value.path;
-    const isPublicRoute = currentPath === "/privacy" || currentPath === "/impressum";
-    if (isPublicRoute || currentPath === "/") return;
+    if (isPublicRoute(currentPath) || currentPath === "/") return;
 
-    router.push("/");
+    void router.push("/").catch(() => {});
   },
   { immediate: false },
 );
 </script>
 
 <template>
-  <ConfigProvider locale="en" :scroll-body="false">
+  <ConfigProvider :locale="bcp47Locale" :scroll-body="false">
     <RouterView />
     <UiToaster />
   </ConfigProvider>

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { parseOptionalNumber } from "@/modules/sharedKernel/domain";
+import { EquipmentAccessSchema } from "./equipment";
 
 const FitnessGoalSchema = z.enum([
   "build_muscle",
@@ -17,24 +18,25 @@ export type FitnessLevel = z.infer<typeof FitnessLevelSchema>;
 const WorkoutLocationSchema = z.enum(["gym", "home", "both"]);
 export type WorkoutLocation = z.infer<typeof WorkoutLocationSchema>;
 
-const EquipmentOptionSchema = z.enum([
-  "bodyweight",
-  "dumbbells",
-  "barbell_rack",
-  "resistance_bands",
-  "kettlebells",
-  "pull_up_bar",
-  "dip_bar",
-  "gymnastic_rings",
-  "cable_machine",
-  "cardio_machine",
-  "suspension_trainer",
-  "medicine_ball",
-  "bench",
-]);
-export type EquipmentOption = z.infer<typeof EquipmentOptionSchema>;
-
 const optionalNumberSchema = z.preprocess((val) => parseOptionalNumber(val), z.number().optional());
+
+export function parsePositiveOptionalNumber(value: unknown): number | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") return undefined;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+  return undefined;
+}
+
+const optionalPositiveNumberSchema = z.preprocess(
+  parsePositiveOptionalNumber,
+  z.number().positive().optional(),
+);
 
 const commaSeparatedArraySchema = <T extends z.ZodTypeAny>(enumSchema: T) =>
   z.preprocess((val) => {
@@ -61,11 +63,10 @@ export const UserProfileSchema = z.object({
   fitnessGoal: commaSeparatedArraySchema(FitnessGoalSchema),
   fitnessLevel: optionalEnumSchema(FitnessLevelSchema),
   workoutDaysPerWeek: optionalNumberSchema,
-  workoutDurationMinutes: optionalNumberSchema,
+  workoutDurationMinutes: optionalPositiveNumberSchema,
   workoutLocation: optionalEnumSchema(WorkoutLocationSchema),
-  equipmentAccess: commaSeparatedArraySchema(EquipmentOptionSchema),
+  equipmentAccess: EquipmentAccessSchema,
   freeUserInput: z.preprocess((val) => (val === "" ? undefined : val), z.string().optional()),
 });
 
 export type UserProfile = z.infer<typeof UserProfileSchema>;
-export type UserProfileWithApiKey = UserProfile & { apiKey?: string };

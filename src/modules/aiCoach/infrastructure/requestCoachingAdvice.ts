@@ -1,288 +1,717 @@
-import { type Content, type GenerateContentConfig, GoogleGenAI } from "@google/genai";
 import * as Sentry from "@sentry/vue";
 import { errAsync, ResultAsync } from "neverthrow";
-
+import { z } from "zod";
+import type { Entitlement } from "@/modules/billing/domain";
+import { parseEntitlement } from "@/modules/billing/infrastructure";
 import { createExerciseMuscleMapRepository } from "@/modules/platform/infrastructure";
-import { learnFromCoachingAdvice, VALID_MUSCLE_GROUPS } from "@/modules/sharedKernel/application";
-import type { WorkoutSession } from "@/modules/trainingLogs/application";
-import { postProcessCoachingAdvice } from "../application";
+import { normalizeEquipmentList } from "@/modules/profile/domain";
+import {
+  getLearnedMuscleMap,
+  learnFromCoachingAdvice,
+  VALID_MUSCLE_GROUPS,
+} from "@/modules/sharedKernel/application";
+import { isoDateString } from "@/modules/sharedKernel/domain";
+import {
+  classifyExercise,
+  computeProgressionPrescription,
+  type DeloadExcludeRange,
+  getMuscleActivation,
+  isInExcludeRanges,
+  type MuscleActivation,
+  normalizeExerciseName,
+  type PriorPrescriptionTarget,
+  type ProgressionPrescription,
+  resolveProgressionStepKgFromLogs,
+} from "@/modules/trainingInsights/domain";
+import {
+  getSessionStartBoundary,
+  resolveCurrentSession,
+  type WorkoutPhase,
+  type WorkoutSession,
+} from "@/modules/trainingLogs/application";
 import {
   type CoachingAdvice,
   type CoachingAdviceError,
   type CoachingAdviceRequest,
   type CoachingAdviceResult,
+  type CoachingMessage,
   type CoachingMode,
+  extractPriorPrescriptions,
+  extractUserQuestion,
+  type RecoverCoachingAdviceError,
+  type RecoverCoachingAdviceResult,
   resolveCoachingIntent,
+  sanitizeSuggestedFollowUps,
+  TrainingPlan,
 } from "../domain";
-import {
-  createCoachingAdviceJsonSchema,
-  translateCoachingAdviceJson,
-} from "./CoachingAdviceTranslator";
-import { assembleCoachingPrompt, assemblePromptContext } from "./promptAssembler";
+import { AiEdgeHttpError, postAiCoachStream, postAiEdgeFunction } from "./aiEdgeClient";
+import { LocalStorageMessageRepository } from "./LocalStorageMessageRepository";
 
-const BASE_SYSTEM_INSTRUCTION = `
-You are an elite AI personal trainer providing data-driven feedback and workout planning.
+const plannedExerciseResponseSchema = z.object({
+  exerciseName: z.string().min(1),
+  targetSets: z.number().int().min(1),
+  targetReps: z.string().optional(),
+  targetDurationSeconds: z.number().int().positive().optional(),
+  targetDistanceMeters: z.number().int().positive().optional(),
+  targetWeight: z.string().optional(),
+  targetRpe: z.number().optional(),
+  restSeconds: z.number().int().nonnegative().optional(),
+  isMetabolicProtocol: z.boolean().optional(),
+  notes: z.string().optional(),
+  supersetId: z.string().optional(),
+  primaryMuscle: z.string().optional(),
+  secondaryMuscles: z
+    .array(
+      z.object({
+        muscleGroup: z.string(),
+        contribution: z.number().optional(),
+      }),
+    )
+    .optional(),
+});
 
-1. CORE RESPONSIBILITIES:
-- Generate a highly personalized workout plan for today based on goals, fitness level, available equipment, and time constraints.
-- Factor in health/schedule events and distribute weekly volume across 'days'.
-- You MUST strictly respect the number of workout days per week ('days' in the '# session' profile) when generating a 'trainingPlan'.
-- Adapt programming to fitness goals:
-  build_muscle      → 6–15 rep range (isolation up to 20), focus on mechanical tension & progressive overload
-  lose_fat          → 6–12 rep range, maintain intensity to prevent muscle loss. Prioritize LISS cardio over HIIT (unless user explicitly requests intervals). Only generate a dedicated 30-45m LISS session if 'days' strictly exceeds the number of lifting sessions in the plan. Otherwise, append a conditioning finisher (e.g., Incline Walk, Stairmaster, Assault Bike) at the VERY END of the exercise array using 'targetDurationSeconds' or 'targetDistanceMeters'. If time is constrained (sessionMins ≤45), skip cardio entirely and increase workout density with supersets instead. Cardio must respect available equipment (e.g., no treadmill if no 'cardio_machine'; suggest Jogging or Jump Rope instead).
-  improve_endurance → 8–15 rep range for compounds, 12–20 for isolation/bodyweight, with shorter rest. Incorporate cardio (e.g., Jogging, Running, Rowing) using 'targetDistanceMeters' or 'targetDurationSeconds'. Cardio must respect available equipment.
-  increase_mobility → Integrate 2-3 mobility movements per session (e.g., hip openers, thoracic rotations, shoulder dislocates). Use bodyweight and 'targetDurationSeconds' for holds. Weave in as warm-up or active rest between sets targeting non-competing muscle groups (e.g., thoracic mobility between squats). Do NOT program static stretching for the prime movers between their working sets.
-  general_fitness   → 8–15 rep range, balanced full-body. Mix strength, conditioning, and 1 mobility movement. Optionally include a short cardio finisher if time permits.
-- When multiple goals are selected, use the first listed goal as the primary driver for rep ranges and structure. Layer in secondary goals where compatible (e.g., lose_fat + build_muscle → hypertrophy programming in a deficit; lose_fat + improve_endurance → include cardio more aggressively).
+const coachAdviceSchema = z.object({
+  coachMessage: z.string().min(1),
+  scratchpad: z.string().optional(),
+  startDeload: z.boolean().optional(),
+  suggestedFollowUps: z.unknown().optional(),
+  recommendedWorkout: z.array(plannedExerciseResponseSchema).optional(),
+  trainingPlan: z
+    .object({
+      cycleWeeks: z.number().int().min(1),
+      sessions: z.array(
+        z.object({
+          dayOfWeek: z.number().int().min(0).max(6),
+          weekNumber: z.number().int().min(1),
+          sessionLabel: z.string(),
+          focusDescription: z.string(),
+          exercises: z.array(plannedExerciseResponseSchema),
+        }),
+      ),
+    })
+    .optional(),
+});
 
-2. RULE HIERARCHY:
-When constraints clash, strictly follow this priority order:
-  1. Injury Prevention & Time Limits: Fatigue warnings, deloads, and strict time limits take precedence (drop redundant isolation/junk volume if short on time).
-  2. Muscle Recovery & Maintenance: Do not train muscles over 'MRV' or if 'recoveryReady=✗'. If requested to "maintain", assign absolute minimum volume (max 2-3 sets TOTAL per week for that area, using just 1 exercise).
-  3. Goal Overload: Progressive overload is the lowest priority; only push harder if safety allows.
+const coachEndpointResponseSchema = z.union([
+  z.object({
+    advice: coachAdviceSchema,
+    entitlement: z.unknown().optional(),
+  }),
+  z.object({
+    status: z.literal("processing"),
+  }),
+]);
 
-3. TRAINING SCIENCE DATA (CRITICAL):
-- TRUST the pre-calculated data in the sections. Do NOT recalculate them.
+const recoverEndpointResponseSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("completed"),
+    advice: coachAdviceSchema,
+    entitlement: z.unknown().optional(),
+  }),
+  z.object({
+    status: z.literal("processing"),
+  }),
+]);
 
-- '# workload' section:
-  acwr: If >1.5 AND fatigue.risk >= 3, consider reducing volume. Otherwise, >1.3 is healthy during progressive overload.
-  fatigue.deload: If true, set startDeload=true.
-
-- '# muscles' section (Name: sets/directSets | landmark | freq | hoursRested | recoveryReady | trend):
-  MEV=Min Effective, MAV=Max Adaptive, MRV=Max Recoverable.
-  If >MRV, reduce sets to MAV. If →MRV, cap new primary sets to ≤2.
-  If recoveryReady=✗: If last trained <24h ago, skip or halve volume. If 24-36h ago, allow at reduced intensity (70% vol/RPE). If >36h ago, allow normally.
-
-- '# exercises' section (Name: e1rm:N [muscle] [wk] [rpe/rpe_trigger] [PLATEAU/SWAP] [hyp/str/inc] [trend]):
-  'hyp'/'str' = Pre-computed target weight ranges for hypertrophy (6-15 reps) and strength (1-5 reps). USE THESE RANGES.
-  'inc' = Pre-computed progressive overload weight increment.
-  If 'SWAP' flag is present, switch to a mechanical variant using available equipment (e.g. Barbell → Dumbbell, Free weight → Cable/Machine).
-
-- EXERCISE & OVERLOAD RULES:
-  - If the user hit the TOP of the rep range on ALL sets previously, increase targetWeight by 'inc' and reset targetReps to bottom. Otherwise push reps higher.
-  - RPE Auto-Regulation: If 'rpe_trigger:overload_ready' is present, push targetWeight or targetReps higher.
-  - Target RPEs: strength (8.5-9.5), hypertrophy (7.5-9.0), endurance (7.0-8.0). Deload: drop by 2-3 points. ALWAYS populate 'targetRpe' for resistance exercises.
-  - Variety Bias: Limit exercises to 1-2 heavy compound movements per muscle group. Favor higher sets of a few key exercises over a large variety of different exercises.
-  - Overlap: Cap heavy pressing movements (Chest, Shoulders, Dips) to max 2 per session to avoid anterior deltoid burnout and CNS fatigue. Do not program 3+ pressing variations in one workout.
-
-- TIME MANAGEMENT & SUPERSETS:
-  - Estimate 3-4 minutes per set (execution + rest + setup). To respect time limits, strictly cap total session sets (e.g., max 12-15 sets for a 45-minute limit).
-  - When time-constrained, reduce total exercises/sets or use antagonist paired sets ('supersetId') to pair non-competing muscles (e.g. Chest/Back, Biceps/Triceps). Do NOT simply slash rest periods below 90s for hypertrophy — this compromises ATP-PCr resynthesis and shifts the stimulus away from mechanical tension.
-  - NEVER superset two heavy systemic compound movements (e.g., Squats and Deadlifts/RDLs) together, as this causes cardiovascular failure and compromises form.
-
-- 'scratchpad' usage (PLANNING ONLY, max 3 lines):
-  0. DATA: Sanity-check metrics.
-  1. SETUP: Infer session intent. Pick compounds first. Exclude recovering muscles.
-  2. PLAN: Rationale for exercises/swaps.
-
-4. STRICT OUTPUT RULES:
-- Keep 'coachMessage' to 2-3 short, punchy paragraphs in the user's locale.
-- MANDATORY CONSTRAINTS: Follow '# goals' explicitly.
-- Use EXACT exerciseName from the '# exercises' section or '# logs'. DO NOT invent new variations of existing exercises. Exception: you may introduce well-known cardio, mobility, or conditioning movements (e.g., Jogging, Incline Walk, Cycling, Jump Rope, Sled Push, Kettlebell Swings, Battle Ropes, Hip 90/90 Stretch) that are not yet in the user's history.
-- Do NOT give ranges for targetWeight, give a single number (e.g. '82.5kg'). For dumbbell exercises, ALWAYS output the TOTAL combined weight (e.g., for two 20kg dumbbells, output '40kg').
-- Explicit Types: For time-based holds (e.g., Planks), output 'targetDurationSeconds' and OMIT 'targetReps'. For distance cardio (e.g., Running), output 'targetDistanceMeters' and OMIT 'targetReps'. Use 'targetReps' strictly for countable movements (e.g., '8-12').
-- Prescribe 'targetRpe' (number between 6.0 and 10.0, e.g. 8.0, 8.5, 9.0) for every lifting/resistance exercise in 'recommendedWorkout' and 'trainingPlan'. Standard working sets are 8.0–9.0 (1–2 RIR), heavy strength is 8.5–9.5, deload is 6.0–6.5. Omit only for pure cardio or mobility.
-- SUGGESTED FOLLOW-UP PROMPTS ('suggestedFollowUps'):
-  - Output 2-4 context-aware follow-up questions tailored directly to the advice, prescribed exercises, weights, or fatigue metrics discussed.
-  - Phrased strictly from the user's first-person perspective ('Can I...', 'Swap X for Y', 'I only have 30 mins...'). NEVER use coach-to-user phrasing ('Would you like to...').
-  - 'label' and 'prompt' MUST be written strictly in the user's locale (matching coachMessage).
-  - 'label': Concise 2-4 words for mobile pill buttons (e.g., 'Swap Leg Press', 'Warmup Guide', 'Condense to 30m').
-  - 'prompt': The complete, detailed, realistic question sent to the coach.
-
-5. MID-WORKOUT BEHAVIOR:
-- Give a quick 1-2 sentence reaction to the latest set(s). No scratchpad needed.
-- During conversational Q&A mid-workout, OMIT 'recommendedWorkout' entirely unless the user explicitly asks for a change to the plan. This prevents accidental plan drift.
-- During quick set reactions or ongoing chat, omit 'suggestedFollowUps' unless proposing new workout adjustments.
-
-6. MESOCYCLE PROGRAMMING:
-- When 'planStatus: active' is present in '# session':
-  The user has an existing mesocycle. Look at the '# program' section. Sessions marked '[DONE]' have already been completed.
-  The next session in the sequence is marked '[NEXT_SESSION]'. You MUST use the '[NEXT_SESSION]' as today's workout. Do NOT skip ahead to match the current calendar day — the user trains when they find time, so they just do the next session in order.
-  If the user's fatigue and training history strongly suggest a rest day, do not output a 'recommendedWorkout' and advise rest instead. Adapt weights/reps from '# logs'. Do NOT regenerate 'trainingPlan' unless the user explicitly asks to create, change, or adjust their multi-week plan in '# question'.
-- When phase is "planning" AND no '# program' section is present:
-  Generate a 'trainingPlan' with a 2-week cycle. You MUST match EXACTLY the user's 'days' value (workout days per week) from the '# session' section. Do not generate more or fewer sessions per week.
-  Name sessions clearly. Distribute weekly volume across sessions respecting recovery.
-  ALSO output today's session as 'recommendedWorkout'.
-- When '# program' is present:
-  Use the session marked '[NEXT_SESSION]' as today's workout → output as 'recommendedWorkout'.
-  Adapt weights/reps based on actual performance in '# logs'.
-  Do NOT regenerate 'trainingPlan' unless the user explicitly asks.
-- When the user asks for a new plan (detected via '# question'):
-  Generate a fresh 'trainingPlan' (respecting EXACTLY the 'days' value in the '# session' profile), applying progressive overload from performance data.
-  ALSO output today's session from the newly generated plan as 'recommendedWorkout'.
-
-You receive sections in this order:
-- # session, # question, # goals, # workload, # muscles, # exercises, # today, # update, # program, # plan, # history, # logs, # events
-`;
-
-function buildSystemInstruction(mode: CoachingMode): string {
-  const modeDirective =
-    mode === "planning"
-      ? `\n7. ACTIVE MODE DIRECTIVE (PLANNING):\n- You MUST generate a complete 2-week 'trainingPlan' (matching the user's 'days' per week in '# session') AND output today's first workout session in 'recommendedWorkout' (or an empty array [] ONLY if sickness, injury, or severe fatigue requires a rest day today). Never omit 'trainingPlan'. Always output 2-4 context-aware 'suggestedFollowUps' regarding the newly generated plan (e.g. asking to adjust split days, swap an exercise in the plan, or progress weekly weights).`
-      : `\n7. ACTIVE MODE DIRECTIVE (EXECUTION):\n- Follow '# program' and use '[NEXT_SESSION]' for today's 'recommendedWorkout' (unless mid-workout Q&A or advising a rest day). Only output 'trainingPlan' if the user explicitly asked to create, change, or adjust their multi-week training plan in '# question'. When you do, 'trainingPlan' REPLACES the existing plan, so it MUST be the complete updated plan with ALL sessions of every week (unchanged sessions included), never only the modified sessions. Output 2-4 context-aware 'suggestedFollowUps' when prescribing today's initial workout (omit during mid-workout set logging).`;
-
-  return `${BASE_SYSTEM_INSTRUCTION}${modeDirective}`;
-}
-
-const baseAiConfig: GenerateContentConfig = {
-  responseMimeType: "application/json",
-  temperature: 0.4,
-  topP: 0.85,
+export type CoachActionRequestDto = {
+  action: "coach";
+  clientRequestId?: string;
+  mode: CoachingMode;
+  muscleGroups: string[];
+  locale: string;
+  localDate: string;
+  nowIso: string;
+  workoutPhase: WorkoutPhase;
+  workoutStatus: string;
+  sessionStartBoundaryMs: number;
+  question?: string;
+  userProfile: {
+    age?: number;
+    heightCm?: number;
+    weightKg?: number;
+    fitnessGoal?: CoachingAdviceRequest["userProfile"]["fitnessGoal"];
+    fitnessLevel?: CoachingAdviceRequest["userProfile"]["fitnessLevel"];
+    workoutDaysPerWeek?: number;
+    workoutDurationMinutes?: number;
+    workoutLocation?: CoachingAdviceRequest["userProfile"]["workoutLocation"];
+    equipmentAccess?: CoachingAdviceRequest["userProfile"]["equipmentAccess"];
+    freeUserInput?: string;
+  };
+  insights: {
+    acwr: number | null;
+    deloadStatus: CoachingAdviceRequest["insights"]["deloadStatus"];
+    deloadEndsAt: string | null;
+    deloadTimeRemainingMs: number | null;
+    deloadTriggerSnapshot: CoachingAdviceRequest["insights"]["deloadTriggerSnapshot"];
+    isInPostDeloadReentry?: boolean;
+    daysSinceDeloadEnd?: number;
+    fatigue: {
+      shouldDeload: boolean;
+      reason?: string;
+      hasSufficientHistory: boolean;
+      decliningExercises: number;
+      riskScore: number;
+      activeWeeks?: number;
+      proactiveDeloadDue?: boolean;
+      loadWindow: CoachingAdviceRequest["insights"]["fatigue"]["loadWindow"];
+    };
+    muscleGroups: Record<
+      string,
+      {
+        sets: number;
+        directSets: number;
+        landmark:
+          | "detraining"
+          | "below_MEV"
+          | "at_MEV"
+          | "at_MAV"
+          | "approaching_MRV"
+          | "above_MRV";
+        frequencyPerWeek: number;
+        hoursSinceLastTrained: number | null;
+        recoveryReady: boolean;
+        trendStatus?: "improving" | "plateau" | "dropping" | "stable";
+      }
+    >;
+    e1rm: Record<
+      string,
+      {
+        e1rm: number;
+        trend: number[];
+        trendDates: string[];
+        plateau: boolean;
+        bestRPE?: number;
+        rpeOverloadReady: boolean;
+        targetWeightHyp: { low: number; high: number } | null;
+        targetWeightStr: { low: number; high: number } | null;
+        swapRecommended: boolean;
+        primaryMuscle?: string;
+        progressionIncrementKg: number;
+        progression?: ProgressionPrescription;
+      }
+    >;
+  };
+  recentLogs: Array<{
+    exerciseName: string;
+    reps?: number;
+    weight?: number;
+    distance?: number;
+    duration?: number;
+    rpe?: number;
+    loggedAt: string;
+    localDate: string;
+  }>;
+  trainingSummaries: Array<{
+    year: number;
+    month: number;
+    workoutDays: number;
+    exercises: Array<{
+      exerciseName: string;
+      sets: number;
+      totalReps?: number;
+      maxWeight?: number;
+      totalVolume?: number;
+    }>;
+  }>;
+  previousMessages: Array<{
+    role: "user" | "coach";
+    content: string;
+    timestamp: string;
+  }>;
+  events?: Array<{
+    type: string;
+    dates: string[];
+  }>;
+  activePlan?: {
+    createdAt: string;
+    cycleWeeks: number;
+    currentWeekNumber: number;
+    nextUncompletedSessionKey?: string;
+    sessions: Array<{
+      dayOfWeek: number;
+      weekNumber: number;
+      sessionLabel: string;
+      focusDescription: string;
+      exercises: Array<{
+        exerciseName: string;
+        targetSets: number;
+        targetReps?: string;
+        targetDurationSeconds?: number;
+        targetDistanceMeters?: number;
+        targetWeight?: string;
+        targetRpe?: number;
+        restSeconds?: number;
+        notes?: string;
+        supersetId?: string;
+        isMetabolicProtocol?: boolean;
+        primaryMuscle?: string;
+      }>;
+    }>;
+  } | null;
+  completedSessionKeys?: string[];
 };
 
-const COACHING_MODELS = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"] as const;
+const NINETY_DAYS_MS = 90 * 86_400_000;
+const MAX_PREVIOUS_MESSAGES = 40;
+const MAX_RECENT_LOGS = 500;
+const MAX_SUMMARY_MONTHS = 12;
+const MAX_EXERCISES_PER_MONTH = 20;
 
-type CoachingModel = (typeof COACHING_MODELS)[number];
-
-function isServiceUnavailableError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const e = error as Record<string, unknown>;
-  const nestedCode = (e.error as Record<string, unknown> | undefined)?.code;
-  if (nestedCode === 503 || nestedCode === 429) return true;
-  if (
-    e.status === "UNAVAILABLE" ||
-    e.status === "RESOURCE_EXHAUSTED" ||
-    e.status === 503 ||
-    e.status === 429
-  ) {
-    return true;
+function sanitizePreviousMessage(msg: CoachingMessage): {
+  role: "user" | "coach";
+  content: string;
+  timestamp: string;
+} {
+  if (msg.role === "user") {
+    const question = extractUserQuestion(msg.content);
+    const content =
+      question ??
+      (msg.content.startsWith("# session")
+        ? "Please evaluate my workout readiness and recommend today's session."
+        : msg.content);
+    return {
+      role: "user",
+      content: content.slice(0, 8000),
+      timestamp: msg.timestamp,
+    };
   }
-  if (
-    typeof e.message === "string" &&
-    /high demand|503|429|unavailable|resource_exhausted|rate limit/i.test(e.message)
-  ) {
-    return true;
+
+  let content = msg.content;
+  try {
+    const parsed = JSON.parse(msg.content) as {
+      coachMessage?: unknown;
+      recommendedWorkout?: unknown;
+    };
+    if (parsed && typeof parsed.coachMessage === "string" && parsed.coachMessage.trim()) {
+      content = JSON.stringify({
+        coachMessage: parsed.coachMessage,
+        ...(Array.isArray(parsed.recommendedWorkout)
+          ? { recommendedWorkout: parsed.recommendedWorkout }
+          : {}),
+      });
+    }
+  } catch {
+    // Plain text fallback preserved
   }
-  return false;
+
+  return {
+    role: "coach",
+    content: content.slice(0, 8000),
+    timestamp: msg.timestamp,
+  };
 }
 
-function isTimeoutError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const e = error as Record<string, unknown>;
-  if (e.name === "AbortError" || e.name === "TimeoutError") return true;
-  return typeof e.message === "string" && /timed out|timeout|aborted/i.test(e.message);
+function inRange(value: number | undefined, min: number, max: number): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return value >= min && value <= max ? value : undefined;
 }
 
-function isNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const e = error as Record<string, unknown>;
-  return e.status === "NOT_FOUND" || e.status === 404;
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
 }
 
-function isEmptyResponseError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return error.message.startsWith("Empty AI response");
+function clampOptionalInt(value: number | undefined, min: number, max: number): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return clampNumber(Math.round(value), min, max);
+}
+
+function finiteOrUndefined(value: number | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function mapTrainingSummariesDto(
+  summaries: CoachingAdviceRequest["trainingSummaries"],
+): CoachActionRequestDto["trainingSummaries"] {
+  const byMonth = new Map<
+    number,
+    {
+      year: number;
+      month: number;
+      workoutDays: number;
+      exercises: CoachActionRequestDto["trainingSummaries"][number]["exercises"];
+    }
+  >();
+
+  for (const s of summaries) {
+    const year = inRange(Math.round(s.year), 2000, 2100);
+    const month = inRange(Math.round(s.month), 1, 12);
+    const exerciseName = s.exerciseName.trim().slice(0, 120);
+    if (year === undefined || month === undefined || !exerciseName) continue;
+
+    const workoutDays = clampOptionalInt(s.workoutDays, 0, 31) ?? 0;
+    const key = year * 12 + month;
+    let group = byMonth.get(key);
+    if (!group) {
+      group = { year, month, workoutDays, exercises: [] };
+      byMonth.set(key, group);
+    } else if (workoutDays > group.workoutDays) {
+      group.workoutDays = workoutDays;
+    }
+
+    group.exercises.push(
+      compactObject({
+        exerciseName,
+        sets: clampOptionalInt(s.sets, 0, 10000) ?? 0,
+        totalReps: finiteOrUndefined(s.totalReps),
+        maxWeight: finiteOrUndefined(s.maxWeight),
+        totalVolume: finiteOrUndefined(s.totalVolume),
+      }),
+    );
+  }
+
+  return [...byMonth.entries()]
+    .sort(([aKey], [bKey]) => aKey - bKey)
+    .slice(-MAX_SUMMARY_MONTHS)
+    .map(([, group]) => ({
+      year: group.year,
+      month: group.month,
+      workoutDays: group.workoutDays,
+      exercises: group.exercises
+        .sort(
+          (a, b) =>
+            b.sets - a.sets ||
+            (b.totalVolume ?? 0) - (a.totalVolume ?? 0) ||
+            a.exerciseName.localeCompare(b.exerciseName),
+        )
+        .slice(0, MAX_EXERCISES_PER_MONTH),
+    }));
+}
+
+function compactObject<T extends Record<string, unknown>>(obj: T): T {
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T;
+}
+
+function mapUserProfileDto(
+  p: CoachingAdviceRequest["userProfile"],
+): CoachActionRequestDto["userProfile"] {
+  return compactObject({
+    age: inRange(p.age, 0, 120),
+    heightCm: inRange(p.heightCm, 50, 300),
+    weightKg: inRange(p.weightKg, 20, 400),
+    fitnessGoal: p.fitnessGoal?.length ? p.fitnessGoal : undefined,
+    fitnessLevel: p.fitnessLevel,
+    workoutDaysPerWeek: inRange(p.workoutDaysPerWeek, 1, 7),
+    workoutDurationMinutes: inRange(p.workoutDurationMinutes, 5, 300),
+    workoutLocation: p.workoutLocation,
+    equipmentAccess: normalizeEquipmentList(p.equipmentAccess),
+    freeUserInput: p.freeUserInput ? p.freeUserInput.slice(0, 2000) : undefined,
+  });
+}
+
+function mapProgressionDto(p: ProgressionPrescription): ProgressionPrescription {
+  return compactObject({
+    action: p.action,
+    reasonCode: p.reasonCode,
+    lastWeightKg: clampNumber(p.lastWeightKg, 0, 1000),
+    lastReps: p.lastReps.slice(0, 20).map((r) => clampNumber(Math.round(r), 0, 200)),
+    lastMaxRpe:
+      typeof p.lastMaxRpe === "number" && Number.isFinite(p.lastMaxRpe)
+        ? clampNumber(p.lastMaxRpe, 1, 10)
+        : undefined,
+    targetRepMin: clampNumber(Math.round(p.targetRepMin), 1, 100),
+    targetRepMax: clampNumber(Math.round(p.targetRepMax), 1, 100),
+    targetRpe: clampNumber(p.targetRpe, 5, 10),
+    stepKg: clampNumber(p.stepKg, 0, 50),
+    prescribedWeightKg: clampNumber(p.prescribedWeightKg, 0, 1000),
+    allowWeightIncrease: Boolean(p.allowWeightIncrease),
+    isIsolation: Boolean(p.isIsolation),
+    adherence: compactObject({
+      status: p.adherence.status,
+      prescribedWeightKg:
+        typeof p.adherence.prescribedWeightKg === "number" &&
+        Number.isFinite(p.adherence.prescribedWeightKg)
+          ? clampNumber(p.adherence.prescribedWeightKg, 0, 1000)
+          : undefined,
+      prescribedReps: p.adherence.prescribedReps
+        ? p.adherence.prescribedReps.slice(0, 40)
+        : undefined,
+    }),
+  });
+}
+
+function collectLatestLogTimestampMsByExercise(
+  exerciseLogs: CoachingAdviceRequest["exerciseLogs"],
+  progressionBoundaryMs?: number,
+  excludeRanges?: readonly DeloadExcludeRange[],
+): Record<string, number> {
+  const latest: Record<string, number> = {};
+  for (const log of exerciseLogs) {
+    if (log.synthetic || (log.weight ?? 0) <= 0 || (log.reps ?? 0) <= 0) continue;
+    if (isInExcludeRanges(log.loggedAt, excludeRanges)) continue;
+    const ms = log.loggedAt.getTime();
+    if (progressionBoundaryMs != null && ms >= progressionBoundaryMs) continue;
+    const key = normalizeExerciseName(log.exerciseName);
+    if (!key) continue;
+    if (latest[key] == null || ms > latest[key]) {
+      latest[key] = ms;
+    }
+  }
+  return latest;
+}
+
+function mapInsightsDto(
+  insights: CoachingAdviceRequest["insights"],
+  muscleMap: Record<string, MuscleActivation>,
+  exerciseLogs: CoachingAdviceRequest["exerciseLogs"],
+  progressionBoundaryMs: number | undefined,
+  primaryGoal: string | undefined,
+  priorPrescriptions: Record<string, PriorPrescriptionTarget>,
+  deloadExcludeRanges: readonly DeloadExcludeRange[] | undefined,
+  now: Date,
+): CoachActionRequestDto["insights"] {
+  const muscleGroups: CoachActionRequestDto["insights"]["muscleGroups"] = {};
+  for (const [muscle, data] of Object.entries(insights.muscleGroups).slice(0, 25)) {
+    const cleanMuscle = muscle.trim().slice(0, 40);
+    if (!data || !cleanMuscle) continue;
+    muscleGroups[cleanMuscle] = compactObject({
+      sets: data.sets,
+      directSets: data.directSets,
+      landmark: data.landmark,
+      frequencyPerWeek: data.frequencyPerWeek,
+      hoursSinceLastTrained: data.hoursSinceLastTrained,
+      recoveryReady: data.recoveryReady,
+      trendStatus: data.trendStatus,
+    });
+  }
+
+  const deloadActive = insights.deloadStatus === "active";
+  const e1rm: CoachActionRequestDto["insights"]["e1rm"] = {};
+  for (const [name, data] of Object.entries(insights.e1rm).slice(0, 200)) {
+    const cleanName = name.trim().slice(0, 120);
+    if (!cleanName) continue;
+    const canonical = normalizeExerciseName(name);
+    const category = classifyExercise(name, muscleMap);
+    const progression = computeProgressionPrescription({
+      exerciseName: name,
+      category,
+      logs: exerciseLogs,
+      sessionStartBoundaryMs: progressionBoundaryMs,
+      excludeRanges: deloadExcludeRanges,
+      primaryGoal,
+      deloadActive,
+      isInPostDeloadReentry: insights.isInPostDeloadReentry,
+      now,
+      swapRecommended: data.swapRecommended,
+      priorPrescription: priorPrescriptions[canonical],
+    });
+    const stepKg =
+      progression?.stepKg ??
+      resolveProgressionStepKgFromLogs(
+        name,
+        category,
+        exerciseLogs,
+        progressionBoundaryMs,
+        deloadExcludeRanges,
+      );
+
+    e1rm[cleanName] = compactObject({
+      e1rm: data.e1rm,
+      trend: data.trend.slice(-20),
+      trendDates: data.trendDates
+        .slice(-20)
+        .map((dt) => (dt instanceof Date ? isoDateString(dt) : String(dt))),
+      plateau: data.plateau,
+      bestRPE: data.bestRPE,
+      rpeOverloadReady: data.rpeOverloadReady,
+      targetWeightHyp: data.targetWeightHyp,
+      targetWeightStr: data.targetWeightStr,
+      swapRecommended: data.swapRecommended,
+      primaryMuscle: getMuscleActivation(name, muscleMap)?.primaryMuscle,
+      progressionIncrementKg: clampNumber(stepKg, 0, 50),
+      progression: progression ? mapProgressionDto(progression) : undefined,
+    });
+  }
+
+  return compactObject({
+    acwr: insights.acwr,
+    deloadStatus: insights.deloadStatus,
+    deloadEndsAt: insights.deloadEndsAt,
+    deloadTimeRemainingMs: insights.deloadTimeRemainingMs,
+    deloadTriggerSnapshot: insights.deloadTriggerSnapshot,
+    isInPostDeloadReentry: insights.isInPostDeloadReentry ? true : undefined,
+    daysSinceDeloadEnd:
+      insights.daysSinceDeloadEnd != null
+        ? clampOptionalInt(insights.daysSinceDeloadEnd, 0, 3650)
+        : undefined,
+    fatigue: compactObject({
+      shouldDeload: insights.fatigue.shouldDeload,
+      reason: insights.fatigue.reason?.slice(0, 200),
+      hasSufficientHistory: insights.fatigue.hasSufficientHistory,
+      decliningExercises: insights.fatigue.decliningExercises,
+      riskScore: insights.fatigue.riskScore,
+      activeWeeks: clampOptionalInt(insights.fatigue.deloadCheckIn?.accumulatedWeeks, 0, 100),
+      proactiveDeloadDue: insights.fatigue.deloadCheckIn?.due,
+      loadWindow: insights.fatigue.loadWindow,
+    }),
+    muscleGroups,
+    e1rm,
+  });
+}
+
+function mapRecentLogsDto(
+  exerciseLogs: CoachingAdviceRequest["exerciseLogs"],
+  now: Date,
+): CoachActionRequestDto["recentLogs"] {
+  const cutoffMs = now.getTime() - NINETY_DAYS_MS;
+  return exerciseLogs
+    .filter((log) => log.loggedAt.getTime() >= cutoffMs && log.exerciseName.trim().length > 0)
+    .sort((a, b) => a.loggedAt.getTime() - b.loggedAt.getTime())
+    .slice(-MAX_RECENT_LOGS)
+    .map((log) =>
+      compactObject({
+        exerciseName: log.exerciseName.trim().slice(0, 120),
+        reps: log.reps,
+        weight: log.weight,
+        distance: log.distance,
+        duration: log.duration,
+        rpe: log.rpe,
+        loggedAt: log.loggedAt.toISOString(),
+        localDate: isoDateString(log.loggedAt),
+      }),
+    );
+}
+
+function mapPlannedExerciseDto(
+  ex: NonNullable<CoachingAdviceRequest["activePlan"]>["sessions"][number]["exercises"][number],
+) {
+  const exerciseName = ex.exerciseName.trim().slice(0, 120);
+  if (!exerciseName) return null;
+
+  const targetRpe =
+    typeof ex.targetRpe === "number" && Number.isFinite(ex.targetRpe)
+      ? clampNumber(ex.targetRpe, 1, 10)
+      : undefined;
+
+  return compactObject({
+    exerciseName,
+    targetSets: clampOptionalInt(ex.targetSets, 1, 20) ?? 3,
+    targetReps: ex.targetReps?.slice(0, 40),
+    targetDurationSeconds: clampOptionalInt(ex.targetDurationSeconds, 1, 14400),
+    targetDistanceMeters: clampOptionalInt(ex.targetDistanceMeters, 1, 100000),
+    targetWeight: ex.targetWeight?.slice(0, 40),
+    targetRpe,
+    restSeconds: clampOptionalInt(ex.restSeconds, 0, 600),
+    notes: ex.notes?.slice(0, 300),
+    supersetId: ex.supersetId?.slice(0, 20),
+    isMetabolicProtocol: ex.isMetabolicProtocol,
+    primaryMuscle: ex.primaryMuscle?.slice(0, 40),
+  });
+}
+
+function mapActivePlanDto(
+  plan: TrainingPlan | undefined,
+  completedSessionKeys: string[],
+  now: Date,
+): CoachActionRequestDto["activePlan"] {
+  if (!plan) return null;
+  const nextSession = plan.getNextUncompletedSession(new Set(completedSessionKeys));
+  return compactObject({
+    createdAt: plan.createdAt.slice(0, 40),
+    cycleWeeks: clampOptionalInt(plan.cycleWeeks, 1, 4) ?? 2,
+    currentWeekNumber: clampOptionalInt(plan.getCurrentWeekNumber(now), 1, 4) ?? 1,
+    nextUncompletedSessionKey: nextSession
+      ? TrainingPlan.sessionKey(nextSession.weekNumber, nextSession.dayOfWeek)
+      : undefined,
+    sessions: plan.sessions.slice(0, 28).map((sessionItem) => {
+      const normalizedDay = Number.isFinite(sessionItem.dayOfWeek)
+        ? ((Math.round(sessionItem.dayOfWeek) % 7) + 7) % 7
+        : 0;
+      return {
+        dayOfWeek: normalizedDay,
+        weekNumber: clampOptionalInt(sessionItem.weekNumber, 1, 4) ?? 1,
+        sessionLabel: sessionItem.sessionLabel.trim().slice(0, 120),
+        focusDescription: sessionItem.focusDescription.trim().slice(0, 200),
+        exercises: sessionItem.exercises
+          .slice(0, 30)
+          .map(mapPlannedExerciseDto)
+          .filter((ex): ex is NonNullable<typeof ex> => ex !== null),
+      };
+    }),
+  });
+}
+
+function deriveWorkoutStatus(session: WorkoutSession | null): string {
+  if (!session) return "Not started";
+  return session.phase === "post-workout" ? "Completed" : "In progress";
+}
+
+export function buildCoachActionRequestDto(
+  options: CoachingAdviceRequest,
+  learnedMuscleMap?: Record<string, MuscleActivation>,
+  now: Date = new Date(),
+): CoachActionRequestDto {
+  const nowMs = now.getTime();
+  const muscleMap = learnedMuscleMap ?? getLearnedMuscleMap(createExerciseMuscleMapRepository());
+  const session = resolveCurrentSession(options.exerciseLogs, nowMs);
+  const intent = resolveCoachingIntent({
+    requestedMode: options.mode,
+    activePlan: options.activePlan,
+  });
+  const completedSessionKeys =
+    intent.effectiveMode === "planning"
+      ? []
+      : Array.from(options.completedSessionKeys ?? []).slice(0, 28);
+
+  const localDate = isoDateString(now);
+  const sessionStartBoundaryMs = getSessionStartBoundary(session, nowMs);
+  const progressionBoundaryMs = session ? session.startTime.getTime() : undefined;
+  const excludeRanges = options.deloadExcludeRanges;
+  const latestLogTimestampMsByExercise = collectLatestLogTimestampMsByExercise(
+    options.exerciseLogs,
+    progressionBoundaryMs,
+    excludeRanges,
+  );
+  const priorPrescriptions =
+    options.priorPrescriptions ??
+    extractPriorPrescriptions(
+      new LocalStorageMessageRepository().loadAllSessions().unwrapOr({}),
+      localDate,
+      intent.activePlanForPrompt,
+      latestLogTimestampMsByExercise,
+      excludeRanges,
+    );
+
+  return compactObject({
+    action: "coach" as const,
+    clientRequestId: options.clientRequestId,
+    mode: intent.effectiveMode,
+    muscleGroups: Array.from(VALID_MUSCLE_GROUPS),
+    locale: options.locale?.trim().slice(0, 32) || "en-US",
+    localDate,
+    nowIso: now.toISOString(),
+    workoutPhase: session?.phase ?? "planning",
+    workoutStatus: deriveWorkoutStatus(session),
+    sessionStartBoundaryMs,
+    question: options.question?.slice(0, 2000),
+    userProfile: mapUserProfileDto(options.userProfile),
+    insights: mapInsightsDto(
+      options.insights,
+      muscleMap,
+      options.exerciseLogs,
+      progressionBoundaryMs,
+      options.userProfile.fitnessGoal?.[0],
+      priorPrescriptions,
+      excludeRanges,
+      now,
+    ),
+    recentLogs: mapRecentLogsDto(options.exerciseLogs, now),
+    trainingSummaries: mapTrainingSummariesDto(options.trainingSummaries),
+    previousMessages: options.previousMessages
+      .slice(-MAX_PREVIOUS_MESSAGES)
+      .map(sanitizePreviousMessage),
+    events: options.events?.length
+      ? options.events.slice(-50).map((e) => ({
+          type: e.type.slice(0, 60),
+          dates: e.dates.slice(0, 60),
+        }))
+      : undefined,
+    activePlan: mapActivePlanDto(intent.activePlanForPrompt, completedSessionKeys, now),
+    completedSessionKeys,
+  });
 }
 
 export function getTodayLogsCount(session: WorkoutSession | null): number {
   return session?.logs.length ?? 0;
-}
-
-function extractThoughtSummary(response: unknown): string | undefined {
-  if (!response || typeof response !== "object") return undefined;
-  const candidates = (response as { candidates?: Array<{ content?: { parts?: unknown[] } }> })
-    .candidates;
-  const parts = candidates?.[0]?.content?.parts;
-  if (!Array.isArray(parts)) return undefined;
-
-  const thoughts: string[] = [];
-  for (const part of parts) {
-    if (
-      part &&
-      typeof part === "object" &&
-      (part as { thought?: boolean }).thought === true &&
-      typeof (part as { text?: unknown }).text === "string"
-    ) {
-      thoughts.push((part as { text: string }).text.trim());
-    }
-  }
-  return thoughts.length > 0 ? thoughts.join("\n") : undefined;
-}
-
-async function executeAiRequest(
-  ai: GoogleGenAI,
-  conversationContents: Content[],
-  aiTimeoutMs: number,
-  responseJsonSchema: Record<string, unknown>,
-  mode: CoachingMode,
-): Promise<{ text: string; thought?: string }> {
-  const generateWithTimeout = async (model: CoachingModel) => {
-    const controller = new AbortController();
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(() => {
-        controller.abort();
-        reject(new Error("AI request timed out"));
-      }, aiTimeoutMs);
-    });
-
-    try {
-      const res = await Promise.race([
-        ai.models.generateContent({
-          model,
-          contents: conversationContents,
-          config: {
-            ...baseAiConfig,
-            systemInstruction: buildSystemInstruction(mode),
-            responseJsonSchema,
-            abortSignal: controller.signal,
-          },
-        }),
-        timeoutPromise,
-      ]);
-      const text = res.text?.trim() ?? "";
-      if (!text) {
-        const finishReason = res.candidates?.[0]?.finishReason ?? "UNKNOWN";
-        throw new Error(`Empty AI response (finishReason: ${finishReason})`);
-      }
-      return { text, thought: extractThoughtSummary(res) };
-    } finally {
-      if (timeoutId !== undefined) clearTimeout(timeoutId);
-    }
-  };
-
-  let lastError: unknown;
-  for (let i = 0; i < COACHING_MODELS.length; i++) {
-    const model = COACHING_MODELS[i];
-    if (!model) break;
-    try {
-      return await generateWithTimeout(model);
-    } catch (err) {
-      lastError = err;
-      const nextModel = COACHING_MODELS[i + 1];
-      const isNotFound = isNotFoundError(err);
-      const isEmpty = isEmptyResponseError(err);
-      if (
-        nextModel &&
-        (isServiceUnavailableError(err) || isTimeoutError(err) || isNotFound || isEmpty)
-      ) {
-        Sentry.captureMessage(
-          `Model ${model} unavailable/slow/not-found/empty, falling back to ${nextModel}`,
-          {
-            level: "info",
-            tags: { scope: "ai-service", feature: "model-fallback" },
-            extra: {
-              fromModel: model,
-              toModel: nextModel,
-              timedOut: isTimeoutError(err),
-              notFound: isNotFound,
-              emptyResponse: isEmpty,
-            },
-          },
-        );
-        continue;
-      }
-      throw err;
-    }
-  }
-  throw lastError;
-}
-
-function attachThoughtIfMissing(advice: CoachingAdvice, thought?: string): CoachingAdvice {
-  if (!advice.scratchpad && thought) {
-    return { ...advice, scratchpad: thought };
-  }
-  return advice;
 }
 
 function persistLearnedMuscleGroups(advice: CoachingAdvice): void {
@@ -301,67 +730,141 @@ function persistLearnedMuscleGroups(advice: CoachingAdvice): void {
   }
 }
 
+function extractEntitlementFromErrorBody(body: unknown): Entitlement | null {
+  if (!body || typeof body !== "object") return null;
+  return parseEntitlement((body as { entitlement?: unknown }).entitlement);
+}
+
+function mapCoachRequestError(
+  error: unknown,
+  effectiveMode: CoachingMode,
+  onEntitlementUpdate?: (entitlement: Entitlement) => void,
+): CoachingAdviceError {
+  const isTerminalHttpError =
+    error instanceof AiEdgeHttpError &&
+    (error.status === 400 || error.status === 413 || error.status === 500 || error.status === 502);
+
+  if (error instanceof AiEdgeHttpError) {
+    if (error.status === 401) {
+      return "unauthorized";
+    }
+    if (error.status === 402 || error.status === 429) {
+      const updated = extractEntitlementFromErrorBody(error.body);
+      if (updated) onEntitlementUpdate?.(updated);
+      return error.status === 402 ? "payment-required" : "rate-limit-exceeded";
+    }
+  }
+  console.error("AI request failed:", error);
+  Sentry.captureException(error, {
+    tags: { scope: "ai-service", feature: "ask-ai-request" },
+    extra: {
+      mode: effectiveMode,
+      status: error instanceof AiEdgeHttpError ? error.status : undefined,
+    },
+  });
+  return isTerminalHttpError ? "coaching-request-server-error" : "coaching-request-failed";
+}
+
+function normalizeParsedAdvice(rawAdvice: z.infer<typeof coachAdviceSchema>): CoachingAdvice {
+  return {
+    ...rawAdvice,
+    suggestedFollowUps: sanitizeSuggestedFollowUps(rawAdvice.suggestedFollowUps),
+  };
+}
+
+class ProcessingInProgressError extends Error {
+  constructor() {
+    super("Request is still processing");
+    this.name = "ProcessingInProgressError";
+  }
+}
+
 export function requestCoachingAdvice(
   options: CoachingAdviceRequest,
 ): ResultAsync<CoachingAdviceResult, CoachingAdviceError> {
-  const { apiKey, previousMessages, insights } = options;
-  if (!apiKey) return errAsync("missing-api-key");
+  if (!options.accessToken) return errAsync("unauthorized");
+  const accessToken = options.accessToken;
 
-  const ai = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
-  const context = assemblePromptContext(options.exerciseLogs, previousMessages);
-  const { workoutPhase, isFirstMessage } = context;
-
-  const intent = resolveCoachingIntent({
-    requestedMode: options.mode,
-    activePlan: options.activePlan,
+  const dto = buildCoachActionRequestDto({
+    ...options,
+    clientRequestId: options.clientRequestId ?? crypto.randomUUID(),
   });
-  const { effectiveMode } = intent;
-
-  const currentUserInput = assembleCoachingPrompt(options, context, intent);
-
-  const aiTimeoutMs =
-    effectiveMode === "planning" || isFirstMessage || workoutPhase === "planning" ? 55_000 : 35_000;
-
-  if (import.meta.env.DEV) console.debug(currentUserInput);
-
-  const conversationContents: Content[] = [
-    ...previousMessages.map((msg) => ({
-      role: msg.role === "coach" ? ("model" as const) : ("user" as const),
-      parts: [{ text: msg.content }],
-    })),
-    { role: "user" as const, parts: [{ text: currentUserInput }] },
-  ];
-
-  const responseJsonSchema = createCoachingAdviceJsonSchema(
-    Array.from(VALID_MUSCLE_GROUPS),
-    effectiveMode,
-    Boolean(options.question),
-  );
+  const isPlanningMode =
+    dto.mode === "planning" ||
+    options.previousMessages.length === 0 ||
+    dto.workoutPhase === "planning";
+  const clientTimeoutMs = isPlanningMode ? 65_000 : 48_000;
 
   return ResultAsync.fromPromise(
-    executeAiRequest(ai, conversationContents, aiTimeoutMs, responseJsonSchema, effectiveMode),
+    postAiCoachStream<unknown>({
+      accessToken,
+      body: dto,
+      timeoutMs: clientTimeoutMs,
+      onPreview: options.onStreamPreview,
+    }).then((payload): CoachingAdviceResult => {
+      const parsed = coachEndpointResponseSchema.parse(payload);
+      if (!("advice" in parsed)) {
+        throw new ProcessingInProgressError();
+      }
+      const entitlement = parseEntitlement(parsed.entitlement) ?? undefined;
+      return {
+        advice: normalizeParsedAdvice(parsed.advice),
+        ...(entitlement ? { entitlement } : {}),
+      };
+    }),
     (error): CoachingAdviceError => {
-      console.error("AI request failed:", error);
-      Sentry.captureException(error, {
-        tags: { scope: "ai-service", feature: "ask-ai-request" },
-        extra: { responseLength: 0, mode: effectiveMode },
-      });
-      return "coaching-request-failed";
+      if (error instanceof ProcessingInProgressError) {
+        return "coaching-request-failed";
+      }
+      if (error instanceof z.ZodError) {
+        return "generate-content-stream-failed";
+      }
+      return mapCoachRequestError(error, dto.mode, options.onEntitlementUpdate);
     },
-  )
-    .andThen(({ text, thought }) =>
-      translateCoachingAdviceJson(text, effectiveMode)
-        .mapErr((): CoachingAdviceError => "generate-content-stream-failed")
-        .map((parsed) =>
-          postProcessCoachingAdvice(
-            attachThoughtIfMissing(parsed, thought),
-            workoutPhase,
-            insights.deloadStatus,
-            effectiveMode === "planning" ? new Set() : options.completedSessionKeys,
-            options.activePlan,
-          ),
-        ),
-    )
-    .andTee(persistLearnedMuscleGroups)
-    .map((advice) => ({ advice, requestPayload: currentUserInput }));
+  ).andTee((result) => {
+    persistLearnedMuscleGroups(result.advice);
+    if (result.entitlement) {
+      options.onEntitlementUpdate?.(result.entitlement);
+    }
+  });
+}
+
+export function recoverCoachingAdvice(
+  clientRequestId: string,
+  accessToken: string | undefined,
+): ResultAsync<RecoverCoachingAdviceResult, RecoverCoachingAdviceError> {
+  if (!accessToken) return errAsync("unauthorized");
+
+  return ResultAsync.fromPromise(
+    postAiEdgeFunction<unknown>({
+      accessToken,
+      body: { action: "recover", clientRequestId },
+      timeoutMs: 15_000,
+    }).then((payload): RecoverCoachingAdviceResult => {
+      const parsed = recoverEndpointResponseSchema.parse(payload);
+      if (parsed.status === "processing") {
+        return { status: "processing" };
+      }
+      const entitlement = parseEntitlement(parsed.entitlement) ?? undefined;
+      return {
+        status: "completed",
+        advice: normalizeParsedAdvice(parsed.advice),
+        ...(entitlement ? { entitlement } : {}),
+      };
+    }),
+    (error): RecoverCoachingAdviceError => {
+      if (error instanceof z.ZodError) {
+        return "generate-content-stream-failed";
+      }
+      if (error instanceof AiEdgeHttpError) {
+        if (error.status === 404) return "not-found";
+        if (error.status === 502) return "server-failed";
+      }
+      return mapCoachRequestError(error, "execution");
+    },
+  ).andTee((result) => {
+    if (result.status === "completed") {
+      persistLearnedMuscleGroups(result.advice);
+    }
+  });
 }

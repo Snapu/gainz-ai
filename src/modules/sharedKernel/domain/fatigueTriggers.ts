@@ -3,6 +3,10 @@ const FATIGUE_TRIGGER_IDS = [
   "tonnageSpike",
   "performanceDecline",
   "volumeIncreasing",
+  "sustainedHighRpe",
+  "aboveMrv",
+  "accumulatedWeeks",
+  "manual",
 ] as const;
 
 export type FatigueTriggerId = (typeof FATIGUE_TRIGGER_IDS)[number];

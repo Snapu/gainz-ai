@@ -4,6 +4,7 @@ import { storeToRefs } from "pinia";
 import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
+  buildExerciseLogErrorToast,
   type ExerciseLog,
   groupLogsIntoSessions,
   LogExerciseSheet,
@@ -13,6 +14,9 @@ import AppHeader from "@/shared/presentation/components/AppHeader.vue";
 import EmptyState from "@/shared/presentation/components/EmptyState.vue";
 import SessionLogGroup from "@/shared/presentation/components/SessionLogGroup.vue";
 import { useLogSheet } from "@/shared/presentation/composables/useLogSheet";
+import { useToast } from "@/shared/presentation/composables/useToast";
+import { t } from "@/shared/presentation/i18n";
+import { formatSessionDate } from "@/shared/presentation/i18n/formatters";
 
 interface GroupedSession {
   id: string;
@@ -30,6 +34,7 @@ const router = useRouter();
 const logsStore = useExerciseLogsStore();
 const { exerciseLogs } = storeToRefs(logsStore);
 const logSheet = useLogSheet();
+const { toast } = useToast();
 
 const collapsedSessions = ref<Record<string, boolean>>({});
 
@@ -49,7 +54,7 @@ const groupedLogs = computed(() => {
 
     return {
       id: `${session.sessionId}-${session.startTime.getTime()}`,
-      date: session.sessionDate,
+      date: formatSessionDate(session.startTime),
       logs,
       stats: {
         sets: logs.length,
@@ -81,14 +86,31 @@ function toggleSession(id: string) {
 function editLog(log: ExerciseLog) {
   logSheet.openEditLog(log);
 }
+
+async function deleteLog(log: ExerciseLog) {
+  const result = await logsStore.removeExerciseLog(log);
+  result.match(
+    (status) => {
+      if (status === "queued-offline") {
+        toast({
+          title: t("logSheet.deletedOfflineTitle"),
+          description: t("logSheet.deletedOfflineDesc"),
+        });
+      }
+    },
+    (error) => {
+      toast(buildExerciseLogErrorToast("delete", error));
+    },
+  );
+}
 </script>
 
 <template>
-  <div class="min-h-screen bg-background flex flex-col pt-safe">
-    <AppHeader show-back title="Past Sessions" @back="router.back()" />
+  <div class="h-full bg-background flex flex-col overflow-hidden pt-safe">
+    <AppHeader show-back :title="t('pastSessions.title')" class="shrink-0" @back="router.back()" />
 
     <main
-      class="flex-1 w-full max-w-2xl mx-auto px-4 pt-4 pb-28 overflow-y-auto no-scrollbar flex flex-col gap-4"
+      class="flex-1 min-h-0 w-full max-w-2xl mx-auto px-4 pt-4 pb-28 overflow-y-auto overscroll-y-contain no-scrollbar flex flex-col gap-4"
     >
       <SessionLogGroup
         v-for="session in groupedLogs"
@@ -98,15 +120,15 @@ function editLog(log: ExerciseLog) {
         :stats="session.stats"
         :is-collapsed="!!collapsedSessions[session.id]"
         @toggle="toggleSession(session.id)"
-        @delete-log="logsStore.removeExerciseLog"
+        @delete-log="deleteLog"
         @edit-log="editLog"
       />
 
       <EmptyState
         v-if="groupedLogs.length === 0"
         :icon="History"
-        title="No exercises yet."
-        description="Log your first set in the Train tab to see your session history here."
+        :title="t('pastSessions.emptyTitle')"
+        :description="t('pastSessions.emptyDesc')"
       />
     </main>
 

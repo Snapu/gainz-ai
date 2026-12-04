@@ -16,27 +16,28 @@ src/
 ├── main.ts                  # Entry point
 ├── router/                  # Vue Router config
 ├── views/                   # Route-level page views (only import module presentation facades)
-├── shared/presentation/     # Cross-domain UI and composables (NO domain/app/infra imports)
+├── shared/presentation/     # Cross-domain UI, i18n, and composables (NO domain/app/infra imports)
 │   ├── components/ui/       # Base HTML/Reka wrappers (Ui* prefix, stateless)
 │   ├── components/          # Composite/layout components
-│   └── composables/         # Shared Vue composables (e.g., useToast)
-├── modules/                 # Bounded Contexts + architecture.boundaries.test.ts
-│   ├── aiCoach/             # AI workout generation, mesocycle planning, exercise classification
-│   ├── auth/                # Google OAuth & session state
-│   ├── deload/              # Fatigue-driven deload lifecycle & snapshots
-│   ├── events/              # Health/schedule events (sickness, travel, injury)
-│   ├── migration/           # Schema & exercise weight data migrations
-│   ├── platform/            # App-wide infra (Google Sheets, local storage, rest timer, sync)
-│   ├── profile/             # Athlete profile, goals, equipment access, API keys
-│   ├── sharedKernel/        # Cross-domain primitives, muscle groups, leveling
-│   ├── trainingInsights/    # ACWR, e1RM, volume landmarks (MEV/MAV/MRV), fatigue triggers
-│   ├── trainingLogs/        # Workout sessions, set logging, exercise history
-│   └── trainingSummary/     # Aggregated session & weekly training summaries
-│       ├── domain/          # Core business logic & types. NO external, UI, or infra imports.
-│       ├── application/     # Use cases & ports. Imports domain. NO presentation or cross-module infra.
-│       ├── infrastructure/  # External adapters (Sheets, GenAI, LocalStorage). NO presentation imports.
-│       └── presentation/    # Pinia stores, view-model composables, module Vue components.
-└── lib/                     # General utilities (e.g., cn() for Tailwind)
+│   ├── composables/         # Shared Vue composables (e.g., useToast)
+│   ├── i18n/                # Localization setup, locales, and formatters
+│   └── lib/                 # General presentation utilities (cn(), renderMarkdown, legalConsent)
+└── modules/                 # Bounded Contexts + architecture.boundaries.test.ts
+    ├── aiCoach/             # AI workout generation, mesocycle planning, exercise classification
+    ├── auth/                # Google OAuth & session state
+    ├── billing/             # Subscriptions, Stripe checkout/portal, invite codes, entitlements
+    ├── deload/              # Fatigue-driven deload lifecycle & snapshots
+    ├── events/              # Health/schedule events (sickness, travel, injury)
+    ├── platform/            # App-wide infra (Google Sheets, local storage, rest timer, sync)
+    ├── profile/             # Athlete profile, goals, equipment access
+    ├── sharedKernel/        # Cross-domain primitives, muscle groups, leveling
+    ├── trainingInsights/    # ACWR, e1RM, volume landmarks (MEV/MAV/MRV), fatigue triggers
+    ├── trainingLogs/        # Workout sessions, set logging, exercise history
+    └── trainingSummary/     # Aggregated session & weekly training summaries
+        ├── domain/          # Core business logic & types. NO external, UI, or infra imports.
+        ├── application/     # Use cases & ports. Imports domain. NO presentation or cross-module infra.
+        ├── infrastructure/  # External adapters (Sheets, GenAI, LocalStorage). NO presentation imports.
+        └── presentation/    # Pinia stores, view-model composables, module Vue components.
 ```
 
 ### Enforced Boundary Rules (`src/modules/architecture.boundaries.test.ts`)
@@ -92,9 +93,9 @@ Single-context repository layout centered around `GLOSSARY.md` and strict DDD bo
 
 ## Key Integration Points
 
-- **AI (Google GenAI)**:
-  - Infrastructure adapters: `src/modules/aiCoach/infrastructure/requestCoachingAdvice.ts` (`gemini-3.8-flash` with `gemini-2.5-flash` fallback) and `src/modules/aiCoach/infrastructure/classifyExercises.ts`.
-  - Anti-Corruption Layer (ACL): `src/modules/aiCoach/infrastructure/CoachingAdviceTranslator.ts` (Zod validation into `CoachingAdvice` domain model).
+- **AI (Google GenAI via Supabase Edge Function)**:
+  - Infrastructure adapters: `src/modules/aiCoach/infrastructure/requestCoachingAdvice.ts`, `classifyExercises.ts`, and `aiEdgeClient.ts` calling Supabase `ai-coach` Edge Function (server-side `gemini-3.8-flash` with `gemini-2.5-flash` fallback).
+  - Anti-Corruption Layer (ACL): `supabase/functions/ai-coach/schemas.ts` (`aiCoachRequestDtoSchema`, `parseCoachingAdviceResponse`) and `src/modules/aiCoach/infrastructure/requestCoachingAdvice.ts` (`buildCoachActionRequestDto`, `coachEndpointResponseSchema`).
   - Presentation orchestration: `src/modules/aiCoach/presentation/stores/aiOrchestratorStore.ts`, `coachChatStore.ts`, and `trainingPlanStore.ts`.
 - **Google Sheets & Offline Sync**: `src/modules/platform/infrastructure/spreadsheets.ts` (`google-spreadsheet`) and `src/modules/platform/presentation/composables/offlineSyncedStore.ts`. Do NOT leak `google-spreadsheet` outside infrastructure.
 - **Auth**: `src/modules/auth/presentation/stores/authStore.ts` and `src/modules/auth/infrastructure/googleOAuthClient.ts` (`vue3-google-login`).
@@ -162,6 +163,7 @@ Single-context repository layout centered around `GLOSSARY.md` and strict DDD bo
 
 - **Page Shell**: Top-level tab views must use:
   `<main class="flex-1 w-full max-w-2xl mx-auto px-4 pt-4 pb-28 overflow-y-auto no-scrollbar flex flex-col gap-5">`
+  Exception for tab views with a flush-top `UiTelemetryLoader` directly beneath `AppHeader` (`HomeTab`, `PlanTab`, `CoachTab`): `<main>` acts as the full-bleed scroll shell (`flex-1 w-full overflow-y-auto overscroll-y-contain no-scrollbar flex flex-col`) so `UiTelemetryLoader` sits flush against the top/side edges, while an inner content container (`w-full max-w-2xl mx-auto px-4 ...`) holds the padded content.
 - **Header Brand & Titles**: All main tabs (HomeTab, PlanTab, CoachTab, InsightsTab) display the athletic brand hero logo (`<h1 class="text-2xl font-black italic tracking-tighter">Gainz<span class="text-primary">AI</span></h1>`).
 - **Gaps**: `gap-2`, `gap-3`, `gap-4`, `gap-5`, `gap-6` (0.5rem steps). Standard section gap is `gap-5`.
 - **Card Padding**: Standard `p-4` (Hero cards use `p-5`).

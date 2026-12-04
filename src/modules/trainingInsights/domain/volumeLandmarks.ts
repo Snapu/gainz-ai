@@ -1,7 +1,13 @@
-import { VALID_MUSCLE_GROUPS } from "@/modules/sharedKernel/domain";
+import { getLocalDayIndex, VALID_MUSCLE_GROUPS } from "@/modules/sharedKernel/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
+import type { DeloadExcludeRange } from "./deloadPhase";
 import type { ExerciseE1RM } from "./e1rm";
-import { getMuscleActivation, type MuscleActivation, type MuscleGroup } from "./exerciseMuscleMap";
+import {
+  createMuscleActivationResolver,
+  getImputableDeloadDays,
+  type MuscleActivation,
+  type MuscleGroup,
+} from "./exerciseMuscleMap";
 
 /** Volume landmarks relative to MEV/MAV/MRV */
 export type VolumeLandmark =
@@ -18,6 +24,13 @@ export interface VolumeLandmarks {
   mavHigh: number;
   mrv: number;
 }
+
+export interface PersonalLandmarkOverride {
+  personalMAV?: number;
+  personalMRV?: number;
+}
+
+export type MuscleActivationResolver = (exerciseName: string) => MuscleActivation | null;
 
 interface WeeklyVolume {
   muscleGroup: MuscleGroup;
@@ -121,6 +134,43 @@ export const RECOVERY_HOURS: Record<MuscleGroup, number> = {
 };
 
 /**
+ * Resolves effective volume landmarks for a muscle group, applying any
+ * empirically discovered personal MAV/MRV overrides on top of population defaults
+ * while preserving the ordering `mev <= mavLow <= mavHigh <= mrv`.
+ */
+export function resolveVolumeLandmarks(
+  muscleGroup: MuscleGroup,
+  override?: PersonalLandmarkOverride,
+): VolumeLandmarks {
+  const base = VOLUME_LANDMARKS[muscleGroup];
+  if (!override) return base;
+
+  const personalMRV =
+    override.personalMRV !== undefined && override.personalMRV > 0
+      ? override.personalMRV
+      : undefined;
+  const personalMAV =
+    override.personalMAV !== undefined && override.personalMAV > 0
+      ? override.personalMAV
+      : undefined;
+  if (personalMRV === undefined && personalMAV === undefined) return base;
+
+  const mev = base.mev;
+  const mavHighCandidate = personalMAV !== undefined ? Math.max(mev, personalMAV) : base.mavHigh;
+  const mrv =
+    personalMRV !== undefined
+      ? Math.max(mev, personalMRV)
+      : Math.max(
+          base.mrv,
+          personalMAV !== undefined && personalMAV >= base.mrv ? personalMAV + 2 : base.mrv,
+        );
+  const mavHigh = Math.min(mavHighCandidate, mrv);
+  const mavLow = Math.min(base.mavLow, mavHigh);
+
+  return { mev, mavLow, mavHigh, mrv };
+}
+
+/**
  * Classifies weekly set volume into a Volume Landmark tier.
  *
  * Implements the Empirical Override Model:
@@ -133,8 +183,9 @@ export function classifyLandmark(
   sets: number,
   muscleGroup: MuscleGroup,
   trendStatus?: "improving" | "plateau" | "dropping" | "stable",
+  personalOverride?: PersonalLandmarkOverride,
 ): VolumeLandmark {
-  const { mev, mavLow, mavHigh, mrv } = VOLUME_LANDMARKS[muscleGroup];
+  const { mev, mavLow, mavHigh, mrv } = resolveVolumeLandmarks(muscleGroup, personalOverride);
 
   // Absolute floor: If you are doing basically zero volume, you are detraining,
   // regardless of what a lagging 1RM trend says.
@@ -149,7 +200,8 @@ export function classifyLandmark(
 
   if (trendStatus === "dropping") {
     if (sets < mavLow) return "below_MEV"; // Detraining or severe cut
-    return "above_MRV"; // Overreaching / under-recovering
+    if (sets >= mavHigh) return "above_MRV"; // High volume + sustained drop => exceeding MRV
+    return "at_MAV"; // Single/moderate fatigue signal without high chronic volume
   }
 
   if (trendStatus === "plateau") {
@@ -181,55 +233,144 @@ export function getIsoWeekStart(date: Date): Date {
   return d;
 }
 
-/**
- * Accumulates per-muscle-group effective sets and direct sets for all logs
- * that fall within the given date range (startInclusive, endInclusive].
- *
- * Internal helper shared by EWMA and ISO-week calculations.
- */
-function accumulateMuscleVolume(
-  logs: ExerciseLog[],
-  startInclusive: Date,
-  endInclusive: Date,
-  overrideMap?: Record<string, MuscleActivation>,
-): {
+const EWMA_LAMBDA = 0.25;
+const EWMA_LOOKBACK_DAYS = 28;
+const MS_PER_DAY = 86_400_000;
+
+interface DayVolumeBucket {
   muscleVolume: Map<MuscleGroup, number>;
   directMuscleVolume: Map<MuscleGroup, number>;
   muscleLastTrained: Map<MuscleGroup, Date>;
-  muscleTrainingDays: Map<MuscleGroup, Set<string>>;
-} {
-  const muscleVolume = new Map<MuscleGroup, number>();
-  const directMuscleVolume = new Map<MuscleGroup, number>();
-  const muscleLastTrained = new Map<MuscleGroup, Date>();
-  const muscleTrainingDays = new Map<MuscleGroup, Set<string>>();
+}
 
-  const windowLogs = logs.filter((l) => l.loggedAt >= startInclusive && l.loggedAt <= endInclusive);
+interface WindowVolumeBuckets {
+  dayBuckets: (DayVolumeBucket | undefined)[];
+  isoWeekVolume: Map<MuscleGroup, number>;
+  isoWeekDirectVolume: Map<MuscleGroup, number>;
+  muscleTrainingDays: Map<MuscleGroup, Set<number>>;
+  hasActivity: boolean;
+}
 
-  for (const log of windowLogs) {
-    const activation = getMuscleActivation(log.exerciseName, overrideMap);
+function addVolume(map: Map<MuscleGroup, number>, muscleGroup: MuscleGroup, delta: number): void {
+  map.set(muscleGroup, (map.get(muscleGroup) ?? 0) + delta);
+}
+
+function getOrCreateDayBucket(
+  dayBuckets: (DayVolumeBucket | undefined)[],
+  index: number,
+): DayVolumeBucket {
+  let bucket = dayBuckets[index];
+  if (!bucket) {
+    bucket = {
+      muscleVolume: new Map(),
+      directMuscleVolume: new Map(),
+      muscleLastTrained: new Map(),
+    };
+    dayBuckets[index] = bucket;
+  }
+  return bucket;
+}
+
+interface LogExposureContext {
+  dayBucket: DayVolumeBucket;
+  buckets: WindowVolumeBuckets;
+  loggedAt: Date;
+  logDayIndex: number;
+  inIsoWeek: boolean;
+  inLast7Days: boolean;
+}
+
+function recordMuscleExposure(
+  ctx: LogExposureContext,
+  muscleGroup: MuscleGroup,
+  sets: number,
+  isPrimary: boolean,
+): void {
+  addVolume(ctx.dayBucket.muscleVolume, muscleGroup, sets);
+  if (isPrimary) {
+    addVolume(ctx.dayBucket.directMuscleVolume, muscleGroup, sets);
+  }
+
+  const prevLast = ctx.dayBucket.muscleLastTrained.get(muscleGroup);
+  if (!prevLast || ctx.loggedAt > prevLast) {
+    ctx.dayBucket.muscleLastTrained.set(muscleGroup, ctx.loggedAt);
+  }
+
+  if (ctx.inIsoWeek) {
+    addVolume(ctx.buckets.isoWeekVolume, muscleGroup, sets);
+    if (isPrimary) {
+      addVolume(ctx.buckets.isoWeekDirectVolume, muscleGroup, sets);
+    }
+  }
+
+  if (ctx.inLast7Days) {
+    let days = ctx.buckets.muscleTrainingDays.get(muscleGroup);
+    if (!days) {
+      days = new Set<number>();
+      ctx.buckets.muscleTrainingDays.set(muscleGroup, days);
+    }
+    days.add(ctx.logDayIndex);
+  }
+}
+
+/**
+ * Single-pass bucketing of logs into local calendar days across the 29-day
+ * EWMA lookback window, while simultaneously accumulating ISO-week totals
+ * and trailing 7-day training-day frequency.
+ */
+function bucketWindowVolume(
+  logs: ExerciseLog[],
+  targetDate: Date,
+  resolveActivation: (exerciseName: string) => MuscleActivation | null,
+): WindowVolumeBuckets {
+  const targetTime = targetDate.getTime();
+  const isoWeekStartMs = getIsoWeekStart(targetDate).getTime();
+  const sevenDaysAgoMs = targetTime - 7 * MS_PER_DAY;
+
+  const windowStart = new Date(targetDate);
+  windowStart.setDate(windowStart.getDate() - EWMA_LOOKBACK_DAYS);
+  windowStart.setHours(0, 0, 0, 0);
+  const windowStartMs = windowStart.getTime();
+
+  const windowEnd = new Date(targetDate);
+  windowEnd.setHours(23, 59, 59, 999);
+  const windowEndMs = windowEnd.getTime();
+
+  const minDayIndex = getLocalDayIndex(targetDate) - EWMA_LOOKBACK_DAYS;
+
+  const buckets: WindowVolumeBuckets = {
+    dayBuckets: new Array<DayVolumeBucket | undefined>(EWMA_LOOKBACK_DAYS + 1),
+    isoWeekVolume: new Map(),
+    isoWeekDirectVolume: new Map(),
+    muscleTrainingDays: new Map(),
+    hasActivity: false,
+  };
+
+  for (const log of logs) {
+    if (log.synthetic) continue;
+    const logTime = log.loggedAt.getTime();
+    if (!(logTime >= windowStartMs && logTime <= windowEndMs)) continue;
+
+    const activation = resolveActivation(log.exerciseName);
     if (!activation) continue;
 
-    const dayKey = log.loggedAt.toDateString();
-    const markMuscleTraining = (muscleGroup: MuscleGroup): void => {
-      const days = muscleTrainingDays.get(muscleGroup) ?? new Set<string>();
-      days.add(dayKey);
-      muscleTrainingDays.set(muscleGroup, days);
+    const logDayIndex = getLocalDayIndex(log.loggedAt);
+    const bucketIndex = logDayIndex - minDayIndex;
+    if (bucketIndex < 0 || bucketIndex > EWMA_LOOKBACK_DAYS) continue;
 
-      const prevLast = muscleLastTrained.get(muscleGroup);
-      if (!prevLast || log.loggedAt > prevLast) {
-        muscleLastTrained.set(muscleGroup, log.loggedAt);
-      }
+    const dayBucket = getOrCreateDayBucket(buckets.dayBuckets, bucketIndex);
+    buckets.hasActivity = true;
+
+    const ctx: LogExposureContext = {
+      dayBucket,
+      buckets,
+      loggedAt: log.loggedAt,
+      logDayIndex,
+      inIsoWeek: logTime >= isoWeekStartMs && logTime <= targetTime,
+      inLast7Days: logTime >= sevenDaysAgoMs && logTime <= targetTime,
     };
 
-    muscleVolume.set(
-      activation.primaryMuscle,
-      (muscleVolume.get(activation.primaryMuscle) ?? 0) + 1,
-    );
-    directMuscleVolume.set(
-      activation.primaryMuscle,
-      (directMuscleVolume.get(activation.primaryMuscle) ?? 0) + 1,
-    );
-    markMuscleTraining(activation.primaryMuscle);
+    recordMuscleExposure(ctx, activation.primaryMuscle, 1, true);
 
     /**
      * Indirect work contributes a discounted hypertrophy stimulus.
@@ -237,15 +378,200 @@ function accumulateMuscleVolume(
      * readiness signal reflects total weekly muscle stress, not only direct isolation work.
      */
     for (const secondary of activation.secondaryMuscles) {
-      muscleVolume.set(
-        secondary.muscleGroup,
-        (muscleVolume.get(secondary.muscleGroup) ?? 0) + secondary.contribution,
-      );
-      markMuscleTraining(secondary.muscleGroup);
+      recordMuscleExposure(ctx, secondary.muscleGroup, secondary.contribution, false);
     }
   }
 
-  return { muscleVolume, directMuscleVolume, muscleLastTrained, muscleTrainingDays };
+  return buckets;
+}
+
+interface ImputedDailySets {
+  sets: number;
+  directSets: number;
+}
+
+function buildEwmaImputationMap(
+  logs: ExerciseLog[],
+  targetDate: Date,
+  resolveActivation: (exerciseName: string) => MuscleActivation | null,
+  excludeRanges?: readonly DeloadExcludeRange[],
+  personalMetrics?: Partial<Record<MuscleGroup, PersonalLandmarkOverride>>,
+): Map<number, Map<MuscleGroup, ImputedDailySets>> {
+  const result = new Map<number, Map<MuscleGroup, ImputedDailySets>>();
+  if (!excludeRanges || excludeRanges.length === 0) return result;
+
+  const targetDay = getLocalDayIndex(targetDate);
+  const minLookbackDay = targetDay - EWMA_LOOKBACK_DAYS;
+
+  for (const range of excludeRanges) {
+    const rangeStartDay = getLocalDayIndex(range.start);
+    const rangeEndDay = getLocalDayIndex(range.end);
+    if (rangeEndDay < minLookbackDay || rangeStartDay > targetDay) continue;
+
+    const imputableDays = getImputableDeloadDays(logs, range, targetDay, 10).filter(
+      (d) => d >= minLookbackDay,
+    );
+    if (imputableDays.length === 0) continue;
+
+    const preWindowStart = rangeStartDay - 21;
+    const preSets = new Map<MuscleGroup, number>();
+    const preDirect = new Map<MuscleGroup, number>();
+
+    for (const log of logs) {
+      if (log.synthetic) continue;
+      const d = getLocalDayIndex(log.loggedAt);
+      if (d < preWindowStart || d >= rangeStartDay) continue;
+
+      const activation = resolveActivation(log.exerciseName);
+      if (!activation) continue;
+
+      addVolume(preSets, activation.primaryMuscle, 1);
+      addVolume(preDirect, activation.primaryMuscle, 1);
+      for (const secondary of activation.secondaryMuscles) {
+        addVolume(preSets, secondary.muscleGroup, secondary.contribution);
+      }
+    }
+
+    const perDayImputed = new Map<MuscleGroup, ImputedDailySets>();
+    for (const mg of VALID_MUSCLE_GROUPS) {
+      const capPerDay = resolveVolumeLandmarks(mg, personalMetrics?.[mg]).mavHigh / 7;
+      const avgSets = Math.min((preSets.get(mg) ?? 0) / 21, capPerDay);
+      const avgDirectSets = Math.min((preDirect.get(mg) ?? 0) / 21, capPerDay);
+      if (avgSets > 0 || avgDirectSets > 0) {
+        perDayImputed.set(mg, { sets: avgSets, directSets: avgDirectSets });
+      }
+    }
+
+    if (perDayImputed.size === 0) continue;
+    for (const d of imputableDays) {
+      result.set(d, perDayImputed);
+    }
+  }
+
+  return result;
+}
+
+function computeWeeklyVolume(
+  logs: ExerciseLog[],
+  targetDate: Date,
+  resolveActivation: (exerciseName: string) => MuscleActivation | null,
+  excludeRanges?: readonly DeloadExcludeRange[],
+  personalMetrics?: Partial<Record<MuscleGroup, PersonalLandmarkOverride>>,
+): WeeklyVolume[] {
+  const { dayBuckets, isoWeekVolume, isoWeekDirectVolume, muscleTrainingDays, hasActivity } =
+    bucketWindowVolume(logs, targetDate, resolveActivation);
+  const ewmaImputation = buildEwmaImputationMap(
+    logs,
+    targetDate,
+    resolveActivation,
+    excludeRanges,
+    personalMetrics,
+  );
+  if (!hasActivity && ewmaImputation.size === 0) return [];
+
+  // --- EWMA-smoothed counts (for classification) ---
+  // Initialise one EWMA accumulator per muscle group.
+  const ewmaSets = new Map<MuscleGroup, number>();
+  const ewmaDirectSets = new Map<MuscleGroup, number>();
+  const ewmaSets7DaysAgo = new Map<MuscleGroup, number>();
+
+  // Track the session that dictates the recovery target date
+  const recoveryDictatingSession = new Map<
+    MuscleGroup,
+    { date: Date; adaptiveHours: number; targetDate: Date }
+  >();
+
+  for (const mg of VALID_MUSCLE_GROUPS) {
+    ewmaSets.set(mg, 0);
+    ewmaDirectSets.set(mg, 0);
+  }
+
+  const minDayIndex = getLocalDayIndex(targetDate) - EWMA_LOOKBACK_DAYS;
+
+  // Walk oldest → newest across the lookback window, one calendar day at a time.
+  for (let bucketIndex = 0; bucketIndex <= EWMA_LOOKBACK_DAYS; bucketIndex++) {
+    const daysBack = EWMA_LOOKBACK_DAYS - bucketIndex;
+    const dayIndex = minDayIndex + bucketIndex;
+    const dayBucket = dayBuckets[bucketIndex];
+    const dayImputation = ewmaImputation.get(dayIndex);
+
+    // Apply EWMA update for every muscle group.
+    for (const mg of VALID_MUSCLE_GROUPS) {
+      const realDailySets = dayBucket?.muscleVolume.get(mg) ?? 0;
+      const realDailyDirectSets = dayBucket?.directMuscleVolume.get(mg) ?? 0;
+
+      // Adaptive Recovery Calculation uses ONLY real logged exposure, never imputed deload values.
+      if (realDailySets > 0) {
+        const mev = VOLUME_LANDMARKS[mg].mev;
+        const baseHours = RECOVERY_HOURS[mg];
+        const ratio = Math.min(realDailySets / mev, 1.25);
+        const adaptiveHours = baseHours * ratio;
+
+        const sessionDate = dayBucket?.muscleLastTrained.get(mg);
+        if (sessionDate) {
+          const targetTime = sessionDate.getTime() + adaptiveHours * 3600000;
+          const currentDictating = recoveryDictatingSession.get(mg);
+          if (!currentDictating || targetTime > currentDictating.targetDate.getTime()) {
+            recoveryDictatingSession.set(mg, {
+              date: sessionDate,
+              adaptiveHours,
+              targetDate: new Date(targetTime),
+            });
+          }
+        }
+      }
+
+      const imputed = dayImputation?.get(mg);
+      const ewmaDailySets = imputed ? imputed.sets : realDailySets;
+      const ewmaDailyDirectSets = imputed ? imputed.directSets : realDailyDirectSets;
+
+      ewmaSets.set(mg, EWMA_LAMBDA * ewmaDailySets + (1 - EWMA_LAMBDA) * (ewmaSets.get(mg) ?? 0));
+      ewmaDirectSets.set(
+        mg,
+        EWMA_LAMBDA * ewmaDailyDirectSets + (1 - EWMA_LAMBDA) * (ewmaDirectSets.get(mg) ?? 0),
+      );
+
+      if (daysBack === 7) {
+        ewmaSets7DaysAgo.set(mg, ewmaSets.get(mg) ?? 0);
+      }
+    }
+  }
+
+  // --- Assemble results ---
+  const result: WeeklyVolume[] = [];
+  for (const muscleGroup of VALID_MUSCLE_GROUPS) {
+    // EWMA calculates a smoothed *daily* value. We multiply by 7 to get the weekly equivalent
+    // to compare against the weekly volume landmarks (e.g. MEV = 8 sets/wk).
+    const smoothedSets = (ewmaSets.get(muscleGroup) ?? 0) * 7;
+    // Only include muscle groups that have been trained at all in the lookback window.
+    if (smoothedSets === 0 && !isoWeekVolume.has(muscleGroup)) continue;
+
+    const dictating = recoveryDictatingSession.get(muscleGroup);
+    const hoursSince = dictating
+      ? (targetDate.getTime() - dictating.date.getTime()) / (1000 * 3600)
+      : null;
+    const recoveryHours = dictating?.adaptiveHours ?? RECOVERY_HOURS[muscleGroup];
+    const trainedDays = muscleTrainingDays.get(muscleGroup)?.size ?? 0;
+
+    const oldSets = (ewmaSets7DaysAgo.get(muscleGroup) ?? 0) * 7;
+    let volumeTrend: "up" | "down" | "flat" = "flat";
+    if (smoothedSets > oldSets + 1) volumeTrend = "up";
+    else if (smoothedSets < oldSets - 1) volumeTrend = "down";
+
+    result.push({
+      muscleGroup,
+      sets: smoothedSets,
+      directSets: (ewmaDirectSets.get(muscleGroup) ?? 0) * 7,
+      isoWeekSets: isoWeekVolume.get(muscleGroup) ?? 0,
+      isoWeekDirectSets: isoWeekDirectVolume.get(muscleGroup) ?? 0,
+      frequencyPerWeek: trainedDays,
+      hoursSinceLastTrained: hoursSince,
+      recoveryHours,
+      volumeTrend,
+    });
+  }
+
+  return result;
 }
 
 /**
@@ -269,137 +595,20 @@ function accumulateMuscleVolume(
  * - Feed into EWMA: ewma = λ × daily_sets + (1 - λ) × ewma
  * - The final EWMA value is the smoothed "weekly equivalent" set count for that muscle.
  */
-const EWMA_LAMBDA = 0.25;
-const EWMA_LOOKBACK_DAYS = 28;
-
 export function calculateWeeklyVolume(
   logs: ExerciseLog[],
   targetDate: Date,
   overrideMap?: Record<string, MuscleActivation>,
+  excludeRanges?: readonly DeloadExcludeRange[],
+  personalMetrics?: Partial<Record<MuscleGroup, PersonalLandmarkOverride>>,
 ): WeeklyVolume[] {
-  // --- ISO-week raw counts (for display) ---
-  const isoWeekStart = getIsoWeekStart(targetDate);
-  const isoWeekData = accumulateMuscleVolume(logs, isoWeekStart, targetDate, overrideMap);
-
-  // --- EWMA-smoothed counts (for classification) ---
-  // Initialise one EWMA accumulator per muscle group.
-  const ewmaSets = new Map<MuscleGroup, number>();
-  const ewmaDirectSets = new Map<MuscleGroup, number>();
-  const ewmaSets7DaysAgo = new Map<MuscleGroup, number>();
-
-  // Track the session that dictates the recovery target date
-  const recoveryDictatingSession = new Map<
-    MuscleGroup,
-    { date: Date; adaptiveHours: number; targetDate: Date }
-  >();
-
-  for (const mg of VALID_MUSCLE_GROUPS) {
-    ewmaSets.set(mg, 0);
-    ewmaDirectSets.set(mg, 0);
-  }
-
-  // Walk oldest → newest across the lookback window, one calendar day at a time.
-  for (let daysBack = EWMA_LOOKBACK_DAYS; daysBack >= 0; daysBack--) {
-    const dayStart = new Date(targetDate);
-    dayStart.setDate(dayStart.getDate() - daysBack);
-    dayStart.setHours(0, 0, 0, 0);
-    const dayEnd = new Date(dayStart);
-    dayEnd.setHours(23, 59, 59, 999);
-
-    const {
-      muscleVolume: dayVolume,
-      directMuscleVolume: dayDirectVolume,
-      muscleLastTrained: dayLastTrained,
-    } = accumulateMuscleVolume(logs, dayStart, dayEnd, overrideMap);
-
-    // Apply EWMA update for every muscle group.
-    for (const mg of VALID_MUSCLE_GROUPS) {
-      const dailySets = dayVolume.get(mg) ?? 0;
-      const dailyDirectSets = dayDirectVolume.get(mg) ?? 0;
-
-      // Adaptive Recovery Calculation
-      // EIMD and MPS response are dose-dependent (Schoenfeld 2010, MacDougall 1995).
-      // Fractional exposures (e.g. 0.2 sets) accelerate recovery via Repeated Bout Effect (Tufano 2012)
-      // and do not reset the full recovery clock.
-      if (dailySets > 0) {
-        const mev = VOLUME_LANDMARKS[mg].mev;
-        const baseHours = RECOVERY_HOURS[mg];
-        // Scale recovery based on daily volume relative to MEV, capped at 1.25x penalty
-        const ratio = Math.min(dailySets / mev, 1.25);
-        const adaptiveHours = baseHours * ratio;
-
-        // The exact time of the last log for this muscle on this day
-        const sessionDate = dayLastTrained.get(mg);
-        if (!sessionDate) continue;
-        const targetTime = sessionDate.getTime() + adaptiveHours * 3600000;
-
-        const currentDictating = recoveryDictatingSession.get(mg);
-        // Only update if this session pushes the recovery target further into the future
-        if (!currentDictating || targetTime > currentDictating.targetDate.getTime()) {
-          recoveryDictatingSession.set(mg, {
-            date: sessionDate,
-            adaptiveHours,
-            targetDate: new Date(targetTime),
-          });
-        }
-      }
-
-      ewmaSets.set(mg, EWMA_LAMBDA * dailySets + (1 - EWMA_LAMBDA) * (ewmaSets.get(mg) ?? 0));
-      ewmaDirectSets.set(
-        mg,
-        EWMA_LAMBDA * dailyDirectSets + (1 - EWMA_LAMBDA) * (ewmaDirectSets.get(mg) ?? 0),
-      );
-
-      if (daysBack === 7) {
-        ewmaSets7DaysAgo.set(mg, ewmaSets.get(mg) ?? 0);
-      }
-    }
-  }
-
-  // --- Frequency from the trailing 7 days (unchanged semantics) ---
-  const sevenDaysAgo = new Date(targetDate.getTime() - 7 * 86400000);
-  const { muscleTrainingDays } = accumulateMuscleVolume(
+  return computeWeeklyVolume(
     logs,
-    sevenDaysAgo,
     targetDate,
-    overrideMap,
+    createMuscleActivationResolver(overrideMap),
+    excludeRanges,
+    personalMetrics,
   );
-
-  // --- Assemble results ---
-  const result: WeeklyVolume[] = [];
-  for (const muscleGroup of VALID_MUSCLE_GROUPS) {
-    // EWMA calculates a smoothed *daily* value. We multiply by 7 to get the weekly equivalent
-    // to compare against the weekly volume landmarks (e.g. MEV = 8 sets/wk).
-    const smoothedSets = (ewmaSets.get(muscleGroup) ?? 0) * 7;
-    // Only include muscle groups that have been trained at all in the lookback window.
-    if (smoothedSets === 0 && !isoWeekData.muscleVolume.has(muscleGroup)) continue;
-
-    const dictating = recoveryDictatingSession.get(muscleGroup);
-    const hoursSince = dictating
-      ? (targetDate.getTime() - dictating.date.getTime()) / (1000 * 3600)
-      : null;
-    const recoveryHours = dictating?.adaptiveHours ?? RECOVERY_HOURS[muscleGroup];
-    const trainedDays = muscleTrainingDays.get(muscleGroup)?.size ?? 0;
-
-    const oldSets = (ewmaSets7DaysAgo.get(muscleGroup) ?? 0) * 7;
-    let volumeTrend: "up" | "down" | "flat" = "flat";
-    if (smoothedSets > oldSets + 1) volumeTrend = "up";
-    else if (smoothedSets < oldSets - 1) volumeTrend = "down";
-
-    result.push({
-      muscleGroup,
-      sets: smoothedSets,
-      directSets: (ewmaDirectSets.get(muscleGroup) ?? 0) * 7,
-      isoWeekSets: isoWeekData.muscleVolume.get(muscleGroup) ?? 0,
-      isoWeekDirectSets: isoWeekData.directMuscleVolume.get(muscleGroup) ?? 0,
-      frequencyPerWeek: trainedDays,
-      hoursSinceLastTrained: hoursSince,
-      recoveryHours,
-      volumeTrend,
-    });
-  }
-
-  return result;
 }
 
 export function isRecovered(hoursSinceLastTrained: number | null, recoveryHours: number): boolean {
@@ -407,13 +616,35 @@ export function isRecovered(hoursSinceLastTrained: number | null, recoveryHours:
   return hoursSinceLastTrained >= recoveryHours;
 }
 
+function hasTwoSessionE1rmDrop(trend: readonly number[]): boolean {
+  if (trend.length < 3) return false;
+  const d2 = trend[trend.length - 1];
+  const d1 = trend[trend.length - 2];
+  const b2 = trend[trend.length - 3];
+  const b1 = trend.length >= 4 ? trend[trend.length - 4] : undefined;
+  if (d2 === undefined || d1 === undefined || b2 === undefined) return false;
+  const baseline = b1 !== undefined ? (b1 + b2) / 2 : b2;
+  return baseline > 0 && d1 <= baseline * 0.96 && d2 <= baseline * 0.96;
+}
+
 export function calculateMuscleGroupInsights(
   logs: ExerciseLog[],
   targetDate: Date = new Date(),
-  overrideMap?: Record<string, MuscleActivation>,
+  overrideMap?: Record<string, MuscleActivation> | MuscleActivationResolver,
   e1rmData?: Record<string, ExerciseE1RM>,
+  personalMetrics?: Partial<Record<MuscleGroup, PersonalLandmarkOverride>>,
+  excludeRanges?: readonly DeloadExcludeRange[],
 ): Partial<Record<MuscleGroup, MuscleGroupInsight>> {
-  const weeklyVolumes = calculateWeeklyVolume(logs, targetDate, overrideMap);
+  const resolveActivation =
+    typeof overrideMap === "function" ? overrideMap : createMuscleActivationResolver(overrideMap);
+  const weeklyVolumes = computeWeeklyVolume(
+    logs,
+    targetDate,
+    resolveActivation,
+    excludeRanges,
+    personalMetrics,
+  );
+  if (weeklyVolumes.length === 0) return {};
   const result: Partial<Record<MuscleGroup, MuscleGroupInsight>> = {};
 
   // Aggregate e1rm trends per muscle group
@@ -423,7 +654,7 @@ export function calculateMuscleGroupInsights(
   >();
   if (e1rmData) {
     for (const [exerciseName, e1rm] of Object.entries(e1rmData)) {
-      const activation = getMuscleActivation(exerciseName, overrideMap);
+      const activation = resolveActivation(exerciseName);
       if (!activation) continue;
 
       // We only consider the primary muscle group for trend aggregation
@@ -443,10 +674,10 @@ export function calculateMuscleGroupInsights(
       let status: "plateau" | "improving" | "dropping" | "stable" = "stable";
       if (e1rm.plateau) {
         status = "plateau";
+      } else if (hasTwoSessionE1rmDrop(trend)) {
+        status = "dropping";
       } else if (deltaPct !== null && deltaPct >= 2) {
         status = "improving";
-      } else if (deltaPct !== null && deltaPct <= -2) {
-        status = "dropping";
       }
 
       counts[status]++;
@@ -479,7 +710,12 @@ export function calculateMuscleGroupInsights(
     }
 
     // Landmark classification uses the EWMA-smoothed value — stable against jitter.
-    const landmark = classifyLandmark(volume.sets, volume.muscleGroup, trendStatus);
+    const landmark = classifyLandmark(
+      volume.sets,
+      volume.muscleGroup,
+      trendStatus,
+      personalMetrics?.[volume.muscleGroup],
+    );
     const recovered = isRecovered(volume.hoursSinceLastTrained, volume.recoveryHours);
 
     result[volume.muscleGroup] = {

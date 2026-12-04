@@ -1,13 +1,17 @@
 import * as Sentry from "@sentry/vue";
 import { GoogleSpreadsheet } from "google-spreadsheet";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
-import { isAuthError } from "@/modules/platform/infrastructure/utils/isAuthError";
+import {
+  getHttpErrorStatus,
+  isAuthError,
+} from "@/modules/platform/infrastructure/utils/httpErrors";
 
 export const SPREADSHEET_NAME = "Gainz AI App Database";
 
 type GetSpreadsheetIdError = "get-spreadsheet-id-failed" | "parse-data-failed" | "auth-failed";
-type SpreadsheetLoadError = "load-spreadsheet-failed" | "auth-failed";
+type SpreadsheetLoadError = "load-spreadsheet-failed" | "not-found" | "forbidden" | "auth-failed";
 type SpreadsheetCreateError = "create-spreadsheet-failed" | "auth-failed";
+export type SpreadsheetTrashError = "trash-spreadsheet-failed" | "forbidden" | "auth-failed";
 
 function createSpreadsheetQuery(name: string): string {
   return `name='${name}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false and 'me' in owners`;
@@ -31,8 +35,15 @@ function mapSpreadsheetJsonParseError(error: unknown): "parse-data-failed" {
 
 function mapLoadSpreadsheetError(id: string, error: unknown): SpreadsheetLoadError {
   console.error(`Failed to load spreadsheet with id ${id}. Error:`, error);
-  if (isAuthError(error)) {
+  const status = getHttpErrorStatus(error);
+  if (status === 401) {
     return "auth-failed";
+  }
+  if (status === 403) {
+    return "forbidden";
+  }
+  if (status === 404) {
+    return "not-found";
   }
   Sentry.captureException(error, {
     tags: { scope: "spreadsheets-service", feature: "load" },
@@ -129,4 +140,98 @@ export function createSpreadsheet(
     },
     (error) => mapCreateSpreadsheetError(name, error),
   )();
+}
+
+export interface HeaderManagedSheet {
+  loadHeaderRow?: () => Promise<void>;
+  setHeaderRow?: (headers: string[]) => Promise<void>;
+  headerValues?: string[];
+}
+
+export async function findSheet(doc: GoogleSpreadsheet, title: string) {
+  const existing = doc.sheetsByTitle[title];
+  if (existing) return existing;
+  if (typeof doc.loadInfo === "function") {
+    await doc.loadInfo();
+  }
+  return doc.sheetsByTitle[title];
+}
+
+export async function getOrCreateSheet(
+  doc: GoogleSpreadsheet,
+  title: string,
+  headerValues: readonly string[],
+) {
+  const existing = await findSheet(doc, title);
+  if (existing) return existing;
+  try {
+    return await doc.addSheet({
+      title,
+      headerValues: [...headerValues],
+    });
+  } catch (error) {
+    if (getHttpErrorStatus(error) === 400) {
+      if (typeof doc.loadInfo === "function") {
+        await doc.loadInfo();
+      }
+      const createdConcurrently = doc.sheetsByTitle[title];
+      if (createdConcurrently) return createdConcurrently;
+    }
+    throw error;
+  }
+}
+
+export async function ensureSheetHeaders(
+  sheet: HeaderManagedSheet,
+  requiredHeaders: readonly string[],
+): Promise<void> {
+  if (typeof sheet.loadHeaderRow !== "function" || typeof sheet.setHeaderRow !== "function") {
+    return;
+  }
+  await sheet.loadHeaderRow();
+  const currentHeaders: string[] = Array.isArray(sheet.headerValues) ? sheet.headerValues : [];
+  const missingHeaders = requiredHeaders.filter((h) => !currentHeaders.includes(h));
+  if (missingHeaders.length === 0) return;
+  await sheet.setHeaderRow([...currentHeaders, ...missingHeaders]);
+  await sheet.loadHeaderRow();
+}
+
+export function trashSpreadsheet(
+  id: string,
+  accessToken: string,
+): ResultAsync<void, SpreadsheetTrashError> {
+  return ResultAsync.fromPromise(
+    fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ trashed: true }),
+    }),
+    (error): SpreadsheetTrashError => {
+      console.error(`Failed to trash spreadsheet with id ${id}. Error:`, error);
+      Sentry.captureException(error, {
+        tags: { scope: "spreadsheets-service", feature: "trash" },
+        extra: { spreadsheetId: id },
+      });
+      return "trash-spreadsheet-failed";
+    },
+  ).andThen((response): ResultAsync<void, SpreadsheetTrashError> => {
+    if (response.ok || response.status === 404) {
+      return okAsync(undefined);
+    }
+    if (response.status === 401) {
+      return errAsync("auth-failed");
+    }
+    if (response.status === 403) {
+      return errAsync("forbidden");
+    }
+    Sentry.captureMessage("Failed to trash spreadsheet", {
+      level: "warning",
+      tags: { scope: "spreadsheets-service", feature: "trash" },
+      extra: { spreadsheetId: id, status: response.status },
+    });
+    return errAsync("trash-spreadsheet-failed");
+  });
 }

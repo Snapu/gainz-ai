@@ -1,6 +1,12 @@
 import { getLocalDayIndex } from "@/modules/sharedKernel/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
-import { normalizeExerciseName } from "./exerciseMuscleMap";
+import {
+  classifyExercise,
+  filterWorkingWeightedLogs,
+  normalizeExerciseName,
+  resolveProgressionStepKg,
+  roundToTwoDecimals,
+} from "./exerciseMuscleMap";
 
 /** A date range representing a detected deload week (exclusive start, inclusive end). */
 export interface ExcludeRange {
@@ -113,7 +119,7 @@ const ZOURDOS_TABLE: readonly (readonly number[])[] = [
 
 const RPE_STEPS = [6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0] as const;
 
-function zourdosPercent(reps: number, rpe: number): number | null {
+export function zourdosPercent(reps: number, rpe: number): number | null {
   if (reps < 1 || reps > 12) return null;
   const clampedRpe = Math.max(6.0, Math.min(10.0, rpe));
   const roundedRpe = Math.round(clampedRpe * 2) / 2;
@@ -257,19 +263,44 @@ export function calculateE1RM(weight: number, reps: number, rpe?: number): numbe
 }
 
 /**
- * Inverse Epley Formula.
- * Converts an e1RM back to a working weight for a given target rep count.
+ * Converts an e1RM back to an RIR-adjusted working weight for a given target rep count
+ * and target RPE, rounded to the nearest equipment step increment.
  *
- * Epley formula: 1RM = Weight * (1 + Reps/30)
- * Inverse: Weight = 1RM / (1 + Reps/30)
+ * - Reps 1–12: Zourdos et al. (2016) RPE-to-%1RM lookup table (`e1rm * pct`).
+ * - Reps > 12: Inverse Mayhew et al. (1992) using `effectiveReps = reps + (10 - targetRpe)`.
  *
- * Reference: Epley, B. (1985). Poundage chart. In: Boyd Epley Workout.
- * Returns weight rounded to nearest 2.5kg plate increment.
+ * Returns weight rounded to the nearest `stepKg` increment (default 2.5kg).
  */
-export function computeTargetWeight(e1rm: number, reps: number): number {
-  if (e1rm <= 0) return 0;
-  const weight = e1rm / (1 + reps / 30);
-  return Math.round(weight / 2.5) * 2.5;
+export function computeTargetWeight(
+  e1rm: number,
+  reps: number,
+  targetRpe = 8.5,
+  stepKg = 2.5,
+): number {
+  if (e1rm <= 0 || reps <= 0 || stepKg <= 0) return 0;
+
+  const clampedRpe = Math.max(6.0, Math.min(10.0, targetRpe));
+  const pct = reps <= 12 ? zourdosPercent(reps, clampedRpe) : null;
+  let raw: number;
+
+  if (pct !== null && pct > 0) {
+    raw = e1rm * pct;
+  } else {
+    const effectiveReps = reps + (10 - clampedRpe);
+    raw = (e1rm * (52.2 + 41.9 * Math.exp(-0.055 * effectiveReps))) / 100;
+  }
+
+  return roundToTwoDecimals(Math.round(raw / stepKg) * stepKg);
+}
+
+function hasStableWorkingSessionReps(logs: readonly ExerciseLog[]): boolean {
+  const reps = filterWorkingWeightedLogs(logs).map((l) => l.reps);
+  if (reps.length <= 1) return true;
+  const minRep = Math.min(...reps);
+  const maxRep = Math.max(...reps);
+  const dropRatio = maxRep > 0 ? (maxRep - minRep) / maxRep : 0;
+  const belowSixRatio = reps.filter((r) => r < 6).length / reps.length;
+  return dropRatio <= 0.25 && !(maxRep >= 6 && belowSixRatio >= 0.5);
 }
 
 // ---------------------------------------------------------------------------
@@ -471,13 +502,24 @@ export function calculateE1RMInsights(
       let targetWeightHyp = null;
       let targetWeightStr = null;
       if (!isUnweighted && currentE1RM > 0) {
+        const workingWeights = sessionData.flatMap((s) =>
+          filterWorkingWeightedLogs(s.logs).map((l) => l.weight),
+        );
+        const latestWorkingWeight = workingWeights[workingWeights.length - 1];
+        const resolvedStep = resolveProgressionStepKg(
+          displayName,
+          classifyExercise(displayName),
+          workingWeights,
+          latestWorkingWeight,
+        );
+        const targetStep = resolvedStep > 0 ? resolvedStep : 2.5;
         targetWeightHyp = {
-          low: computeTargetWeight(currentE1RM, 15),
-          high: computeTargetWeight(currentE1RM, 6),
+          low: computeTargetWeight(currentE1RM, 15, 8.5, targetStep),
+          high: computeTargetWeight(currentE1RM, 6, 8.5, targetStep),
         };
         targetWeightStr = {
-          low: computeTargetWeight(currentE1RM, 5),
-          high: computeTargetWeight(currentE1RM, 1),
+          low: computeTargetWeight(currentE1RM, 5, 9.0, targetStep),
+          high: computeTargetWeight(currentE1RM, 1, 9.0, targetStep),
         };
       }
 
@@ -499,7 +541,11 @@ export function calculateE1RMInsights(
         lastEverDay != null &&
         sortedDays.length >= 2 &&
         getLocalDayIndex(new Date(lastEverDay)) - getLocalDayIndex(new Date(firstEverDay)) >= 14;
-      const rpeOverloadReady = bestRPE != null && bestRPE < 8 && isEstablished;
+      const rpeOverloadReady =
+        bestRPE != null &&
+        bestRPE < 8 &&
+        isEstablished &&
+        hasStableWorkingSessionReps(latestSessionData?.logs ?? []);
 
       result[displayName] = {
         e1rm: currentE1RM,

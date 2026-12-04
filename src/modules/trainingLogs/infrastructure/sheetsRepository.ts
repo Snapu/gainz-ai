@@ -1,13 +1,38 @@
 import type { GoogleSpreadsheet } from "google-spreadsheet";
 import { errAsync, ResultAsync } from "neverthrow";
 import { ZodError, z } from "zod";
-import { isAuthError } from "@/modules/platform/infrastructure";
-import { parseData } from "@/modules/sharedKernel/domain";
+import {
+  ensureSheetHeaders,
+  findSheet,
+  getOrCreateSheet,
+  isAuthExpiredError,
+  isNonRetryableClientError,
+} from "@/modules/platform/infrastructure";
+import { parseRows } from "@/modules/sharedKernel/domain";
 import type { ExerciseLogRepository } from "@/modules/trainingLogs/application";
 import { type ExerciseLog, ExerciseLogSchema } from "../domain/exerciseLog";
 
+class RowNotFoundError extends Error {}
+
+function mapMutationError<TTransient extends string>(
+  operation: string,
+  transientError: TTransient,
+  error: unknown,
+): TTransient | "validation-failed" | "auth-failed" {
+  if (isAuthExpiredError(error)) {
+    console.error(`Auth failed during ${operation}. Error:`, error);
+    return "auth-failed";
+  }
+  if (error instanceof ZodError || isNonRetryableClientError(error)) {
+    console.error(`Validation failed during ${operation}. Error:`, error);
+    if (error instanceof ZodError) console.error(z.prettifyError(error));
+    return "validation-failed";
+  }
+  console.error(`Failed to ${operation} exercise log. Error:`, error);
+  return transientError;
+}
+
 const LOGS_SHEET_PREFIX = "Logs";
-const SHEET_NAME = LOGS_SHEET_PREFIX + new Date().getFullYear();
 const CANONICAL_HEADERS = [
   "id",
   "exerciseName",
@@ -26,19 +51,16 @@ const CANONICAL_HEADERS = [
 export class ExerciseLogsSheetsRepository {
   constructor(private doc: GoogleSpreadsheet) {}
 
-  private getSheet() {
-    return this.doc.sheetsByTitle[SHEET_NAME];
+  private sheetTitle(year: number) {
+    return `${LOGS_SHEET_PREFIX}${year}`;
   }
 
-  private async addSheet() {
-    return this.doc.addSheet({
-      title: SHEET_NAME,
-      headerValues: CANONICAL_HEADERS,
-    });
+  private getSheet(year: number) {
+    return this.doc.sheetsByTitle[this.sheetTitle(year)];
   }
 
-  private async migrateExistingLogs(): Promise<void> {
-    const sheet = this.getSheet();
+  private async migrateExistingLogs(year: number): Promise<void> {
+    const sheet = this.getSheet(year);
     if (!sheet) return;
 
     await sheet.loadHeaderRow();
@@ -50,26 +72,29 @@ export class ExerciseLogsSheetsRepository {
       const rows = await sheet.getRows();
       const rowData = rows.map((row) => row.toObject());
 
-      await sheet.setHeaderRow(["id", ...headers]);
+      // Append "id" at the end so legacy columns stay aligned while old rows remain on disk.
+      await sheet.setHeaderRow([...headers, "id"]);
       await sheet.loadHeaderRow();
-      await sheet.clearRows();
 
       const rowsWithIds = rowData.map((row) => ({
-        id: crypto.randomUUID(),
         ...row,
+        id: crypto.randomUUID(),
       }));
 
-      await sheet.addRows(rowsWithIds);
+      if (rowsWithIds.length > 0) {
+        try {
+          // Append migrated rows before removing legacy rows so an interrupted write never wipes data.
+          await sheet.addRows(rowsWithIds);
+        } catch (error) {
+          await sheet.setHeaderRow(headers).catch(() => {});
+          throw error;
+        }
+        await sheet.deleteRows(1, 1 + rows.length);
+      }
       console.log(`Migration complete - added UUIDs to ${rowsWithIds.length} existing logs`);
     }
 
-    await sheet.loadHeaderRow();
-    const currentHeaders = sheet.headerValues;
-    const missingHeaders = CANONICAL_HEADERS.filter((h) => !currentHeaders.includes(h));
-    if (missingHeaders.length > 0) {
-      console.log("Adding missing columns to exercise logs sheet:", missingHeaders);
-      await sheet.setHeaderRow([...currentHeaders, ...missingHeaders]);
-    }
+    await ensureSheetHeaders(sheet, CANONICAL_HEADERS);
   }
 
   loadCurrentYear(): ResultAsync<
@@ -78,97 +103,84 @@ export class ExerciseLogsSheetsRepository {
   > {
     return ResultAsync.fromThrowable(
       async () => {
-        const sheet = this.getSheet() ?? (await this.addSheet());
-        await this.migrateExistingLogs();
+        const year = new Date().getFullYear();
+        const sheet = await getOrCreateSheet(this.doc, this.sheetTitle(year), CANONICAL_HEADERS);
+        await this.migrateExistingLogs(year);
         const rows = await sheet.getRows<ExerciseLog>();
         console.debug("Fetched rows", rows);
         return rows.map((row) => row.toObject());
       },
       (error) => {
-        if (isAuthError(error)) {
+        if (isAuthExpiredError(error)) {
           console.error("Auth failed during load. Error:", error);
           return "auth-failed" as const;
         }
         console.error("Failed to load exercise logs. Error:", error);
         return "load-failed" as const;
       },
-    )().andThen((rows) => parseData(ExerciseLogSchema.array(), rows));
+    )().andThen((rows) => parseRows(ExerciseLogSchema, rows));
   }
 
-  addLog(log: ExerciseLog): ResultAsync<void, "add-failed" | "auth-failed"> {
+  addLog(log: ExerciseLog): ResultAsync<void, "add-failed" | "validation-failed" | "auth-failed"> {
     return ResultAsync.fromThrowable(
       async () => {
-        const sheet = this.getSheet() ?? (await this.addSheet());
-
-        const logWithId = {
+        const parsedLog = ExerciseLogSchema.parse({
           ...log,
           id: log.id || crypto.randomUUID(),
-        };
-
-        await sheet.addRow(ExerciseLogSchema.parse(logWithId));
+        });
+        const sheet = await getOrCreateSheet(
+          this.doc,
+          this.sheetTitle(parsedLog.loggedAt.getFullYear()),
+          CANONICAL_HEADERS,
+        );
+        await sheet.addRow(parsedLog);
       },
-      (error) => {
-        if (isAuthError(error)) {
-          console.error("Auth failed during add. Error:", error);
-          return "auth-failed" as const;
-        }
-        console.error("Failed to add exercise log. Error:", error);
-        if (error instanceof ZodError) console.error(z.prettifyError(error));
-        return "add-failed" as const;
-      },
+      (error) => mapMutationError("add", "add-failed", error),
     )();
   }
 
-  deleteLog(log: ExerciseLog): ResultAsync<void, "delete-failed" | "auth-failed"> {
-    const sheet = this.getSheet();
-    if (!sheet) {
-      console.error("Failed to delete exercise log. Sheet does not exist.");
-      return errAsync("delete-failed" as const);
-    }
+  deleteLog(
+    log: ExerciseLog,
+  ): ResultAsync<void, "delete-failed" | "validation-failed" | "auth-failed"> {
     return ResultAsync.fromThrowable(
       async () => {
+        const loggedAt = ExerciseLogSchema.shape.loggedAt.parse(log.loggedAt);
+        const sheet = await findSheet(this.doc, this.sheetTitle(loggedAt.getFullYear()));
+        if (!sheet) {
+          throw new Error("Sheet does not exist.");
+        }
         const rows = await sheet.getRows<ExerciseLog>();
         const rowToDelete = rows.find((row) => row.get("id") === log.id);
         console.debug("Deleting row:", rowToDelete);
         await rowToDelete?.delete();
       },
-      (error) => {
-        if (isAuthError(error)) {
-          console.error("Auth failed during delete. Error:", error);
-          return "auth-failed" as const;
-        }
-        console.error("Failed to delete exercise log. Error:", error);
-        return "delete-failed" as const;
-      },
+      (error) => mapMutationError("delete", "delete-failed", error),
     )();
   }
 
-  updateLog(log: ExerciseLog): ResultAsync<void, "update-failed" | "auth-failed"> {
-    const sheet = this.getSheet();
-    if (!sheet) {
-      console.error("Failed to update exercise log. Sheet does not exist.");
-      return errAsync("update-failed" as const);
-    }
+  updateLog(
+    log: ExerciseLog,
+  ): ResultAsync<void, "update-failed" | "validation-failed" | "not-found" | "auth-failed"> {
     return ResultAsync.fromThrowable(
       async () => {
+        const parsedLog = ExerciseLogSchema.parse(log);
+        const sheet = await findSheet(this.doc, this.sheetTitle(parsedLog.loggedAt.getFullYear()));
+        if (!sheet) {
+          throw new Error("Sheet does not exist.");
+        }
         const rows = await sheet.getRows<ExerciseLog>();
         const rowToUpdate = rows.find((row) => row.get("id") === log.id);
         if (!rowToUpdate) {
-          throw new Error("Row not found");
+          throw new RowNotFoundError("Row not found");
         }
         console.debug("Updating row:", rowToUpdate, "with new log:", log);
-        rowToUpdate.assign(ExerciseLogSchema.parse(log));
+        rowToUpdate.assign(parsedLog);
         await rowToUpdate.save();
       },
-      (error) => {
-        if (isAuthError(error)) {
-          console.error("Auth failed during update. Error:", error);
-          return "auth-failed" as const;
-        }
-        console.error("Failed to update exercise log. Error:", error);
-        if (error instanceof ZodError) console.error(z.prettifyError(error));
-        return "update-failed" as const;
-      },
+      (error) =>
+        error instanceof RowNotFoundError
+          ? ("not-found" as const)
+          : mapMutationError("update", "update-failed", error),
     )();
   }
 
@@ -191,9 +203,11 @@ export class ExerciseLogsSheetsRepository {
 
   loadYear(
     year: number,
-  ): ResultAsync<ExerciseLog[], "load-failed" | "parse-data-failed" | "sheet-not-found"> {
-    const sheetName = LOGS_SHEET_PREFIX + year;
-    const sheet = this.doc.sheetsByTitle[sheetName];
+  ): ResultAsync<
+    ExerciseLog[],
+    "load-failed" | "parse-data-failed" | "sheet-not-found" | "auth-failed"
+  > {
+    const sheet = this.getSheet(year);
 
     if (!sheet) return errAsync("sheet-not-found" as const);
 
@@ -209,10 +223,14 @@ export class ExerciseLogsSheetsRepository {
         });
       },
       (error) => {
+        if (isAuthExpiredError(error)) {
+          console.error(`Auth failed during load logs from year ${year}. Error:`, error);
+          return "auth-failed" as const;
+        }
         console.error(`Failed to load logs from year ${year}. Error:`, error);
         return "load-failed" as const;
       },
-    )().andThen((rows) => parseData(ExerciseLogSchema.array(), rows));
+    )().andThen((rows) => parseRows(ExerciseLogSchema, rows));
   }
 }
 

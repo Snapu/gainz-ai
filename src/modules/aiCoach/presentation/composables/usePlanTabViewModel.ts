@@ -1,27 +1,63 @@
-import { computed, onMounted, ref } from "vue";
-import { TrainingPlan } from "@/modules/aiCoach/domain";
+import { computed, getCurrentInstance, onMounted, ref } from "vue";
+import { type PlannedSession, TrainingPlan } from "@/modules/aiCoach/domain";
 import {
+  formatTrainingPlanForShare,
   getAiErrorDescription,
   useAiOrchestratorStore,
   useCoachChatStore,
   useTrainingPlanStore,
 } from "@/modules/aiCoach/presentation";
+import { useBillingStore } from "@/modules/billing/presentation";
+import { useDeloadStore } from "@/modules/deload/presentation";
+import { useExerciseMuscleMapStore } from "@/modules/platform/presentation";
+import { projectDeloadWorkout } from "@/modules/trainingInsights/presentation";
+import { useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
 import { useToast } from "@/shared/presentation/composables/useToast";
+import { t } from "@/shared/presentation/i18n";
 
 export function usePlanTabViewModel() {
   const orchestratorStore = useAiOrchestratorStore();
   const chatStore = useCoachChatStore();
   const planStore = useTrainingPlanStore();
+  const billingStore = useBillingStore();
+  const deloadStore = useDeloadStore();
+  const logsStore = useExerciseLogsStore();
+  const muscleMapStore = useExerciseMuscleMapStore();
   const { toast } = useToast();
 
   const activePlan = computed(() => planStore.activePlan);
-  const isLoading = computed(() => chatStore.isLoading);
-  const currentDayOfWeek = computed(() => new Date().getDay());
-
-  const currentWeekNumber = computed<number>(() => {
-    if (!planStore.activePlan) return 1;
-    return planStore.activePlan.getCurrentWeekNumber(new Date());
+  const displayedSessions = computed<PlannedSession[]>(() => {
+    const plan = planStore.activePlan;
+    if (!plan) return [];
+    if (!deloadStore.active) return plan.sessions;
+    return plan.sessions.map((session) => ({
+      ...session,
+      exercises: projectDeloadWorkout(session.exercises, {
+        logs: logsStore.exerciseLogs,
+        excludeRanges: deloadStore.excludeRanges,
+        overrideMap: muscleMapStore.learnedMap,
+      }),
+    }));
   });
+  const isDeloadActive = computed(() => deloadStore.active);
+  const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
+  const deloadEndsAt = computed(() => deloadStore.targetEndsAt);
+  const deloadProgressPercent = computed(() => deloadStore.progressPercent ?? 0);
+  const deloadCurrentDay = computed(() => deloadStore.currentDay);
+  const isDeloadReadyToComplete = computed(() => deloadStore.isReadyToComplete);
+  const canCompleteDeloadEarly = computed(() => deloadStore.canCompleteEarly);
+  const showPostDeloadTransition = computed(
+    () => deloadStore.showPostDeloadTransition && !deloadStore.active,
+  );
+  const isLoading = computed(() => chatStore.isLoading);
+  const showStarterBadge = computed<boolean>(
+    () => billingStore.isFreeAllowance && billingStore.canUseCoach,
+  );
+  const starterRemainingCount = computed<number>(() => billingStore.freeCoachRemaining);
+  const starterLimitCount = computed<number>(() => billingStore.freeCoachLimit);
+  const isCoachLocked = computed<boolean>(() => !billingStore.canUseCoach);
+  const isInPastDueGrace = computed<boolean>(() => billingStore.isInPastDueGrace);
+  const isPollingCheckout = computed<boolean>(() => billingStore.isPollingCheckout);
 
   const activeSessionIndex = computed<number>(() => {
     if (!planStore.activePlan) return -1;
@@ -41,20 +77,22 @@ export function usePlanTabViewModel() {
   const isRegenerating = ref(false);
 
   async function regeneratePlan() {
+    if (isCoachLocked.value) return;
     isRegenerating.value = true;
     try {
       const result = await orchestratorStore.generateNewPlan();
       result.match(
         () => {
           toast({
-            title: "Plan Regenerated",
-            description: "Your training cycle has been updated.",
+            title: t("plan.regeneratedTitle"),
+            description: t("plan.regeneratedDesc"),
             variant: "default",
           });
         },
         (error) => {
+          if (error === "payment-required") return;
           toast({
-            title: "AI Coaching Error",
+            title: t("coach.errorTitle"),
             description: getAiErrorDescription(error),
             variant: "destructive",
           });
@@ -65,66 +103,82 @@ export function usePlanTabViewModel() {
     }
   }
 
-  function copyPlanJson() {
+  async function copyPlan(): Promise<void> {
     if (!planStore.activePlan) return;
-    navigator.clipboard
-      .writeText(JSON.stringify(planStore.activePlan, null, 2))
-      .then(() => {
-        toast({
-          title: "Copied!",
-          description: "Plan JSON copied to clipboard for debugging.",
-        });
-      })
-      .catch((_err) => {
-        toast({
-          title: "Error",
-          description: "Failed to copy plan JSON.",
-          variant: "destructive",
-        });
+    try {
+      if (!navigator?.clipboard?.writeText) {
+        throw new Error("clipboard-unavailable");
+      }
+      await navigator.clipboard.writeText(formatTrainingPlanForShare(planStore.activePlan));
+      toast({
+        title: t("common.copied"),
+        description: t("plan.copiedDesc"),
       });
+    } catch {
+      toast({
+        title: t("common.error"),
+        description: t("plan.copyFailedDesc"),
+        variant: "destructive",
+      });
+    }
   }
 
-  function copyDebugState() {
-    const debugState = {
-      activePlan: planStore.activePlan,
-      completedSessions: Array.from(planStore.completedSessions),
-      activeSessionIndex: activeSessionIndex.value,
-      currentWeekNumber: currentWeekNumber.value,
-      currentDayOfWeek: currentDayOfWeek.value,
-    };
-
-    navigator.clipboard
-      .writeText(JSON.stringify(debugState, null, 2))
-      .then(() => {
-        toast({
-          title: "Copied!",
-          description: "Debug state copied to clipboard.",
-        });
-      })
-      .catch((_err) => {
-        toast({
-          title: "Error",
-          description: "Failed to copy debug state.",
-          variant: "destructive",
-        });
-      });
+  function completeDeloadEarly() {
+    deloadStore.completeDeloadEarly();
   }
 
-  onMounted(() => {
-    orchestratorStore.initialize();
-  });
+  function cancelDeload() {
+    deloadStore.cancelDeload();
+  }
+
+  function continueCurrentPlan() {
+    planStore.restartCycle();
+    deloadStore.dismissPostDeloadTransition();
+  }
+
+  async function buildNewMesocycle() {
+    deloadStore.dismissPostDeloadTransition();
+    await regeneratePlan();
+  }
+
+  function dismissPostDeloadTransition() {
+    deloadStore.dismissPostDeloadTransition();
+  }
+
+  if (getCurrentInstance()) {
+    onMounted(() => {
+      orchestratorStore.initialize();
+    });
+  }
 
   return {
     planStore,
     isLoading,
     activePlan,
+    displayedSessions,
     activeSessionIndex,
-    currentDayOfWeek,
-    currentWeekNumber,
+    showStarterBadge,
+    starterRemainingCount,
+    starterLimitCount,
+    isCoachLocked,
+    isInPastDueGrace,
+    isPollingCheckout,
     isPlanSessionCompleted,
     isRegenerating,
     regeneratePlan,
-    copyPlanJson,
-    copyDebugState,
+    copyPlan,
+    isDeloadActive,
+    deloadDaysRemaining,
+    deloadEndsAt,
+    deloadProgressPercent,
+    deloadCurrentDay,
+    isDeloadReadyToComplete,
+    canCompleteDeloadEarly,
+    showPostDeloadTransition,
+    completeDeloadEarly,
+    cancelDeload,
+    continueCurrentPlan,
+    buildNewMesocycle,
+    dismissPostDeloadTransition,
   };
 }

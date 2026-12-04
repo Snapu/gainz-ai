@@ -1,124 +1,314 @@
 <script setup lang="ts">
-import { Calendar as CalendarIcon, CheckCircle2, Copy, RotateCw } from "@lucide/vue";
+import { Calendar as CalendarIcon, CheckCircle2, Copy, RotateCw, X } from "@lucide/vue";
+import { computed, ref } from "vue";
 import {
   shouldShowWeekBadge,
   usePlanTabViewModel,
   WorkoutExerciseList,
 } from "@/modules/aiCoach/presentation";
+import { PastDueGraceBanner, UpgradeCard } from "@/modules/billing/presentation";
+import { DeloadEndSheet } from "@/modules/deload/presentation";
 import EmptyState from "@/shared/presentation/components/EmptyState.vue";
 import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
 import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
 import UiTelemetryLoader from "@/shared/presentation/components/ui/UiTelemetryLoader.vue";
+import { t } from "@/shared/presentation/i18n";
+import { formatMediumDate } from "@/shared/presentation/i18n/formatters";
 
 const {
   isLoading,
   isRegenerating,
   activePlan,
+  displayedSessions,
   activeSessionIndex,
-
+  showStarterBadge,
+  starterRemainingCount,
+  starterLimitCount,
+  isCoachLocked,
+  isInPastDueGrace,
+  isPollingCheckout,
   isPlanSessionCompleted,
   regeneratePlan,
-  copyPlanJson,
+  copyPlan,
+  isDeloadActive,
+  deloadDaysRemaining,
+  deloadEndsAt,
+  deloadProgressPercent,
+  deloadCurrentDay,
+  isDeloadReadyToComplete,
+  canCompleteDeloadEarly,
+  showPostDeloadTransition,
+  completeDeloadEarly,
+  cancelDeload,
+  continueCurrentPlan,
+  buildNewMesocycle,
+  dismissPostDeloadTransition,
 } = usePlanTabViewModel();
+
+const isEndDeloadSheetOpen = ref(false);
+
+const isPlanLoading = computed(
+  () => (isLoading.value && !activePlan.value) || isRegenerating.value,
+);
+const topLoaderText = computed<string | null>(() => {
+  if (isPollingCheckout.value) return t("billing.checkoutSyncing");
+  if (isPlanLoading.value) return t("plan.loading");
+  return null;
+});
+const showContentContainer = computed(
+  () =>
+    (!isPlanLoading.value && (Boolean(activePlan.value) || !isPollingCheckout.value)) ||
+    isInPastDueGrace.value ||
+    (isCoachLocked.value && !isPollingCheckout.value),
+);
 </script>
 
 <template>
   <div class="h-full bg-background flex flex-col relative overflow-hidden">
-    <main class="flex-1 w-full max-w-2xl mx-auto px-4 pt-4 pb-28 overflow-y-auto overscroll-y-contain no-scrollbar flex flex-col gap-5">
-      <template v-if="(isLoading && !activePlan) || isRegenerating">
-        <UiTelemetryLoader text="Structuring training plan..." />
-      </template>
-      <template v-else-if="activePlan">
-        <div class="flex flex-col gap-4">
-          <div class="flex items-center justify-between gap-4">
-            <div class="flex items-center gap-2">
-              <h3 class="text-sm font-bold text-foreground">Current Training Cycle</h3>
-              <UiBadge variant="surface">{{ activePlan.cycleWeeks }} Week(s)</UiBadge>
-            </div>
-            <UiButton
-              variant="secondary"
-              size="xs"
-              class="shrink-0"
-              :disabled="isLoading || isRegenerating"
-              @click="regeneratePlan"
-            >
-              <RotateCw class="w-3.5 h-3.5 mr-1.5" :class="{ 'animate-spin': isRegenerating }" />
-              New Plan
-            </UiButton>
-          </div>
-          
-          <div class="flex flex-col gap-4 w-full">
-            <UiCard
-              v-for="(session, sIdx) in activePlan.sessions"
-              :key="`${session.weekNumber}-${session.dayOfWeek}-${sIdx}`" 
-              class="p-0 transition-all overflow-hidden" 
-              :class="[ 
-                sIdx === activeSessionIndex && 'border-primary/30 ring-1 ring-primary/20', 
-                isPlanSessionCompleted(session.weekNumber, session.dayOfWeek) && 'opacity-60 grayscale-[0.3]'
-              ]"
-            >
-              <div class="p-4">
-                <div class="flex items-start justify-between gap-3 mb-1">
-                  <div class="flex items-center gap-2 flex-wrap min-w-0">
-                    <h4 class="font-bold text-sm text-foreground">{{ session.sessionLabel }}</h4>
-                    <span
-                      v-if="shouldShowWeekBadge(session.sessionLabel)"
-                      class="text-[10px] font-bold text-muted-foreground uppercase tracking-wider shrink-0"
-                    >
-                      Week {{ session.weekNumber }}
-                    </span>
-                  </div>
-                  
-                  <UiBadge v-if="isPlanSessionCompleted(session.weekNumber, session.dayOfWeek)" variant="success">
-                    <CheckCircle2 class="w-3 h-3 mr-1" /> Done
-                  </UiBadge>
-                  <UiBadge v-else-if="sIdx === activeSessionIndex" variant="info">
-                    Up Next
-                  </UiBadge>
-                </div>
-                <p v-if="session.focusDescription" class="text-xs text-muted-foreground mb-3 pb-3 border-b border-white/5">
-                  {{ session.focusDescription }}
-                </p>
-                
-                <!-- Exercise List matching CoachTab layout -->
-                <WorkoutExerciseList :exercises="session.exercises" show-rest />
-              </div>
-            </UiCard>
-          </div>
+    <main class="flex-1 w-full overflow-y-auto overscroll-y-contain no-scrollbar flex flex-col">
+      <UiTelemetryLoader v-if="topLoaderText" :text="topLoaderText" />
 
-          <!-- Debug Buttons -->
-          <div class="flex gap-2 mt-2">
-            <UiButton
-              variant="ghost"
-              size="sm"
-              class="text-muted-foreground flex-1 border border-border/40 border-dashed hover:bg-muted/30"
-              @click="copyPlanJson"
-            >
-              <Copy class="w-3.5 h-3.5 mr-2 opacity-70" />
-              Copy Plan
-            </UiButton>
-          </div>
+      <div
+        v-if="showContentContainer"
+        class="w-full max-w-2xl mx-auto px-4 pb-28 flex flex-col gap-5"
+        :class="topLoaderText ? 'pt-0' : 'pt-4'"
+      >
+        <PastDueGraceBanner v-if="isInPastDueGrace" />
+
+        <div v-if="showStarterBadge && !topLoaderText" class="flex justify-end">
+          <UiBadge variant="info" class="uppercase tracking-wider tabular-nums">
+            {{ t("billing.starterRemaining", { remaining: starterRemainingCount, limit: starterLimitCount }) }}
+          </UiBadge>
         </div>
-      </template>
-      
-      <template v-else>
-        <EmptyState
-          :icon="CalendarIcon"
-          title="No Active Plan"
-          description="Generate a new training plan tailored to your goals and schedule."
-        >
-          <UiButton 
-            @click="regeneratePlan"
-            class="w-full max-w-xs mt-4 rounded-xl font-semibold shadow-sm"
-            :disabled="isLoading"
+
+        <UpgradeCard v-if="isCoachLocked && !isPollingCheckout" />
+
+        <template v-if="!isPlanLoading && activePlan">
+          <div class="flex flex-col gap-4">
+            <!-- Active Deload Banner / Ready-to-Complete Confirmation -->
+            <div
+              v-if="isDeloadActive && isDeloadReadyToComplete"
+              data-testid="plan-deload-ready-banner"
+              class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-2"
+            >
+              <div class="min-w-0">
+                <p class="text-micro text-emerald-400 font-bold uppercase tracking-wider">
+                  {{ t("deload.readyToCompleteTitle", { day: deloadCurrentDay }) }}
+                </p>
+                <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                  {{ t("deload.readyToCompleteDesc") }}
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <UiButton
+                  variant="default"
+                  size="xs"
+                  data-testid="plan-complete-deload-btn"
+                  class="active:scale-95"
+                  @click="completeDeloadEarly"
+                >
+                  {{ t("deload.completeButton") }}
+                </UiButton>
+                <UiButton
+                  variant="ghost"
+                  size="xs"
+                  data-testid="plan-discard-deload-btn"
+                  class="text-muted-foreground active:scale-95"
+                  @click="isEndDeloadSheetOpen = true"
+                >
+                  {{ t("deload.discardDeload") }}
+                </UiButton>
+              </div>
+              <p class="text-xs font-medium text-muted-foreground">{{ t("deload.overlayNote") }}</p>
+            </div>
+
+            <div
+              v-else-if="isDeloadActive"
+              data-testid="plan-deload-banner"
+              class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3 flex flex-col gap-2"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="text-micro text-orange-400 font-bold uppercase tracking-wider">
+                    {{ t("deload.activeTitle") }}
+                  </p>
+                  <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                    {{
+                      t("deload.daysRemaining", {
+                        days: deloadDaysRemaining,
+                        date: deloadEndsAt
+                          ? formatMediumDate(new Date(deloadEndsAt))
+                          : t("common.notAvailable"),
+                      })
+                    }}
+                  </p>
+                </div>
+                <UiButton
+                  variant="ghost"
+                  size="xs"
+                  data-testid="plan-end-deload-btn"
+                  class="shrink-0 text-orange-400 border border-orange-500/20 hover:bg-white/10 active:scale-95"
+                  @click="isEndDeloadSheetOpen = true"
+                >
+                  {{ t("deload.endButton") }}
+                </UiButton>
+              </div>
+              <div class="h-1.5 rounded-full bg-orange-900/30 overflow-hidden">
+                <div
+                  class="h-full rounded-full bg-orange-400/80 transition-all duration-300"
+                  :style="{ width: `${deloadProgressPercent}%` }"
+                ></div>
+              </div>
+              <p class="text-xs font-medium text-muted-foreground">{{ t("deload.overlayNote") }}</p>
+            </div>
+
+            <!-- Post-Deload Transition Card -->
+            <div
+              v-else-if="showPostDeloadTransition"
+              data-testid="plan-post-deload-transition"
+              class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-3"
+            >
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="text-micro text-emerald-400 font-bold uppercase tracking-wider">
+                    {{ t("deload.transitionTitle") }}
+                  </p>
+                  <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                    {{ t("deload.transitionDesc") }}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  :aria-label="t('common.close')"
+                  class="rounded-full p-2.5 bg-white/5 hover:bg-white/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95 text-muted-foreground shrink-0"
+                  @click="dismissPostDeloadTransition"
+                >
+                  <X class="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <UiButton
+                  variant="default"
+                  size="xs"
+                  data-testid="plan-continue-plan-btn"
+                  class="active:scale-95"
+                  @click="continueCurrentPlan"
+                >
+                  {{ t("deload.continueCurrentPlan") }}
+                </UiButton>
+                <UiButton
+                  variant="secondary"
+                  size="xs"
+                  data-testid="plan-build-mesocycle-btn"
+                  :disabled="isLoading || isRegenerating || isCoachLocked"
+                  class="active:scale-95"
+                  @click="buildNewMesocycle"
+                >
+                  {{ t("deload.buildNewMesocycle") }}
+                </UiButton>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-4">
+              <div class="flex items-center gap-2">
+                <h3 class="text-sm font-bold text-foreground">{{ t("plan.currentCycle") }}</h3>
+                <UiBadge variant="surface">{{ t("plan.cycleWeeks", { count: activePlan.cycleWeeks }, activePlan.cycleWeeks) }}</UiBadge>
+              </div>
+              <UiButton
+                variant="secondary"
+                size="xs"
+                class="shrink-0"
+                :disabled="isLoading || isRegenerating || isCoachLocked"
+                @click="regeneratePlan"
+              >
+                <RotateCw class="w-3.5 h-3.5 mr-1.5" :class="{ 'animate-spin': isRegenerating }" />
+                {{ t("plan.newPlan") }}
+              </UiButton>
+            </div>
+            
+            <div class="flex flex-col gap-4 w-full">
+              <UiCard
+                v-for="(session, sIdx) in displayedSessions"
+                :key="`${session.weekNumber}-${session.dayOfWeek}-${sIdx}`" 
+                class="p-0 transition-all overflow-hidden" 
+                :class="[ 
+                  sIdx === activeSessionIndex && 'border-primary/30 ring-1 ring-primary/20', 
+                  isPlanSessionCompleted(session.weekNumber, session.dayOfWeek) && 'opacity-60 grayscale-[0.3]'
+                ]"
+              >
+                <div class="p-4">
+                  <div class="flex items-start justify-between gap-3 mb-1">
+                    <div class="flex items-center gap-2 flex-wrap min-w-0">
+                      <h4 class="text-base font-bold tracking-tight text-foreground">{{ session.sessionLabel }}</h4>
+                      <span
+                        v-if="shouldShowWeekBadge(session.sessionLabel)"
+                        class="text-micro text-muted-foreground/60 shrink-0"
+                      >
+                        {{ t("plan.weekLabel", { week: session.weekNumber }) }}
+                      </span>
+                    </div>
+                    
+                    <UiBadge v-if="isPlanSessionCompleted(session.weekNumber, session.dayOfWeek)" variant="success">
+                      <CheckCircle2 class="w-3 h-3 mr-1" /> {{ t("plan.done") }}
+                    </UiBadge>
+                    <UiBadge v-else-if="sIdx === activeSessionIndex" variant="info">
+                      {{ t("plan.upNext") }}
+                    </UiBadge>
+                  </div>
+                  <p v-if="session.focusDescription" class="text-xs font-medium text-muted-foreground mt-0.5 mb-3 pb-3 border-b border-white/5">
+                    {{ session.focusDescription }}
+                  </p>
+                  
+                  <!-- Exercise List matching CoachTab layout -->
+                  <WorkoutExerciseList :exercises="session.exercises" show-rest />
+                </div>
+              </UiCard>
+            </div>
+
+            <div class="flex gap-2 mt-2">
+              <UiButton
+                variant="ghost"
+                size="sm"
+                class="text-muted-foreground flex-1 border border-border/40 border-dashed hover:bg-muted/30"
+                @click="copyPlan"
+              >
+                <Copy class="w-3.5 h-3.5 mr-2 opacity-70" />
+                {{ t("plan.copyPlan") }}
+              </UiButton>
+            </div>
+
+            <p class="text-xs font-medium text-muted-foreground/70 text-center leading-snug px-2">
+              {{ t("plan.disclaimer") }}
+            </p>
+          </div>
+        </template>
+        
+        <template v-else-if="!isPlanLoading && !isPollingCheckout">
+          <EmptyState
+            :icon="CalendarIcon"
+            :title="t('plan.emptyTitle')"
+            :description="t('plan.emptyDesc')"
           >
-            <RotateCw class="w-4 h-4 mr-2" :class="{ 'animate-spin': isLoading }" />
-            Generate New Plan
-          </UiButton>
-        </EmptyState>
-      </template>
+            <UiButton 
+              @click="regeneratePlan"
+              class="w-full max-w-xs mt-4 rounded-xl font-semibold shadow-sm"
+              :disabled="isLoading || isCoachLocked"
+            >
+              <RotateCw class="w-4 h-4 mr-2" :class="{ 'animate-spin': isLoading }" />
+              {{ t("plan.generateNewPlan") }}
+            </UiButton>
+          </EmptyState>
+        </template>
+      </div>
     </main>
+
+    <DeloadEndSheet
+      v-model:open="isEndDeloadSheetOpen"
+      :can-complete-early="canCompleteDeloadEarly"
+      @complete-early="completeDeloadEarly"
+      @cancel-deload="cancelDeload"
+    />
   </div>
 </template>
 

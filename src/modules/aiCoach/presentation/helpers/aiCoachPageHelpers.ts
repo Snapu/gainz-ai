@@ -1,15 +1,33 @@
-import DOMPurify from "dompurify";
-import { marked } from "marked";
-import { isoDateString } from "@/modules/sharedKernel/domain";
+import {
+  exerciseNameKey,
+  formatDurationMinutes,
+  formatDurationSeconds,
+  isoDateString,
+} from "@/modules/sharedKernel/domain";
+import { t } from "@/shared/presentation/i18n";
+import { formatNextUtcMidnightLocalTime } from "@/shared/presentation/i18n/formatters";
 import {
   type CoachingAdvice,
   type CoachingAdviceError,
   type CoachingMessage,
+  extractUserQuestion,
+  isDuration,
   type PlannedSession,
+  parseFirstRep,
   sanitizeSuggestedFollowUps,
+  splitReps,
   type TrainingPlan,
   upcastLegacyExercise,
 } from "../../domain";
+
+export {
+  extractUserQuestion,
+  formatDurationMinutes,
+  formatDurationSeconds,
+  isDuration,
+  parseFirstRep,
+  splitReps,
+};
 
 // ---------------------------------------------------------------------------
 // View-model types
@@ -23,6 +41,7 @@ export interface DisplayExercise {
   targetDistanceMeters?: number;
   targetWeight?: string;
   targetRpe?: number;
+  restSeconds?: number;
   notes?: string;
   supersetId?: string;
 }
@@ -31,15 +50,6 @@ export interface DisplayWorkoutGroup {
   id: string;
   isSuperset: boolean;
   exercises: DisplayExercise[];
-}
-
-export interface DisplayInsight {
-  id: string;
-  timestamp: string;
-  isLatest: boolean;
-  rawContent: string;
-  parsedData: CoachingAdvice | null;
-  requestPayload: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -69,49 +79,13 @@ export function tryParseCoachingAdvice(content: string): CoachingAdvice | null {
 }
 
 export function getAiErrorDescription(error: CoachingAdviceError | string): string {
-  return error === "missing-api-key"
-    ? "No API Key configured! Please add one in your profile."
-    : "Failed to get AI response. Please try again.";
-}
-
-/**
- * Extracts a human-readable user question from message content, filtering out
- * internal automated request triggers and raw prompt context payloads.
- */
-export function extractUserQuestion(content?: string | null): string | null {
-  if (!content) return null;
-  const trimmed = content.trim();
-  if (
-    !trimmed ||
-    trimmed === "AI request" ||
-    trimmed === "Please generate a new 2-week mesocycle plan."
-  ) {
-    return null;
+  if (error === "rate-limit-exceeded") {
+    return t("coach.rateLimitDesc", { time: formatNextUtcMidnightLocalTime() });
   }
-
-  // Check if content is an assembled system prompt payload (which always starts with # session and metadata/sections)
-  if (
-    (trimmed.startsWith("# session\n") || trimmed.startsWith("# session\r\n")) &&
-    (/(?:^|\r?\n)(?:date|mode|phase|status):/m.test(trimmed) ||
-      /(?:^|\r?\n)# (?:workload|muscles|exercises|e1rm|today|program|events|history|logs|update|profile)/m.test(
-        trimmed,
-      ))
-  ) {
-    const match = trimmed.match(
-      /(?:^|\r?\n)# question\r?\n([\s\S]*?)(?=(?:\r?\n){1,2}# (?:workload|muscles|exercises|e1rm|update|plan|profile|goals|today|program|events|history|logs|\d+d|all)(?:\r?\n|$)|$)/,
-    );
-    if (match?.[1]) {
-      const q = match[1].trim();
-      if (!q || q === "AI request" || q === "Please generate a new 2-week mesocycle plan.") {
-        return null;
-      }
-      return q;
-    }
-    // Assembled prompt payload without an explicit user question (automated daily advice/session trigger)
-    return null;
+  if (error === "unauthorized") {
+    return t("auth.sessionExpiredDesc");
   }
-
-  return trimmed;
+  return t("coach.genericErrorDesc");
 }
 
 function isStaleAutomatedWorkout(
@@ -133,19 +107,31 @@ interface TodayCoachWorkoutEntry {
   isStale: boolean;
 }
 
+function isTimestampInWindows(
+  timestamp: string,
+  windows?: readonly { start: Date; end: Date }[],
+): boolean {
+  if (!windows || windows.length === 0) return false;
+  const tsMs = Date.parse(timestamp);
+  if (!Number.isFinite(tsMs)) return false;
+  return windows.some((w) => tsMs >= w.start.getTime() && tsMs <= w.end.getTime());
+}
+
 function* iterateTodayCoachWorkouts(options: {
   messages: readonly CoachingMessage[];
   todayIso: string;
   plan?: TrainingPlan | null;
   completedSessions: ReadonlySet<string>;
   targetSession?: PlannedSession;
+  ignoredWindows?: readonly { start: Date; end: Date }[];
 }): Generator<TodayCoachWorkoutEntry> {
-  const { messages, todayIso, plan, completedSessions, targetSession } = options;
+  const { messages, todayIso, plan, completedSessions, targetSession, ignoredWindows } = options;
 
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     if (msg?.role !== "coach") continue;
     if (isoDateString(new Date(msg.timestamp)) !== todayIso) break;
+    if (isTimestampInWindows(msg.timestamp, ignoredWindows)) continue;
 
     const workout = tryParseCoachingAdvice(msg.content)?.recommendedWorkout as
       | DisplayExercise[]
@@ -190,6 +176,26 @@ export function findStaleTodayMessageIds(options: {
 }
 
 /**
+ * Extracts today's latest valid coach-prescribed workout and creation timestamp,
+ * skipping stale completed sessions and any messages created inside closed deload windows.
+ */
+export function resolveTodaysCoachWorkoutWithMeta(options: {
+  messages: readonly CoachingMessage[];
+  todayIso: string;
+  plan?: TrainingPlan | null;
+  completedSessions: ReadonlySet<string>;
+  targetSession?: PlannedSession;
+  ignoredWindows?: readonly { start: Date; end: Date }[];
+}): { workout: DisplayExercise[]; timestamp: string } | undefined {
+  for (const { msg, workout, isStale } of iterateTodayCoachWorkouts(options)) {
+    if (!isStale) {
+      return { workout, timestamp: msg.timestamp };
+    }
+  }
+  return undefined;
+}
+
+/**
  * Extracts today's latest valid coach-prescribed workout from the message history,
  * skipping automated responses that prescribed an already-completed session.
  */
@@ -199,13 +205,9 @@ export function resolveTodaysCoachWorkout(options: {
   plan?: TrainingPlan | null;
   completedSessions: ReadonlySet<string>;
   targetSession?: PlannedSession;
+  ignoredWindows?: readonly { start: Date; end: Date }[];
 }): DisplayExercise[] | undefined {
-  for (const { workout, isStale } of iterateTodayCoachWorkouts(options)) {
-    if (!isStale) {
-      return workout;
-    }
-  }
-  return undefined;
+  return resolveTodaysCoachWorkoutWithMeta(options)?.workout;
 }
 
 // ---------------------------------------------------------------------------
@@ -217,23 +219,33 @@ export function groupWorkout(workout: DisplayExercise[] | undefined): DisplayWor
   if (!workout || workout.length === 0) return null;
 
   const groups: DisplayWorkoutGroup[] = [];
+  const standaloneCounts = new Map<string, number>();
+
   workout.forEach((ex) => {
-    if (ex.supersetId) {
-      const existing = groups.find((g) => g.isSuperset && g.id === ex.supersetId);
+    const supersetId = ex.supersetId?.trim();
+    if (supersetId) {
+      const existing = groups.find((g) => g.isSuperset && g.id === supersetId);
       if (existing) {
         existing.exercises.push(ex);
       } else {
-        groups.push({ id: ex.supersetId, isSuperset: true, exercises: [ex] });
+        groups.push({ id: supersetId, isSuperset: true, exercises: [ex] });
       }
     } else {
-      groups.push({ id: crypto.randomUUID(), isSuperset: false, exercises: [ex] });
+      const normalized = exerciseNameKey(ex.exerciseName);
+      const occurrence = standaloneCounts.get(normalized) ?? 0;
+      standaloneCounts.set(normalized, occurrence + 1);
+      groups.push({
+        id: `exercise:${normalized}:${occurrence}`,
+        isSuperset: false,
+        exercises: [ex],
+      });
     }
   });
   return groups;
 }
 
 // ---------------------------------------------------------------------------
-// Weight / rep string parsing
+// Weight string parsing
 // ---------------------------------------------------------------------------
 
 /** Extracts numeric weight in kg from strings like "80kg", "80.5 kg", "80,5kg". */
@@ -243,29 +255,21 @@ export function parseWeight(targetWeight?: string): number | undefined {
   return match?.[1] ? parseFloat(match[1].replace(",", ".")) : undefined;
 }
 
-/**
- * Extracts the upper bound of a rep range from strings like "8-12" → 12, "10" → 10.
- * Uses the upper bound so the prefill starts at the target ceiling.
- */
-export function parseFirstRep(targetReps?: string): number | undefined {
-  if (!targetReps) return undefined;
-  const rangeMatch = targetReps.match(/(\d+)\s*-\s*(\d+)/);
-  if (rangeMatch?.[2]) return parseInt(rangeMatch[2], 10);
-  const singleMatch = targetReps.match(/(\d+)/);
-  return singleMatch?.[1] ? parseInt(singleMatch[1], 10) : undefined;
-}
+const BODYWEIGHT_EXACT_RE = /^(?:bodyweight|bw|körpergewicht|eigengewicht|eigengew\.?)$/;
+const BODYWEIGHT_PLUS_RE =
+  /^(?:bodyweight|bw|körpergewicht|eigengewicht|eigengew\.?)\s*\+\s*(\d+[.,]?\d*)\s*(.*)$/;
 
-/** Splits a weight string like "80.5kg" into `{ value: "80.5", unit: "kg" }`. Also handles "bodyweight" elegantly. */
+/** Splits a weight string like "80.5kg" into `{ value: "80.5", unit: "kg" }`. Also handles English/German bodyweight terms. */
 export function splitWeight(weightStr?: string): { value: string; unit: string } {
   if (!weightStr) return { value: "", unit: "" };
 
   const lower = weightStr.toLowerCase().trim();
 
-  if (lower === "bodyweight" || lower === "bw") {
+  if (BODYWEIGHT_EXACT_RE.test(lower)) {
     return { value: "BW", unit: "" };
   }
 
-  const bwPlusMatch = lower.match(/^(?:bodyweight|bw)\s*\+\s*(\d+[.,]?\d*)\s*(.*)$/);
+  const bwPlusMatch = lower.match(BODYWEIGHT_PLUS_RE);
   if (bwPlusMatch) {
     return { value: `BW + ${bwPlusMatch[1]}`, unit: bwPlusMatch[2] || "kg" };
   }
@@ -277,49 +281,11 @@ export function splitWeight(weightStr?: string): { value: string; unit: string }
   return { value: weightStr, unit: "" };
 }
 
-/** LEGACY: Determines if a reps string represents a duration. Used for backward compatibility with older plans. */
-export function isDuration(reps?: string): boolean {
-  if (!reps) return false;
-  const lower = reps.toLowerCase();
-  return (
-    lower.includes("sec") ||
-    lower.includes("min") ||
-    lower.includes("hr") ||
-    lower.includes("time") ||
-    lower.includes("hold") ||
-    /^[\d\s.,-]+s$/.test(lower)
-  );
-}
-
-/** LEGACY: Splits a reps string like "30 secs" into `{ value: "30", unit: "secs" }`. Returns single value for simple ranges. */
-export function splitReps(reps?: string): { value: string; unit: string } {
-  if (!reps) return { value: "", unit: "" };
-
-  // Match leading numbers, dots, commas, hyphens and spaces
-  const match = reps.match(/^([\d\s.,-]+)(.*)$/);
-  if (match && match[1].trim() !== "") {
-    return { value: match[1].trim(), unit: match[2].trim() };
-  }
-
-  return { value: reps, unit: "" };
-}
-
 // ---------------------------------------------------------------------------
 // Markdown rendering
 // ---------------------------------------------------------------------------
 
-/** Renders markdown (bold, italic, lists, newlines, etc.) to safe HTML via marked and DOMPurify. */
-export function renderMarkdown(text: string): string {
-  if (!text) return "";
-  const rawHtml = marked.parse(text, {
-    breaks: true,
-    gfm: true,
-    async: false,
-  }) as string;
-  return DOMPurify.sanitize(rawHtml, {
-    ALLOWED_TAGS: ["p", "strong", "em", "br", "ul", "ol", "li", "code", "blockquote"],
-  });
-}
+export { renderMarkdown } from "@/shared/presentation/lib/markdown";
 
 // ---------------------------------------------------------------------------
 // Exercise card helpers
@@ -347,9 +313,10 @@ export function getValidSupersetId(
   exercise: { supersetId?: string } | undefined,
   allExercises: Array<{ supersetId?: string }>,
 ): string | undefined {
-  if (!exercise?.supersetId) return undefined;
-  const count = allExercises.filter((e) => e.supersetId === exercise.supersetId).length;
-  return count > 1 ? exercise.supersetId : undefined;
+  const supersetId = exercise?.supersetId?.trim();
+  if (!supersetId) return undefined;
+  const count = allExercises.filter((e) => e.supersetId?.trim() === supersetId).length;
+  return count > 1 ? supersetId : undefined;
 }
 
 /**
@@ -390,4 +357,90 @@ export function isSupersetStart(index: number, exercises: Array<{ supersetId?: s
   if (!current) return false;
   const prev = getValidSupersetId(exercises[index - 1], exercises);
   return prev !== current;
+}
+
+// ---------------------------------------------------------------------------
+// Plan sharing / prescription formatting
+// ---------------------------------------------------------------------------
+
+/** Formats sets and target (distance, duration, reps, or set count) for display and sharing. */
+export function formatExercisePrescription(
+  ex: Pick<
+    DisplayExercise,
+    "targetSets" | "targetReps" | "targetDurationSeconds" | "targetDistanceMeters"
+  >,
+): string {
+  if (ex.targetDistanceMeters != null) {
+    return `${ex.targetSets} × ${ex.targetDistanceMeters} ${t("common.m")}`;
+  }
+  if (ex.targetDurationSeconds != null) {
+    const d = formatDurationSeconds(ex.targetDurationSeconds);
+    const unit = d.unit === "min" ? t("common.min") : t("common.s");
+    return `${ex.targetSets} × ${d.value} ${unit}`;
+  }
+  const trimmedReps = ex.targetReps?.trim();
+  if (trimmedReps) return `${ex.targetSets} × ${trimmedReps}`;
+  return t("coach.card.setsCount", { count: ex.targetSets }, ex.targetSets);
+}
+
+function sanitizeShareText(value: string, stripMarker?: "*" | "_"): string {
+  const withoutMarker = stripMarker ? value.replaceAll(stripMarker, "") : value;
+  return withoutMarker.replace(/\s+/g, " ").trim();
+}
+
+function formatShareExerciseLine(ex: DisplayExercise): string {
+  const prescription = formatExercisePrescription({
+    ...ex,
+    targetReps: ex.targetReps ? sanitizeShareText(ex.targetReps) : ex.targetReps,
+  });
+  const details = [prescription];
+  const weight = ex.targetWeight ? sanitizeShareText(ex.targetWeight) : "";
+  if (weight) {
+    details.push(weight);
+  }
+  if (ex.targetRpe != null && Number.isFinite(ex.targetRpe) && ex.targetRpe > 0) {
+    details.push(`${t("coach.card.rpe")} ${ex.targetRpe}`);
+  }
+  if (ex.restSeconds != null && Number.isFinite(ex.restSeconds) && ex.restSeconds > 0) {
+    details.push(t("plan.shareRest", { seconds: ex.restSeconds }));
+  }
+  return `${sanitizeShareText(ex.exerciseName)} — ${details.join(" · ")}`;
+}
+
+function formatShareSessionHeading(session: PlannedSession): string {
+  const label = sanitizeShareText(session.sessionLabel, "*");
+  const weekLabel = t("plan.weekLabel", { week: session.weekNumber });
+
+  if (!label) return `*${weekLabel}*`;
+  return shouldShowWeekBadge(label) ? `*${label} · ${weekLabel}*` : `*${label}*`;
+}
+
+function formatShareWorkoutGroup(group: DisplayWorkoutGroup): string[] {
+  if (group.isSuperset && group.exercises.length > 1) {
+    return [
+      `- *${t("coach.card.superset")}*`,
+      ...group.exercises.map((ex) => `  - ${formatShareExerciseLine(ex)}`),
+    ];
+  }
+  return group.exercises.map((ex) => `- ${formatShareExerciseLine(ex)}`);
+}
+
+function formatShareSessionBlock(session: PlannedSession): string {
+  const heading = formatShareSessionHeading(session);
+  const focus = session.focusDescription ? sanitizeShareText(session.focusDescription, "_") : "";
+  const headerBlock = focus ? `${heading}  \n_${focus}_` : heading;
+
+  const exerciseLines = (groupWorkout(session.exercises) ?? []).flatMap(formatShareWorkoutGroup);
+  if (exerciseLines.length === 0) return headerBlock;
+
+  return `${headerBlock}\n\n${exerciseLines.join("\n")}`;
+}
+
+/** Formats a TrainingPlan into messenger-ready plain text with bold/italic markdown markers. */
+export function formatTrainingPlanForShare(
+  plan: Pick<TrainingPlan, "cycleWeeks" | "sessions">,
+): string {
+  const header = `*${t("plan.shareTitle")} (${t("plan.cycleWeeks", { count: plan.cycleWeeks }, plan.cycleWeeks)})*`;
+  const sessionBlocks = plan.sessions.map(formatShareSessionBlock);
+  return [header, ...sessionBlocks].join("\n\n");
 }

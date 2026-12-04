@@ -1,4 +1,5 @@
 import { type ComputedRef, computed, onBeforeUnmount, type Ref, ref } from "vue";
+import { createResumeSync } from "./createResumeSync";
 
 /**
  * Tracks the on-screen keyboard offset for `position: fixed` bottom sheets by
@@ -21,6 +22,7 @@ export function useKeyboardHeight(): {
   const layoutHeight = ref(window.innerHeight);
   const visibleHeight = ref(window.visualViewport?.height ?? window.innerHeight);
   const offsetTop = ref(window.visualViewport?.offsetTop ?? 0);
+  let disposed = false;
 
   function update(): void {
     layoutHeight.value = window.innerHeight;
@@ -28,14 +30,19 @@ export function useKeyboardHeight(): {
     offsetTop.value = window.visualViewport?.offsetTop ?? 0;
   }
 
+  const resumeSync = createResumeSync(update);
+
   function startTracking(): void {
+    if (disposed) return;
     update();
     window.addEventListener("resize", update);
     window.visualViewport?.addEventListener("resize", update);
     window.visualViewport?.addEventListener("scroll", update);
+    resumeSync.start();
   }
 
   function stopTracking(): void {
+    resumeSync.stop();
     window.removeEventListener("resize", update);
     window.visualViewport?.removeEventListener("resize", update);
     window.visualViewport?.removeEventListener("scroll", update);
@@ -48,7 +55,10 @@ export function useKeyboardHeight(): {
     Math.max(0, layoutHeight.value - visibleHeight.value - offsetTop.value),
   );
 
-  onBeforeUnmount(stopTracking);
+  onBeforeUnmount(() => {
+    disposed = true;
+    stopTracking();
+  });
 
   return { visibleHeight, keyboardHeight, startTracking, stopTracking };
 }

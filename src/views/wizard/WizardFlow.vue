@@ -1,43 +1,42 @@
 <script setup lang="ts">
-import { ArrowLeft, Check, Sparkles } from "@lucide/vue";
+import { ArrowLeft, Check } from "@lucide/vue";
 import { useStepper } from "@vueuse/core";
 import { storeToRefs } from "pinia";
-import { computed, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import type {
-  EquipmentOption,
-  FitnessGoal,
-  FitnessLevel,
-  WorkoutLocation,
+import type { FitnessGoal, FitnessLevel, WorkoutLocation } from "@/modules/profile/presentation";
+import {
+  EquipmentSelector,
+  useUserProfileStore,
+  WIZARD_STEPS,
 } from "@/modules/profile/presentation";
-import { useUserProfileStore, WIZARD_STEPS } from "@/modules/profile/presentation";
+import AppHeader from "@/shared/presentation/components/AppHeader.vue";
+import { uiFieldClass } from "@/shared/presentation/components/ui/styles";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
-import UiInput from "@/shared/presentation/components/ui/UiInput.vue";
 import UiNumberField from "@/shared/presentation/components/ui/UiNumberField.vue";
 import UiTextarea from "@/shared/presentation/components/ui/UiTextarea.vue";
 import UiToggleGroup from "@/shared/presentation/components/ui/UiToggleGroup.vue";
 import UiToggleGroupItem from "@/shared/presentation/components/ui/UiToggleGroupItem.vue";
+import { t } from "@/shared/presentation/i18n";
+import { renderMarkdown } from "@/shared/presentation/lib/markdown";
+import { cn } from "@/shared/presentation/lib/utils";
 
 const router = useRouter();
 const route = useRoute();
 const profileStore = useUserProfileStore();
-const { userProfile, apiKey } = storeToRefs(profileStore);
+const { userProfile } = storeToRefs(profileStore);
 
 const isEditMode = computed(() => route.query.mode === "edit");
 
-const fitnessGoalLabels: [string, FitnessGoal][] = [
-  ["Build muscle", "build_muscle"],
-  ["Lose fat", "lose_fat"],
-  ["Improve endurance", "improve_endurance"],
-  ["Increase mobility", "increase_mobility"],
-  ["General fitness", "general_fitness"],
+const fitnessGoalOptions: FitnessGoal[] = [
+  "build_muscle",
+  "lose_fat",
+  "improve_endurance",
+  "increase_mobility",
+  "general_fitness",
 ];
 
-const fitnessLevelLabels: [string, FitnessLevel][] = [
-  ["Beginner", "beginner"],
-  ["Intermediate", "intermediate"],
-  ["Advanced", "advanced"],
-];
+const fitnessLevelOptions: FitnessLevel[] = ["beginner", "intermediate", "advanced"];
 
 const workoutDaysPerWeekLabels: [string, number][] = [
   ["2", 2],
@@ -46,74 +45,93 @@ const workoutDaysPerWeekLabels: [string, number][] = [
   ["5+", 5],
 ];
 
-const workoutLocationLabels: [string, WorkoutLocation][] = [
-  ["Gym", "gym"],
-  ["Home", "home"],
-  ["Both", "both"],
-];
+const workoutLocationOptions: WorkoutLocation[] = ["gym", "home", "both"];
 
-const equipmentOptionLabels: [string, EquipmentOption][] = [
-  ["Bodyweight only", "bodyweight"],
-  ["Resistance bands", "resistance_bands"],
-  ["Suspension trainer (e.g. TRX)", "suspension_trainer"],
-  ["Gymnastic rings", "gymnastic_rings"],
-  ["Pull-up bar", "pull_up_bar"],
-  ["Dip bar", "dip_bar"],
-  ["Dumbbells", "dumbbells"],
-  ["Kettlebells", "kettlebells"],
-  ["Barbell & rack", "barbell_rack"],
-  ["Bench", "bench"],
-  ["Cable machine", "cable_machine"],
-  ["Cardio machines", "cardio_machine"],
-  ["Medicine ball", "medicine_ball"],
-];
-
-const apiKeyString = computed({
-  get: () => apiKey.value || "",
-  set: (val: string) => {
-    apiKey.value = val || null;
-  },
-});
-
-const workoutDaysString = computed({
+const workoutDaysString = computed<string | undefined>({
   get: () =>
     userProfile.value.workoutDaysPerWeek ? String(userProfile.value.workoutDaysPerWeek) : "",
-  set: (val: string) => {
-    userProfile.value.workoutDaysPerWeek = val === "" ? undefined : Number(val);
+  set: (val: string | undefined) => {
+    userProfile.value.workoutDaysPerWeek = !val ? undefined : Number(val);
   },
 });
 
-const workoutDurationLabels: [string, number][] = [
-  ["30 min", 30],
-  ["45 min", 45],
-  ["60 min", 60],
-  ["90 min", 90],
-];
+const workoutDurationValues = [30, 45, 60, 90] as const;
 
-const workoutDurationString = computed({
+const workoutDurationString = computed<string | undefined>({
   get: () =>
     userProfile.value.workoutDurationMinutes
       ? String(userProfile.value.workoutDurationMinutes)
       : "",
-  set: (val: string) => {
-    userProfile.value.workoutDurationMinutes = val === "" ? undefined : Number(val);
+  set: (val: string | undefined) => {
+    userProfile.value.workoutDurationMinutes = !val ? undefined : Number(val);
   },
 });
 
 const stepper = useStepper(
   WIZARD_STEPS.reduce(
     (acc, step) => {
-      acc[step.id] = { title: step.title };
+      acc[step.id] = { id: step.id };
       return acc;
     },
-    {} as Record<string, { title: string }>,
+    {} as Record<string, { id: (typeof WIZARD_STEPS)[number]["id"] }>,
   ),
 );
+
+const isEditingExtra = ref(false);
+const extraTextareaWrapperRef = ref<HTMLDivElement | null>(null);
+const extraTextareaRef = ref<InstanceType<typeof UiTextarea> | null>(null);
+
+const renderedExtraMarkdown = computed<string>(() =>
+  renderMarkdown(userProfile.value.freeUserInput ?? ""),
+);
+
+const showExtraPreview = computed<boolean>(
+  () => !isEditingExtra.value && Boolean(renderedExtraMarkdown.value.trim()),
+);
+
+function startEditingExtra(event?: MouseEvent): void {
+  if (event && window.getSelection()?.toString()) return;
+  isEditingExtra.value = true;
+  extraTextareaWrapperRef.value?.removeAttribute("aria-hidden");
+  extraTextareaRef.value?.textarea?.focus();
+}
+
+function normalizeEmptyExtraInput(): void {
+  if (!userProfile.value.freeUserInput?.trim()) {
+    userProfile.value.freeUserInput = undefined;
+  }
+}
+
+function handleExtraBlur(event?: FocusEvent): void {
+  if (
+    event?.relatedTarget instanceof HTMLElement &&
+    event.relatedTarget.dataset.extraAction === "done"
+  ) {
+    return;
+  }
+  normalizeEmptyExtraInput();
+  isEditingExtra.value = false;
+}
+
+function handleDoneBlur(event: FocusEvent): void {
+  if (event.relatedTarget === extraTextareaRef.value?.textarea) {
+    return;
+  }
+  handleExtraBlur();
+}
+
+function finishEditingExtra(): void {
+  normalizeEmptyExtraInput();
+  isEditingExtra.value = false;
+  extraTextareaRef.value?.textarea?.blur();
+}
 
 // SYNC: URL -> Stepper (Initial & Changes)
 watch(
   () => route.params.step,
   (newStep) => {
+    normalizeEmptyExtraInput();
+    isEditingExtra.value = false;
     if (newStep && WIZARD_STEPS.some((s) => s.id === newStep)) {
       stepper.goTo(newStep as string);
     }
@@ -123,6 +141,8 @@ watch(
 
 // SYNC: Stepper -> URL
 watch(stepper.index, (newIndex) => {
+  normalizeEmptyExtraInput();
+  isEditingExtra.value = false;
   const newStep = WIZARD_STEPS[newIndex];
   if (newStep && newStep.id !== route.params.step) {
     router.replace({
@@ -137,6 +157,7 @@ const totalSteps = computed(() => stepsArray.value.length);
 const currentStepIndex = stepper.index;
 
 function handleNext() {
+  normalizeEmptyExtraInput();
   if (stepper.isLast.value) {
     // If we're on the last step, mark as complete and route to logs
     profileStore.hasCompletedSetup = true;
@@ -145,6 +166,11 @@ function handleNext() {
     stepper.goToNext();
   }
 }
+
+const currentStepTitle = computed(() => {
+  const stepId = stepper.current.value?.id;
+  return stepId ? t(`wizard.steps.${stepId}.title`) : t("wizard.editProfile");
+});
 
 function handleBack() {
   if (stepper.isFirst.value) {
@@ -155,6 +181,7 @@ function handleBack() {
 }
 
 function skipWizard() {
+  normalizeEmptyExtraInput();
   profileStore.hasCompletedSetup = true;
   router.push("/app/home");
 }
@@ -163,25 +190,29 @@ function skipWizard() {
 <template>
   <div class="h-full bg-background flex flex-col pt-safe overflow-hidden">
     <!-- Header -->
-    <header 
-      class="flex items-center justify-between h-13 px-4 shrink-0 bg-background/90 backdrop-blur-xl transition-all z-20 select-none touch-none"
-      :class="{ 'border-b border-white/5': isEditMode }"
-    >
+    <AppHeader
+      v-if="isEditMode"
+      show-back
+      :title="currentStepTitle"
+      class="shrink-0"
+      @back="router.back()"
+    />
+    <AppHeader v-else class="shrink-0 border-b-0">
       <!-- Left: Back Button -->
       <UiButton
-        v-if="!stepper.isFirst.value || isEditMode"
+        v-if="!stepper.isFirst.value"
         variant="ghost"
         size="icon"
-        class="rounded-full w-10 h-10 -ml-1"
-        aria-label="Back"
-        @click="isEditMode ? skipWizard() : handleBack()"
+        class="-ml-1 shrink-0"
+        :aria-label="t('common.back')"
+        @click="handleBack"
       >
         <ArrowLeft class="w-5 h-5" />
       </UiButton>
-      <div v-else class="w-10 h-10"></div>
+      <div v-else class="w-9 h-9 shrink-0"></div>
 
-      <!-- Center: Progress or Title -->
-      <div v-if="!isEditMode" class="flex gap-2 items-center mx-4 flex-1 justify-center max-w-[200px]">
+      <!-- Center: Progress -->
+      <div class="flex gap-2 items-center mx-auto flex-1 justify-center max-w-[200px]">
         <div
           v-for="idx in totalSteps"
           :key="idx"
@@ -193,51 +224,48 @@ function skipWizard() {
           ]"
         ></div>
       </div>
-      <div v-else class="flex-1 text-center">
-        <h1 class="text-sm font-bold uppercase tracking-widest text-muted-foreground/60 italic">Edit Profile</h1>
-      </div>
 
-      <!-- Right: Skip or Spacer -->
-      <UiButton
-        v-if="!isEditMode"
-        variant="ghost"
-        class="text-primary font-semibold tracking-wide"
-        @click="skipWizard"
-      >
-        Skip
-      </UiButton>
-      <div v-else class="w-10 h-10"></div>
-    </header>
+      <!-- Right: Skip -->
+      <template #actions>
+        <UiButton
+          variant="ghost"
+          class="text-primary font-semibold tracking-wide"
+          @click="skipWizard"
+        >
+          {{ t("common.skip") }}
+        </UiButton>
+      </template>
+    </AppHeader>
 
     <!-- Content Area -->
     <main class="flex-1 overflow-y-auto overscroll-y-contain px-6 pb-32 flex flex-col mt-4">
-      <div class="flex-1 animate-in fade-in slide-in-from-right-4 duration-300" :key="currentStepIndex">
+      <div class="flex-1 min-w-0 w-full animate-in fade-in slide-in-from-right-4 duration-300" :key="currentStepIndex">
         <!-- Goal -->
         <template v-if="stepper.isCurrent('goal')">
-          <h2 class="text-3xl font-bold mb-2 tracking-tight">What's your primary goal?</h2>
-          <p class="text-muted-foreground mb-10 text-lg">Select all that apply.</p>
+          <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.goal.heading") }}</h2>
+          <p class="text-muted-foreground mb-10 text-lg">{{ t("wizard.steps.goal.subtitle") }}</p>
           <UiToggleGroup type="multiple" v-model="userProfile.fitnessGoal">
-            <UiToggleGroupItem v-for="[label, value] in fitnessGoalLabels" :key="value" :value="value">
-              {{ label }}
+            <UiToggleGroupItem v-for="goal in fitnessGoalOptions" :key="goal" :value="goal">
+              {{ t(`wizard.fitnessGoal.${goal}`) }}
             </UiToggleGroupItem>
           </UiToggleGroup>
         </template>
 
         <!-- Level -->
         <template v-else-if="stepper.isCurrent('level')">
-          <h2 class="text-3xl font-bold mb-2 tracking-tight">Experience level</h2>
-          <p class="text-muted-foreground mb-10 text-lg">How long have you been training?</p>
+          <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.level.heading") }}</h2>
+          <p class="text-muted-foreground mb-10 text-lg">{{ t("wizard.steps.level.subtitle") }}</p>
           <UiToggleGroup type="single" v-model="userProfile.fitnessLevel">
-            <UiToggleGroupItem v-for="[label, value] in fitnessLevelLabels" :key="value" :value="value">
-              {{ label }}
+            <UiToggleGroupItem v-for="level in fitnessLevelOptions" :key="level" :value="level">
+              {{ t(`wizard.fitnessLevel.${level}`) }}
             </UiToggleGroupItem>
           </UiToggleGroup>
         </template>
 
         <!-- Days -->
         <template v-else-if="stepper.isCurrent('days')">
-          <h2 class="text-3xl font-bold mb-2 tracking-tight">Training frequency</h2>
-          <p class="text-muted-foreground mb-10 text-lg">Workouts per week</p>
+          <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.days.heading") }}</h2>
+          <p class="text-muted-foreground mb-10 text-lg">{{ t("wizard.steps.days.subtitle") }}</p>
           <UiToggleGroup type="single" v-model="workoutDaysString" class="grid grid-cols-2">
             <UiToggleGroupItem v-for="[label, value] in workoutDaysPerWeekLabels" :key="value" :value="String(value)" class="justify-center h-20 text-xl font-bold">
               {{ label }}
@@ -247,73 +275,106 @@ function skipWizard() {
 
         <!-- Duration -->
         <template v-else-if="stepper.isCurrent('duration')">
-          <h2 class="text-3xl font-bold mb-2 tracking-tight">Session length</h2>
-          <p class="text-muted-foreground mb-10 text-lg">How long do you usually train?</p>
+          <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.duration.heading") }}</h2>
+          <p class="text-muted-foreground mb-10 text-lg">{{ t("wizard.steps.duration.subtitle") }}</p>
           <UiToggleGroup type="single" v-model="workoutDurationString" class="grid grid-cols-2">
-            <UiToggleGroupItem v-for="[label, value] in workoutDurationLabels" :key="value" :value="String(value)" class="justify-center h-20 text-xl font-bold">
-              {{ label }}
+            <UiToggleGroupItem v-for="mins in workoutDurationValues" :key="mins" :value="String(mins)" class="justify-center h-20 text-xl font-bold">
+              {{ t("wizard.durationOption", { minutes: mins }) }}
             </UiToggleGroupItem>
           </UiToggleGroup>
         </template>
 
         <!-- Location -->
         <template v-else-if="stepper.isCurrent('location')">
-          <h2 class="text-3xl font-bold mb-2 tracking-tight">Where do you train?</h2>
-          <p class="text-muted-foreground mb-10 text-lg">Sets your equipment baseline.</p>
+          <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.location.heading") }}</h2>
+          <p class="text-muted-foreground mb-10 text-lg">{{ t("wizard.steps.location.subtitle") }}</p>
           <UiToggleGroup type="single" v-model="userProfile.workoutLocation">
-            <UiToggleGroupItem v-for="[label, value] in workoutLocationLabels" :key="value" :value="value">
-              {{ label }}
+            <UiToggleGroupItem v-for="loc in workoutLocationOptions" :key="loc" :value="loc">
+              {{ t(`wizard.workoutLocation.${loc}`) }}
             </UiToggleGroupItem>
           </UiToggleGroup>
         </template>
 
         <!-- Equipment -->
         <template v-else-if="stepper.isCurrent('equipment')">
-          <h2 class="text-3xl font-bold mb-2 tracking-tight">Equipment access</h2>
-          <p class="text-muted-foreground mb-10 text-lg">Select what you have available.</p>
-          <UiToggleGroup type="multiple" v-model="userProfile.equipmentAccess">
-            <UiToggleGroupItem v-for="[label, value] in equipmentOptionLabels" :key="value" :value="value" class="py-3">
-              {{ label }}
-            </UiToggleGroupItem>
-          </UiToggleGroup>
+          <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.equipment.heading") }}</h2>
+          <p class="text-muted-foreground mb-10 text-lg">{{ t("wizard.steps.equipment.subtitle") }}</p>
+          <EquipmentSelector v-model="userProfile.equipmentAccess" />
         </template>
 
         <!-- Body Stats -->
         <template v-else-if="stepper.isCurrent('stats')">
-          <h2 class="text-3xl font-bold mb-2 tracking-tight">Body Stats</h2>
-          <p class="text-muted-foreground mb-10 text-lg">Optional, helps the AI format plans.</p>
+          <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.stats.heading") }}</h2>
+          <p class="text-muted-foreground mb-10 text-lg">{{ t("wizard.steps.stats.subtitle") }}</p>
           <div class="space-y-6">
-            <UiNumberField v-model="userProfile.age" label="Age" :min="10" :max="120" />
-            <UiNumberField v-model="userProfile.heightCm" label="Height (cm)" :min="50" :max="300" />
-            <UiNumberField v-model="userProfile.weightKg" label="Weight (kg)" :min="20" :max="300" :step="0.5" />
+            <UiNumberField v-model="userProfile.age" :label="t('wizard.steps.stats.age')" :min="10" :max="120" />
+            <UiNumberField v-model="userProfile.heightCm" :label="t('wizard.steps.stats.heightCm')" :min="50" :max="300" />
+            <UiNumberField v-model="userProfile.weightKg" :label="t('wizard.steps.stats.weightKg')" :min="20" :max="300" :step="0.5" />
           </div>
         </template>
 
         <!-- Free Input -->
         <template v-else-if="stepper.isCurrent('extra')">
-          <h2 class="text-3xl font-bold mb-2 tracking-tight">Additional Context</h2>
-          <p class="text-muted-foreground mb-10 text-lg">Any injuries, specific focus areas, or limitations?</p>
-          <UiTextarea
-            v-model="userProfile.freeUserInput"
-            auto-resize
-            placeholder="e.g. Bad left knee, want to focus on explosive strength..."
-            class="min-h-[160px] overflow-hidden"
-          />
-        </template>
-
-        <!-- API Key -->
-        <template v-else-if="stepper.isCurrent('apikey')">
-          <h2 class="text-3xl font-bold mb-2 tracking-tight">Enable AI Coach</h2>
-          <p class="text-muted-foreground mb-10 text-lg">Enter your Gemini API Key to enable personalized feedback.</p>
-          <UiInput
-            v-model="apiKeyString"
-            type="password"
-            placeholder="AIzaSy..."
-            class="mb-6 font-mono tracking-widest"
-          />
-          <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener" class="text-primary hover:underline font-semibold flex items-center gap-2">
-            Get a free API key <Sparkles class="w-4 h-4" />
-          </a>
+          <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.extra.heading") }}</h2>
+          <p class="text-muted-foreground mb-4 text-lg">{{ t("wizard.steps.extra.subtitle") }}</p>
+          <div class="flex items-center justify-end mb-2 h-8">
+            <UiButton
+              v-if="showExtraPreview"
+              key="extra-edit"
+              variant="ghost"
+              size="xs"
+              class="text-muted-foreground"
+              @click="startEditingExtra()"
+            >
+              {{ t("wizard.steps.extra.editAction") }}
+            </UiButton>
+            <UiButton
+              v-else-if="isEditingExtra"
+              key="extra-done"
+              data-extra-action="done"
+              variant="ghost"
+              size="xs"
+              class="text-primary"
+              @mousedown.prevent
+              @blur="handleDoneBlur"
+              @click="finishEditingExtra"
+            >
+              {{ t("wizard.steps.extra.doneAction") }}
+            </UiButton>
+          </div>
+          <div class="relative">
+            <div
+              v-if="showExtraPreview"
+              role="region"
+              :aria-label="t('wizard.steps.extra.previewAria')"
+              :class="cn(uiFieldClass, 'markdown-content block min-h-[160px] cursor-text text-foreground break-words')"
+              @click="startEditingExtra($event)"
+              v-html="renderedExtraMarkdown"
+            />
+            <div
+              ref="extraTextareaWrapperRef"
+              :aria-hidden="showExtraPreview ? 'true' : undefined"
+              :class="
+                showExtraPreview
+                  ? 'absolute inset-0 overflow-hidden opacity-0 pointer-events-none'
+                  : 'relative'
+              "
+            >
+              <UiTextarea
+                ref="extraTextareaRef"
+                v-model="userProfile.freeUserInput"
+                auto-resize
+                :tabindex="showExtraPreview ? -1 : undefined"
+                :placeholder="t('wizard.steps.extra.placeholder')"
+                class="min-h-[160px] overflow-hidden"
+                @focus="isEditingExtra = true"
+                @blur="handleExtraBlur"
+              />
+            </div>
+          </div>
+          <p class="text-xs font-medium text-muted-foreground mt-3 leading-relaxed">
+            {{ t("wizard.steps.extra.healthPrivacyNote") }}
+          </p>
         </template>
 
       </div>
@@ -326,9 +387,9 @@ function skipWizard() {
         :data-state="stepper.isLast.value ? 'save' : 'next'"
         @click="handleNext"
       >
-        <span v-if="!stepper.isLast.value">Continue</span>
+        <span v-if="!stepper.isLast.value">{{ t("common.continue") }}</span>
         <div v-else class="flex items-center gap-2">
-          Finish Setup <Check class="w-5 h-5" />
+          {{ t("wizard.finishSetup") }} <Check class="w-5 h-5" />
         </div>
       </UiButton>
     </div>

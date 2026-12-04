@@ -70,9 +70,18 @@ export function evaluateCompletedSessions(
   normalizeExerciseName: (name: string) => string,
   resolveMuscle: (name: string) => string | undefined,
   referenceDate: Date = new Date(),
+  excludeRanges?: readonly { start: Date; end: Date }[],
 ): EvaluateCompletedSessionsResult {
+  const eligibleLogs =
+    excludeRanges && excludeRanges.length > 0
+      ? logs.filter(
+          (log) =>
+            !excludeRanges.some((range) => log.loggedAt > range.start && log.loggedAt <= range.end),
+        )
+      : logs;
+
   const newCompletedSessions = new Set<string>();
-  const chronologicalDayGroups = groupLogsByCycleDate(plan, logs, referenceDate);
+  const chronologicalDayGroups = groupLogsByCycleDate(plan, eligibleLogs, referenceDate);
 
   for (const { date, logs: dayLogs } of chronologicalDayGroups) {
     const satisfiedSession = plan.findSatisfiedSession(

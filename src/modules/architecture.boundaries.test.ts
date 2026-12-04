@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = path.resolve(process.cwd(), "src/modules");
 const SRC_ROOT = path.resolve(process.cwd(), "src");
+const SUPABASE_FUNCTIONS_ROOT = path.resolve(process.cwd(), "supabase/functions");
 
 type Layer = "domain" | "application" | "infrastructure" | "presentation";
 
@@ -395,7 +396,7 @@ describe("module architecture boundaries", () => {
     expect(violations).toEqual([]);
   });
 
-  it("presentation store files use facades for cross-module domain/application imports", async () => {
+  it("presentation store files use facades for cross-module domain/application/infrastructure imports", async () => {
     const allFiles = await listTsFiles(ROOT);
     const presentationStoreFiles = allFiles.filter(
       (filePath) =>
@@ -414,7 +415,8 @@ describe("module architecture boundaries", () => {
       for (const importPath of importPaths) {
         const targetsRestrictedLayer =
           importTargetsLayer(filePath, importPath, "domain") ||
-          importTargetsLayer(filePath, importPath, "application");
+          importTargetsLayer(filePath, importPath, "application") ||
+          importTargetsLayer(filePath, importPath, "infrastructure");
 
         if (!targetsRestrictedLayer) continue;
 
@@ -425,6 +427,137 @@ describe("module architecture boundaries", () => {
           importedModule !== "sharedKernel"
         ) {
           violations.push(`${toModuleRelative(filePath)} -> ${importPath}`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("presentation facades do not re-export infrastructure or create cycles with shared presentation", async () => {
+    const allFiles = await listTsFiles(ROOT);
+    const violations = [
+      ...(await findFacadeInfraViolations(allFiles)),
+      ...(await findSharedPresentationCycleViolations(allFiles)),
+    ];
+    expect(violations).toEqual([]);
+  });
+});
+
+async function findFacadeInfraViolations(allFiles: string[]): Promise<string[]> {
+  const facadeFiles = allFiles.filter(
+    (filePath) =>
+      isLayerFile(filePath, "presentation") &&
+      isProductionTsFile(filePath) &&
+      (path.basename(filePath) === "index.ts" || path.basename(filePath) === "contracts.ts"),
+  );
+
+  const violations: string[] = [];
+  for (const filePath of facadeFiles) {
+    const source = await readFile(filePath, "utf-8");
+    for (const importPath of extractImports(source)) {
+      if (importTargetsLayer(filePath, importPath, "infrastructure")) {
+        violations.push(`${toModuleRelative(filePath)} -> ${importPath}`);
+      }
+    }
+  }
+  return violations;
+}
+
+async function listSharedImportedModules(): Promise<Map<string, Set<string>>> {
+  const sharedPresentationFiles = (
+    await listSourceFiles(path.resolve(SRC_ROOT, "shared/presentation"))
+  ).filter((filePath) => !filePath.endsWith(".test.ts"));
+
+  const sharedImportedModules = new Map<string, Set<string>>();
+  for (const filePath of sharedPresentationFiles) {
+    const source = await readFile(filePath, "utf-8");
+    const importedModules = new Set(
+      extractImports(source)
+        .filter((importPath) => importPath.startsWith("@/modules/"))
+        .map((importPath) => importPath.split("/")[2])
+        .filter((mod): mod is string => Boolean(mod)),
+    );
+    if (importedModules.size > 0) {
+      const aliasPath = `@/${path.relative(SRC_ROOT, filePath).split(path.sep).join("/")}`;
+      sharedImportedModules.set(aliasPath.replace(/\.(ts|vue)$/, ""), importedModules);
+    }
+  }
+  return sharedImportedModules;
+}
+
+async function findSharedPresentationCycleViolations(allFiles: string[]): Promise<string[]> {
+  const sharedImportedModules = await listSharedImportedModules();
+  const modulePresentationFiles = allFiles.filter(
+    (filePath) => isLayerFile(filePath, "presentation") && isProductionTsFile(filePath),
+  );
+
+  const violations: string[] = [];
+  for (const filePath of modulePresentationFiles) {
+    const currentModule = moduleName(filePath);
+    const source = await readFile(filePath, "utf-8");
+    for (const importPath of extractImports(source)) {
+      const normalizedImport = importPath.replace(/\.(ts|vue)$/, "");
+      if (sharedImportedModules.get(normalizedImport)?.has(currentModule)) {
+        violations.push(`${toModuleRelative(filePath)} <-> ${importPath}`);
+      }
+    }
+  }
+  return violations;
+}
+
+describe("Supabase Edge Function Boundaries", () => {
+  it("keeps Supabase Edge Functions completely isolated from frontend src/ and @/modules/", async () => {
+    const fnFiles = (await listTsFiles(SUPABASE_FUNCTIONS_ROOT)).filter(
+      (f) => !f.endsWith(".test.ts") && !f.endsWith(".d.ts"),
+    );
+    const violations: string[] = [];
+
+    for (const filePath of fnFiles) {
+      const source = await readFile(filePath, "utf-8");
+      for (const importPath of extractImports(source)) {
+        if (importPath.startsWith("@/") || importPath.includes("/src/")) {
+          violations.push(`${path.relative(SUPABASE_FUNCTIONS_ROOT, filePath)} -> ${importPath}`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("forbids _shared modules from importing function-specific directories", async () => {
+    const sharedDir = path.resolve(SUPABASE_FUNCTIONS_ROOT, "_shared");
+    const sharedFiles = (await listTsFiles(sharedDir)).filter((f) => !f.endsWith(".test.ts"));
+    const violations: string[] = [];
+
+    for (const filePath of sharedFiles) {
+      const source = await readFile(filePath, "utf-8");
+      for (const importPath of extractImports(source)) {
+        if (
+          importPath.includes("../ai-coach/") ||
+          importPath.includes("../auth-token/") ||
+          importPath.includes("../billing/") ||
+          importPath.includes("../billing-webhook/") ||
+          importPath.includes("../delete-account/")
+        ) {
+          violations.push(`${path.relative(SUPABASE_FUNCTIONS_ROOT, filePath)} -> ${importPath}`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("keeps pure ai-coach backend modules (prompt, schemas, postProcess) free of HTTP/network side effects", async () => {
+    const pureFiles = ["ai-coach/prompt.ts", "ai-coach/schemas.ts", "ai-coach/postProcess.ts"];
+    const forbiddenTokens = ["Deno.serve", "getDenoRuntime", "fetch(", "npm:jose"];
+    const violations: string[] = [];
+
+    for (const relPath of pureFiles) {
+      const source = await readFile(path.resolve(SUPABASE_FUNCTIONS_ROOT, relPath), "utf-8");
+      for (const token of forbiddenTokens) {
+        if (source.includes(token)) {
+          violations.push(`${relPath} contains forbidden token "${token}"`);
         }
       }
     }
