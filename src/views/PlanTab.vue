@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { Calendar as CalendarIcon, CheckCircle2, Copy, RotateCw, X } from "@lucide/vue";
-import { computed, ref } from "vue";
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  ref,
+  useTemplateRef,
+  watch,
+} from "vue";
 import {
   shouldShowWeekBadge,
   usePlanTabViewModel,
@@ -15,6 +25,10 @@ import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
 import UiTelemetryLoader from "@/shared/presentation/components/ui/UiTelemetryLoader.vue";
 import { t } from "@/shared/presentation/i18n";
 import { formatMediumDate } from "@/shared/presentation/i18n/formatters";
+import {
+  applyScrollTop,
+  scrollContainerToChildElement,
+} from "@/shared/presentation/lib/scrollContainer";
 
 const {
   isLoading,
@@ -62,11 +76,98 @@ const showContentContainer = computed(
     isInPastDueGrace.value ||
     (isCoachLocked.value && !isPollingCheckout.value),
 );
+
+const SCROLL_TOP_OFFSET_PX = 16;
+const mainScrollRef = useTemplateRef<HTMLElement>("mainScroll");
+
+let isViewActive = false;
+let lastScrolledTargetKey: string | null = null;
+let pendingScrollToken = 0;
+
+function scrollToNextWorkout(): void {
+  const mainEl = mainScrollRef.value;
+  const plan = activePlan.value;
+  const targetIndex = activeSessionIndex.value;
+  if (!plan || isPlanLoading.value || targetIndex < 0) {
+    lastScrolledTargetKey = null;
+    return;
+  }
+  if (!mainEl) return;
+
+  const targetKey = `${plan.createdAt}:${targetIndex}`;
+  if (targetKey === lastScrolledTargetKey) {
+    return;
+  }
+
+  if (targetIndex === 0) {
+    if (mainEl.scrollTop > 0) {
+      applyScrollTop(mainEl, 0, "auto");
+    }
+    lastScrolledTargetKey = targetKey;
+    return;
+  }
+
+  const cardEl = mainEl.querySelector<HTMLElement>(`[data-session-index="${targetIndex}"]`);
+  if (!cardEl) return;
+
+  scrollContainerToChildElement(mainEl, cardEl, {
+    topOffsetPx: SCROLL_TOP_OFFSET_PX,
+    behavior: "auto",
+    fallbackBlock: "start",
+  });
+  lastScrolledTargetKey = targetKey;
+}
+
+function scheduleScrollToNextWorkout(): void {
+  const token = ++pendingScrollToken;
+  void nextTick().then(() => {
+    if (token !== pendingScrollToken || !isViewActive) return;
+    scrollToNextWorkout();
+  });
+}
+
+function handleTabEntry(): void {
+  isViewActive = true;
+  lastScrolledTargetKey = null;
+  scheduleScrollToNextWorkout();
+}
+
+function handleTabExit(): void {
+  isViewActive = false;
+  pendingScrollToken++;
+}
+
+onMounted(handleTabEntry);
+onActivated(handleTabEntry);
+onDeactivated(handleTabExit);
+onUnmounted(handleTabExit);
+
+watch(
+  () =>
+    [
+      isPlanLoading.value,
+      activePlan.value?.createdAt,
+      activeSessionIndex.value,
+      displayedSessions.value.length,
+    ] as const,
+  ([loading]) => {
+    if (loading) {
+      lastScrolledTargetKey = null;
+      return;
+    }
+    if (!isViewActive) return;
+    scrollToNextWorkout();
+  },
+  { flush: "post" },
+);
 </script>
 
 <template>
   <div class="h-full bg-background flex flex-col relative overflow-hidden">
-    <main class="flex-1 w-full overflow-y-auto overscroll-y-contain no-scrollbar flex flex-col">
+    <main
+      ref="mainScroll"
+      class="flex-1 w-full overflow-y-auto overscroll-y-contain no-scrollbar flex flex-col"
+    >
       <UiTelemetryLoader v-if="topLoaderText" :text="topLoaderText" />
 
       <div
@@ -230,11 +331,12 @@ const showContentContainer = computed(
             <div class="flex flex-col gap-4 w-full">
               <UiCard
                 v-for="(session, sIdx) in displayedSessions"
-                :key="`${session.weekNumber}-${session.dayOfWeek}-${sIdx}`" 
-                class="p-0 transition-all overflow-hidden" 
-                :class="[ 
-                  sIdx === activeSessionIndex && 'border-primary/30 ring-1 ring-primary/20', 
-                  isPlanSessionCompleted(session.weekNumber, session.dayOfWeek) && 'opacity-60 grayscale-[0.3]'
+                :key="`${session.weekNumber}-${session.dayOfWeek}-${sIdx}`"
+                :data-session-index="sIdx"
+                class="p-0 transition-all overflow-hidden"
+                :class="[
+                  sIdx === activeSessionIndex && 'border-primary/30 ring-1 ring-primary/20',
+                  isPlanSessionCompleted(session.weekNumber, session.dayOfWeek) && 'opacity-60 grayscale-[0.3]',
                 ]"
               >
                 <div class="p-4">

@@ -16,6 +16,7 @@ import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
 import UiTelemetryLoader from "@/shared/presentation/components/ui/UiTelemetryLoader.vue";
 import { t } from "@/shared/presentation/i18n";
 import { formatMediumDate } from "@/shared/presentation/i18n/formatters";
+import { scrollContainerToChildElement } from "@/shared/presentation/lib/scrollContainer";
 import { useHomeWorkoutViewModel } from "@/views/composables/useHomeWorkoutViewModel";
 
 const {
@@ -91,55 +92,15 @@ function computeHeaderOffset(headerEl: HTMLElement | null): number {
   return height > 0 ? height + 8 : 0;
 }
 
-function applyScrollTop(el: HTMLElement, top: number, smooth: boolean) {
-  if (typeof el.scrollTo === "function") {
-    el.scrollTo({ top, behavior: smooth ? "smooth" : "instant" });
-  } else {
-    try {
-      el.scrollTop = top;
-    } catch {
-      // Fallback for jsdom
-    }
-  }
-}
-
-function scrollMainToElement(
-  mainEl: HTMLElement,
-  cardEl: HTMLElement,
-  headerEl: HTMLElement | null,
-  smooth: boolean,
-) {
-  const containerRect = mainEl.getBoundingClientRect();
-  const cardRect = cardEl.getBoundingClientRect();
-  const hasLayoutMetrics =
-    containerRect.height > 0 ||
-    cardRect.height > 0 ||
-    cardRect.top !== 0 ||
-    containerRect.top !== 0;
-
-  if (!hasLayoutMetrics) {
-    if (typeof cardEl.scrollIntoView === "function") {
-      cardEl.scrollIntoView({ behavior: smooth ? "smooth" : "instant", block: "nearest" });
-    }
-    return;
-  }
-
-  const headerOffset = computeHeaderOffset(headerEl);
-  const targetScrollTop = Math.max(
-    0,
-    mainEl.scrollTop + (cardRect.top - containerRect.top) - headerOffset,
-  );
-
-  if (Math.abs(targetScrollTop - mainEl.scrollTop) > 2) {
-    applyScrollTop(mainEl, targetScrollTop, smooth);
-  }
-}
-
 function scrollToExercise(exerciseName: string, smooth = true) {
   const cardEl = findExerciseCardElement(exerciseName);
   const mainEl = mainScrollRef.value;
   if (!cardEl || !mainEl) return;
-  scrollMainToElement(mainEl, cardEl, stickyHeaderRef.value, smooth);
+  scrollContainerToChildElement(mainEl, cardEl, {
+    topOffsetPx: computeHeaderOffset(stickyHeaderRef.value),
+    behavior: smooth ? "smooth" : "auto",
+    fallbackBlock: "nearest",
+  });
 }
 
 function handleCardClick(isSuperset: boolean, exerciseName: string) {
