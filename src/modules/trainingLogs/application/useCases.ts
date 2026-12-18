@@ -11,10 +11,7 @@ type ExerciseLogAddError = "add-failed" | "validation-failed" | "auth-failed";
 type ExerciseLogDeleteError = "delete-failed" | "validation-failed" | "auth-failed";
 type ExerciseLogUpdateError = "update-failed" | "validation-failed" | "not-found" | "auth-failed";
 type ExerciseLogYearLoadError =
-  | "load-failed"
-  | "parse-data-failed"
-  | "sheet-not-found"
-  | "auth-failed";
+  "load-failed" | "parse-data-failed" | "sheet-not-found" | "auth-failed";
 
 export interface ExerciseLogRepository {
   loadCurrentYear: () => ResultAsync<ExerciseLog[], ExerciseLogLoadError>;

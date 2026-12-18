@@ -21,9 +21,7 @@ export interface OAuthTokenResponse {
 }
 
 export type AccountDeletionError =
-  | "missing-auth-token"
-  | "unauthorized"
-  | "account-deletion-failed";
+  "missing-auth-token" | "unauthorized" | "account-deletion-failed";
 
 export interface DeleteAccountResult {
   deleted: boolean;

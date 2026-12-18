@@ -11,12 +11,7 @@ import {
 } from "./exerciseMuscleMap";
 
 export type ProgressionAction =
-  | "increase_load"
-  | "push_reps"
-  | "hold"
-  | "reduce_load"
-  | "swap"
-  | "deload";
+  "increase_load" | "push_reps" | "hold" | "reduce_load" | "swap" | "deload";
 
 export type ProgressionReasonCode =
   | "all_sets_at_ceiling"
@@ -30,12 +25,7 @@ export type ProgressionReasonCode =
   | "post_deload_reentry";
 
 export type AdherenceStatus =
-  | "exceeded"
-  | "met"
-  | "missed_reps"
-  | "missed_floor"
-  | "weight_adjusted"
-  | "no_prior_target";
+  "exceeded" | "met" | "missed_reps" | "missed_floor" | "weight_adjusted" | "no_prior_target";
 
 export interface PriorPrescriptionTarget {
   targetReps?: string;

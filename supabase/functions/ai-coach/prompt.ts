@@ -136,11 +136,7 @@ export function shouldAllowPlanUpdate(mode: CoachingMode, question?: string): bo
 }
 
 export type CoachRequestKind =
-  | "initial_plan"
-  | "plan_regeneration"
-  | "plan_update"
-  | "session_briefing"
-  | "chat";
+  "initial_plan" | "plan_regeneration" | "plan_update" | "session_briefing" | "chat";
 
 export function deriveCoachRequestKind(dto: CoachActionRequestDto): CoachRequestKind {
   if (dto.mode === "planning") {

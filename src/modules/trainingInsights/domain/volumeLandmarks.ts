@@ -11,12 +11,7 @@ import {
 
 /** Volume landmarks relative to MEV/MAV/MRV */
 export type VolumeLandmark =
-  | "detraining"
-  | "below_MEV"
-  | "at_MEV"
-  | "at_MAV"
-  | "approaching_MRV"
-  | "above_MRV";
+  "detraining" | "below_MEV" | "at_MEV" | "at_MAV" | "approaching_MRV" | "above_MRV";
 
 export interface VolumeLandmarks {
   mev: number;

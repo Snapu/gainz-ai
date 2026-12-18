@@ -24,12 +24,7 @@ export const EQUIPMENT_PRESETS = [
 export type EquipmentOption = string;
 
 export type AddEquipmentError =
-  | "empty"
-  | "too-short"
-  | "too-long"
-  | "invalid-characters"
-  | "duplicate"
-  | "max-reached";
+  "empty" | "too-short" | "too-long" | "invalid-characters" | "duplicate" | "max-reached";
 
 const EQUIPMENT_DE_ALIASES: Record<(typeof EQUIPMENT_PRESETS)[number]["id"], readonly string[]> = {
   bodyweight: ["nur körpergewicht", "körpergewicht"],
