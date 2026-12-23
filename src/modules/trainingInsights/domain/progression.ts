@@ -1,14 +1,15 @@
+import { computeDeloadLoadKg, subtractSteppedLoad } from "@shared-edge/deloadMath";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
-import type { DeloadExcludeRange } from "./deloadPhase";
 import {
   clusterLogsIntoSessions,
   type ExerciseCategory,
   filterWorkingWeightedLogs,
-  isInExcludeRanges,
   normalizeExerciseName,
   resolveProgressionStepKg,
   roundToTwoDecimals,
 } from "./exerciseMuscleMap";
+
+export { computeDeloadLoadKg, subtractSteppedLoad };
 
 export type ProgressionAction =
   "increase_load" | "push_reps" | "hold" | "reduce_load" | "swap" | "deload";
@@ -60,7 +61,6 @@ export interface ComputeProgressionInput {
   category: ExerciseCategory;
   logs: readonly ExerciseLog[];
   sessionStartBoundaryMs?: number;
-  excludeRanges?: readonly DeloadExcludeRange[];
   primaryGoal?: string;
   deloadActive?: boolean;
   isInPostDeloadReentry?: boolean;
@@ -113,11 +113,6 @@ export function defaultRepRangeForGoal(
     default:
       return category === "isolation" ? { min: 10, max: 15 } : { min: 6, max: 10 };
   }
-}
-
-function roundToStep(value: number, stepKg: number): number {
-  if (stepKg <= 0) return roundToTwoDecimals(value);
-  return roundToTwoDecimals(Math.round(value / stepKg) * stepKg);
 }
 
 interface EvaluateAdherenceInput {
@@ -182,39 +177,40 @@ interface LatestWorkingSession {
 }
 
 const REENTRY_DETRAIN_GAP_MS = 10 * 24 * 60 * 60 * 1000;
-const DELOAD_LIGHT_ISOLATION_STEP_RATIO = 0.15;
+
+function matchesWeightedHistoricalScope(
+  log: ExerciseLog,
+  canonicalTarget: string,
+  boundaryMs?: number,
+): log is ExerciseLog & { weight: number } {
+  return (
+    !log.synthetic &&
+    !log.isDeload &&
+    normalizeExerciseName(log.exerciseName) === canonicalTarget &&
+    typeof log.weight === "number" &&
+    Number.isFinite(log.weight) &&
+    log.weight > 0 &&
+    (boundaryMs == null || log.loggedAt.getTime() < boundaryMs)
+  );
+}
 
 function isWeightedHistoricalLog(
   log: ExerciseLog,
   canonicalTarget: string,
   boundaryMs?: number,
-  excludeRanges?: readonly DeloadExcludeRange[],
 ): boolean {
   return (
-    !log.synthetic &&
-    normalizeExerciseName(log.exerciseName) === canonicalTarget &&
-    typeof log.weight === "number" &&
-    Number.isFinite(log.weight) &&
-    log.weight > 0 &&
+    matchesWeightedHistoricalScope(log, canonicalTarget, boundaryMs) &&
     typeof log.reps === "number" &&
     Number.isFinite(log.reps) &&
-    log.reps > 0 &&
-    (boundaryMs == null || log.loggedAt.getTime() < boundaryMs) &&
-    !isInExcludeRanges(log.loggedAt, excludeRanges)
+    log.reps > 0
   );
 }
 
 function extractLatestWorkingSession(input: ComputeProgressionInput): LatestWorkingSession | null {
   const canonicalTarget = normalizeExerciseName(input.exerciseName);
   const matchingLogs = input.logs
-    .filter((log) =>
-      isWeightedHistoricalLog(
-        log,
-        canonicalTarget,
-        input.sessionStartBoundaryMs,
-        input.excludeRanges,
-      ),
-    )
+    .filter((log) => isWeightedHistoricalLog(log, canonicalTarget, input.sessionStartBoundaryMs))
     .sort((a, b) => a.loggedAt.getTime() - b.loggedAt.getTime());
 
   if (matchingLogs.length === 0) return null;
@@ -246,24 +242,6 @@ function extractLatestWorkingSession(input: ComputeProgressionInput): LatestWork
     lastMaxRpe: loggedRpes.length > 0 ? Math.max(...loggedRpes) : undefined,
     latestLoggedAt,
   };
-}
-
-export function subtractSteppedLoad(lastWeightKg: number, ratio: number, stepKg: number): number {
-  if (stepKg <= 0) return lastWeightKg;
-  const drop = Math.max(stepKg, roundToStep(lastWeightKg * ratio, stepKg));
-  return Math.max(stepKg, roundToTwoDecimals(lastWeightKg - drop));
-}
-
-/**
- * Computes deload load reduction (-10% quantized to equipment steps), holding weight unchanged on
- * light isolation lifts where a single minimum increment exceeds 15% of load.
- */
-export function computeDeloadLoadKg(lastWeightKg: number, stepKg: number): number {
-  if (lastWeightKg <= 0 || stepKg <= 0) return lastWeightKg;
-  if (stepKg / lastWeightKg > DELOAD_LIGHT_ISOLATION_STEP_RATIO) {
-    return roundToTwoDecimals(lastWeightKg);
-  }
-  return subtractSteppedLoad(lastWeightKg, 0.1, stepKg);
 }
 
 function decideFloorBreach(
@@ -457,32 +435,162 @@ export function computeProgressionPrescription(
   };
 }
 
+function hasPositiveDurationOrDistance(log: ExerciseLog): boolean {
+  const hasDuration =
+    typeof log.duration === "number" && Number.isFinite(log.duration) && log.duration > 0;
+  const hasDistance =
+    typeof log.distance === "number" && Number.isFinite(log.distance) && log.distance > 0;
+  return hasDuration || hasDistance;
+}
+
+/** True for non-synthetic weighted exercise logs with positive reps, duration, or distance. */
+export function isWeightedExerciseLog(log: ExerciseLog): boolean {
+  if (log.synthetic) return false;
+  if (typeof log.weight !== "number" || !Number.isFinite(log.weight) || log.weight <= 0) {
+    return false;
+  }
+  const hasReps = typeof log.reps === "number" && Number.isFinite(log.reps) && log.reps > 0;
+  return hasReps || hasPositiveDurationOrDistance(log);
+}
+
+function isWeightedTimedOrDistanceHistoricalLog(
+  log: ExerciseLog,
+  canonicalTarget: string,
+  boundaryMs?: number,
+): log is ExerciseLog & { weight: number } {
+  return (
+    matchesWeightedHistoricalScope(log, canonicalTarget, boundaryMs) &&
+    hasPositiveDurationOrDistance(log)
+  );
+}
+
+function resolveLoadAndStepFromSortedLogs<T extends ExerciseLog & { weight: number }>(
+  exerciseName: string,
+  category: ExerciseCategory,
+  sortedLogs: readonly T[],
+  extractClusterWorkingWeights: (cluster: readonly T[]) => number[],
+  fallbackWeightKg?: number,
+): { latestWeightKg: number | undefined; stepKg: number } {
+  const clusters = clusterLogsIntoSessions(sortedLogs);
+  const workingWeights = clusters.flatMap(extractClusterWorkingWeights);
+  const latestCluster = clusters[clusters.length - 1];
+  const latestWorkingWeights = latestCluster ? extractClusterWorkingWeights(latestCluster) : [];
+  const latestWeightKg =
+    latestWorkingWeights.length > 0 ? Math.max(...latestWorkingWeights) : fallbackWeightKg;
+  return {
+    latestWeightKg,
+    stepKg: resolveProgressionStepKg(exerciseName, category, workingWeights, latestWeightKg),
+  };
+}
+
 /**
- * Resolves the quantized progression increment from raw logs using per-session working-set
- * clustering and the latest top working weight.
+ * Resolves both the latest pre-deload top working load (falling back to `fallbackWeightKg`)
+ * and the quantized progression increment from raw logs using per-session working-set clustering.
  */
-export function resolveProgressionStepKgFromLogs(
+export function resolveLatestWorkingLoadFromLogs(
   exerciseName: string,
   category: ExerciseCategory,
   logs: readonly ExerciseLog[],
   sessionStartBoundaryMs?: number,
-  excludeRanges?: readonly DeloadExcludeRange[],
   fallbackWeightKg?: number,
-): number {
+): { latestWeightKg: number | undefined; stepKg: number } {
   const canonicalTarget = normalizeExerciseName(exerciseName);
-  const matchingLogs = logs
-    .filter((log) =>
-      isWeightedHistoricalLog(log, canonicalTarget, sessionStartBoundaryMs, excludeRanges),
+  const repLogs = logs
+    .filter((log): log is ExerciseLog & { weight: number; reps: number } =>
+      isWeightedHistoricalLog(log, canonicalTarget, sessionStartBoundaryMs),
     )
     .sort((a, b) => a.loggedAt.getTime() - b.loggedAt.getTime());
-  if (matchingLogs.length === 0) {
-    return resolveProgressionStepKg(exerciseName, category, [], fallbackWeightKg);
+
+  if (repLogs.length > 0) {
+    return resolveLoadAndStepFromSortedLogs(
+      exerciseName,
+      category,
+      repLogs,
+      (cluster) => filterWorkingWeightedLogs(cluster).map((l) => l.weight),
+      fallbackWeightKg,
+    );
   }
-  const clusters = clusterLogsIntoSessions(matchingLogs);
-  const workingWeights = clusters.flatMap((c) => filterWorkingWeightedLogs(c).map((l) => l.weight));
-  const latestCluster = clusters[clusters.length - 1];
-  const latestWorking = latestCluster ? filterWorkingWeightedLogs(latestCluster) : [];
-  const latestWeightKg =
-    latestWorking.length > 0 ? Math.max(...latestWorking.map((l) => l.weight)) : fallbackWeightKg;
-  return resolveProgressionStepKg(exerciseName, category, workingWeights, latestWeightKg);
+
+  const weightedTimedOrDistanceLogs = logs
+    .filter((log): log is ExerciseLog & { weight: number } =>
+      isWeightedTimedOrDistanceHistoricalLog(log, canonicalTarget, sessionStartBoundaryMs),
+    )
+    .sort((a, b) => a.loggedAt.getTime() - b.loggedAt.getTime());
+
+  if (weightedTimedOrDistanceLogs.length > 0) {
+    return resolveLoadAndStepFromSortedLogs(
+      exerciseName,
+      category,
+      weightedTimedOrDistanceLogs,
+      (cluster) => cluster.map((l) => l.weight),
+      fallbackWeightKg,
+    );
+  }
+
+  return {
+    latestWeightKg: fallbackWeightKg,
+    stepKg: resolveProgressionStepKg(exerciseName, category, [], fallbackWeightKg),
+  };
+}
+
+export interface ComputeWeightedTimedOrDistanceProgressionInput {
+  exerciseName: string;
+  category: ExerciseCategory;
+  logs: readonly ExerciseLog[];
+  sessionStartBoundaryMs?: number;
+  deloadActive?: boolean;
+  isInPostDeloadReentry?: boolean;
+}
+
+/**
+ * Computes a deterministic progression prescription for weighted duration/distance movements
+ * using pre-deload working load history and active-deload / re-entry phase rules.
+ */
+export function computeWeightedTimedOrDistanceProgression(
+  input: ComputeWeightedTimedOrDistanceProgressionInput,
+): ProgressionPrescription | null {
+  const { latestWeightKg, stepKg } = resolveLatestWorkingLoadFromLogs(
+    input.exerciseName,
+    input.category,
+    input.logs,
+    input.sessionStartBoundaryMs,
+  );
+  if (!latestWeightKg || latestWeightKg <= 0) return null;
+
+  const deloadActive = Boolean(input.deloadActive);
+  const isInPostDeloadReentry = Boolean(input.isInPostDeloadReentry);
+  const targetRpe = deloadActive ? 6.5 : isInPostDeloadReentry ? 7.5 : 8.5;
+  const prescribedWeightKg = deloadActive
+    ? computeDeloadLoadKg(latestWeightKg, stepKg)
+    : latestWeightKg;
+
+  return {
+    action: deloadActive ? "deload" : "hold",
+    reasonCode: deloadActive
+      ? "active_deload"
+      : isInPostDeloadReentry
+        ? "post_deload_reentry"
+        : "working_within_range",
+    lastWeightKg: latestWeightKg,
+    lastReps: [],
+    targetRepMin: 1,
+    targetRepMax: 1,
+    targetRpe,
+    stepKg,
+    prescribedWeightKg,
+    allowWeightIncrease: !deloadActive && !isInPostDeloadReentry,
+    isIsolation: input.category === "isolation",
+    adherence: { status: "no_prior_target" },
+  };
+}
+
+/**
+ * Resolves progression for exercises omitted from `insights.e1rm`:
+ * first tries standard rep-based progression (covering high-rep sets >20 reps),
+ * then falls back to weighted duration/distance progression.
+ */
+export function computeNonE1rmExerciseProgression(
+  input: ComputeProgressionInput,
+): ProgressionPrescription | null {
+  return computeProgressionPrescription(input) ?? computeWeightedTimedOrDistanceProgression(input);
 }

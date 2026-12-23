@@ -3,6 +3,7 @@ import { z } from "zod";
 export type CoachingMode = "planning" | "execution";
 export type WorkoutPhase = "planning" | "mid-workout" | "post-workout";
 export type DeloadStatus = "active" | "completed" | "canceled" | "none";
+export type PrescriptionMode = "standard" | "pain_modified" | "user_override";
 
 export interface SuggestedFollowUp {
   label: string;
@@ -23,6 +24,7 @@ export interface PlannedExercise {
   supersetId?: string;
   primaryMuscle?: string;
   secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+  prescriptionMode?: PrescriptionMode;
 }
 
 export interface PlannedSession {
@@ -37,6 +39,7 @@ export interface CoachingAdvice {
   scratchpad?: string;
   coachMessage: string;
   startDeload?: boolean;
+  deloadAdjusted?: boolean;
   suggestedFollowUps?: SuggestedFollowUp[];
   recommendedWorkout?: PlannedExercise[];
   trainingPlan?: {
@@ -261,6 +264,7 @@ export const coachActionRequestDtoSchema = z.object({
         rpe: z.number().finite().optional(),
         loggedAt: z.string().max(40),
         localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        isDeload: z.boolean().optional(),
       }),
     )
     .max(500),
@@ -421,6 +425,12 @@ function buildExerciseProperties(muscleGroupsList: string[]): Record<string, unk
       type: "boolean",
       description:
         "Set to true for drop-sets, myo-reps, or rest-pause sets to bypass strict rest periods.",
+    },
+    prescriptionMode: {
+      type: "string",
+      enum: ["standard", "pain_modified", "user_override"],
+      description:
+        "Intent classification for recommendedWorkout: 'standard' (default — follow exact system NEXT:/DELOAD_TARGET: numbers), 'pain_modified' (lower load/sets/RPE for acute joint/tendon pain or discomfort), 'user_override' (athlete explicitly requested custom sets or weight).",
     },
     primaryMuscle: muscleProp,
     secondaryMuscles: {
@@ -864,6 +874,7 @@ function buildExerciseFields() {
     notes: z.string().optional(),
     supersetId: z.string().optional(),
     isMetabolicProtocol: z.boolean().optional(),
+    prescriptionMode: z.enum(["standard", "pain_modified", "user_override"]).optional(),
     primaryMuscle: z.string().optional(),
     secondaryMuscles: z.array(secondaryMuscleSchema).optional(),
   };

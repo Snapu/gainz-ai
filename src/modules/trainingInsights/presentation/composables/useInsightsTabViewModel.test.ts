@@ -6,7 +6,6 @@ import type { MuscleGroupInsight } from "@/modules/trainingInsights/presentation
 const evaluateInsightMock = vi.fn();
 const classifyExercisesIfNeededMock = vi.fn();
 const generateNewPlanMock = vi.fn().mockResolvedValue(undefined);
-const restartCycleMock = vi.fn();
 const routerPushMock = vi.fn();
 
 const startDeloadMock = vi.fn();
@@ -54,9 +53,6 @@ vi.mock("@/modules/aiCoach/presentation", () => ({
   useAiOrchestratorStore: () => ({
     classifyExercisesIfNeeded: classifyExercisesIfNeededMock,
     generateNewPlan: generateNewPlanMock,
-  }),
-  useTrainingPlanStore: () => ({
-    restartCycle: restartCycleMock,
   }),
 }));
 
@@ -269,11 +265,10 @@ describe("useInsightsTabViewModel", () => {
     unmount();
   });
 
-  it("routes post-deload transition actions through continueCurrentPlan and buildNewMesocycleWithCoach", () => {
+  it("routes post-deload transition actions through buildNewMesocycleWithCoach and dismiss", () => {
     const { vm, unmount } = mountViewModel();
 
-    vm.continueCurrentPlan();
-    expect(restartCycleMock).toHaveBeenCalledTimes(1);
+    vm.dismissPostDeloadTransition();
     expect(dismissPostDeloadTransitionMock).toHaveBeenCalledTimes(1);
 
     vi.clearAllMocks();

@@ -12,33 +12,29 @@ import { computed, ref, watch } from "vue";
 import { retryOnAuthError } from "@/modules/auth/presentation";
 import { loadDeloadPhase, saveDeloadPhase } from "@/modules/deload/application";
 import {
-  canCompleteDeloadEarly,
   completeDeloadEarly as completeDeloadEarlyPhase,
   createDeloadPhase,
   DELOAD_SNOOZE_MS,
   type DeloadExcludeRange,
   type DeloadPhase,
+  type DeloadPhaseContext,
   type DeloadStatus,
-  deloadCurrentDay,
-  deloadDaysRemaining,
-  deloadProgressPercent,
-  getClosedDeloadWindows,
-  getDaysSinceDeloadEnd,
-  getDeloadExcludeRanges,
-  getDeloadStatus,
-  getDeloadTargetEndsAt,
-  getLastCompletedDeloadPhase,
-  getLatestDeloadPhase,
+  type DeloadTimestampStaleReason,
   isDeloadActive,
-  isDeloadReadyToComplete,
-  isInPostDeloadReentry,
-  isTimestampDuringActiveDeload,
+  resolveDeloadPhaseContext,
 } from "@/modules/deload/domain";
 import { createDeloadPhaseRepository } from "@/modules/deload/infrastructure";
 import { useSpreadsheetRepositoryFactory } from "@/modules/platform/presentation";
 import type { FatigueTriggerId } from "@/modules/sharedKernel/presentation";
 
-export type { DeloadExcludeRange, DeloadPhase, DeloadStatus };
+export {
+  type DeloadExcludeRange,
+  type DeloadPhase,
+  type DeloadPhaseContext,
+  type DeloadStatus,
+  type DeloadTimestampStaleReason,
+  resolveDeloadPhaseContext,
+};
 
 const SNOOZE_STORAGE_KEY = "deload:checkin-snoozed-until";
 const TRANSITION_DISMISSED_KEY = "deload:transition-dismissed-ends-at";
@@ -57,25 +53,22 @@ export const useDeloadStore = defineStore("deload", () => {
 
   const { createRepository, getDoc } = useSpreadsheetRepositoryFactory(createDeloadPhaseRepository);
 
-  const phase = computed<DeloadPhase | null>(() => getLatestDeloadPhase(history.value));
-  const status = computed<DeloadStatus>(() => getDeloadStatus(phase.value, now.value));
-  const active = computed(() => isDeloadActive(phase.value, now.value));
-  const daysRemaining = computed(() => deloadDaysRemaining(phase.value, now.value));
-  const progressPercent = computed(() => deloadProgressPercent(phase.value, now.value));
-  const targetEndsAt = computed(() =>
-    phase.value ? getDeloadTargetEndsAt(phase.value).toISOString() : null,
+  const phaseContext = computed<DeloadPhaseContext>(() =>
+    resolveDeloadPhaseContext(history.value, now.value),
   );
-  const currentDay = computed(() => deloadCurrentDay(phase.value, now.value) ?? 1);
-  const isReadyToComplete = computed(() => isDeloadReadyToComplete(phase.value, now.value));
-  const canCompleteEarly = computed(() => canCompleteDeloadEarly(phase.value, now.value));
-  const lastCompletedPhase = computed(() => getLastCompletedDeloadPhase(history.value, now.value));
-  const isPostDeloadReentry = computed(() => isInPostDeloadReentry(history.value, now.value));
-  const daysSinceDeloadEnd = computed(() => getDaysSinceDeloadEnd(history.value, now.value));
-  const excludeRanges = computed(() => getDeloadExcludeRanges(history.value, now.value));
-  const closedDeloadWindows = computed(() => getClosedDeloadWindows(history.value, now.value));
-  function isTimestampInActiveDeload(timestampIso: string): boolean {
-    return isTimestampDuringActiveDeload(phase.value, timestampIso, now.value);
-  }
+  const phase = computed<DeloadPhase | null>(() => phaseContext.value.latestPhase);
+  const status = computed<DeloadStatus>(() => phaseContext.value.status);
+  const active = computed(() => phaseContext.value.isActive);
+  const daysRemaining = computed(() => phaseContext.value.daysRemaining);
+  const progressPercent = computed(() => phaseContext.value.progressPercent);
+  const targetEndsAt = computed(() => phaseContext.value.targetEndsAt);
+  const currentDay = computed(() => phaseContext.value.currentDay ?? 1);
+  const isReadyToComplete = computed(() => phaseContext.value.isReadyToComplete);
+  const canCompleteEarly = computed(() => phaseContext.value.canCompleteEarly);
+  const lastCompletedPhase = computed(() => phaseContext.value.lastCompletedPhase);
+  const isPostDeloadReentry = computed(() => phaseContext.value.isInPostDeloadReentry);
+  const daysSinceDeloadEnd = computed(() => phaseContext.value.daysSinceDeloadEnd);
+  const excludeRanges = computed(() => phaseContext.value.excludeRanges);
   const isCheckInSnoozed = computed(() => {
     if (!snoozedUntil.value) return false;
     const untilMs = Date.parse(snoozedUntil.value);
@@ -199,6 +192,7 @@ export const useDeloadStore = defineStore("deload", () => {
 
   return {
     history,
+    phaseContext,
     phase,
     isLoading,
     status,
@@ -213,8 +207,6 @@ export const useDeloadStore = defineStore("deload", () => {
     isPostDeloadReentry,
     daysSinceDeloadEnd,
     excludeRanges,
-    closedDeloadWindows,
-    isTimestampInActiveDeload,
     clockNow,
     snoozedUntil,
     isCheckInSnoozed,

@@ -2,6 +2,11 @@ import { exerciseNameKey } from "@/modules/sharedKernel/domain";
 import type { PlannedSession } from "./types";
 import { upcastLegacyExercise } from "./upcaster";
 
+export interface CyclePauseRange {
+  start: Date;
+  end: Date;
+}
+
 /**
  * Domain Aggregate Root: TrainingPlan
  * Encapsulates validation and week calculation for a generated training plan.
@@ -99,12 +104,27 @@ export class TrainingPlan {
     return new TrainingPlan(now.toISOString(), this.cycleWeeks, this.sessions);
   }
 
+  /** True when a completed deload ended after this plan's cycle anchor `createdAt`. */
+  public needsRestartAfter(completedDeloadEndsAtIso: string): boolean {
+    if (!this.createdAt) return false;
+    const planCreatedMs = Date.parse(this.createdAt);
+    const completedEndMs = Date.parse(completedDeloadEndsAtIso);
+    return (
+      Number.isFinite(planCreatedMs) &&
+      Number.isFinite(completedEndMs) &&
+      planCreatedMs < completedEndMs
+    );
+  }
+
   /**
    * Determines whether the plan has aged past its cycle window plus a 7-day grace period.
    * Expired plans stay usable offline as a fallback and trigger regeneration once online.
    */
-  public isExpired(currentDate: Date = new Date()): boolean {
-    const diffDays = this.getDiffDays(currentDate);
+  public isExpired(
+    currentDate: Date = new Date(),
+    pausedRanges?: readonly CyclePauseRange[],
+  ): boolean {
+    const diffDays = this.getEffectiveDiffDays(currentDate, pausedRanges);
     if (diffDays < 0) return false;
     return diffDays > this.cycleWeeks * 7 + 7;
   }
@@ -126,6 +146,8 @@ export class TrainingPlan {
     );
   }
 
+  private static readonly DAY_MS = 24 * 60 * 60 * 1000;
+
   private static startOfDayMs(d: Date | string): number {
     const date = new Date(d);
     return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
@@ -138,22 +160,68 @@ export class TrainingPlan {
     if (!this.createdAt) return -1;
     const currentDay = TrainingPlan.startOfDayMs(currentDate);
     const createdDay = TrainingPlan.startOfDayMs(this.createdAt);
-    return Math.round((currentDay - createdDay) / (24 * 60 * 60 * 1000));
+    return Math.round((currentDay - createdDay) / TrainingPlan.DAY_MS);
+  }
+
+  /**
+   * Subtracts merged paused day-intervals within `[createdAt, targetDate]` from elapsed days
+   * so active deloads freeze the mesocycle calendar clock without rolling buckets forward.
+   */
+  private getEffectiveDiffDays(
+    targetDate: Date,
+    pausedRanges?: readonly CyclePauseRange[],
+  ): number {
+    const rawDiffDays = this.getDiffDays(targetDate);
+    if (rawDiffDays <= 0 || !pausedRanges?.length) return rawDiffDays;
+
+    const createdDay = TrainingPlan.startOfDayMs(this.createdAt);
+    const targetDay = TrainingPlan.startOfDayMs(targetDate);
+    const clampedIntervals: Array<{ start: number; end: number }> = [];
+
+    for (const range of pausedRanges) {
+      const start = Math.max(createdDay, TrainingPlan.startOfDayMs(range.start));
+      const end = Math.min(targetDay, TrainingPlan.startOfDayMs(range.end));
+      if (end > start) {
+        clampedIntervals.push({ start, end });
+      }
+    }
+    if (clampedIntervals.length === 0) return rawDiffDays;
+
+    clampedIntervals.sort((a, b) => a.start - b.start);
+    let pausedMs = 0;
+    let cur = { ...clampedIntervals[0] };
+    for (let i = 1; i < clampedIntervals.length; i++) {
+      const next = clampedIntervals[i];
+      if (next.start <= cur.end) {
+        cur.end = Math.max(cur.end, next.end);
+      } else {
+        pausedMs += cur.end - cur.start;
+        cur = { ...next };
+      }
+    }
+    pausedMs += cur.end - cur.start;
+
+    const pausedDays = Math.round(pausedMs / TrainingPlan.DAY_MS);
+    return Math.max(0, rawDiffDays - pausedDays);
   }
 
   /**
    * Determines if a log date falls into the same cycle as the current date.
    */
-  public isInCurrentCycle(logDate: Date, currentDate: Date = new Date()): boolean {
+  public isInCurrentCycle(
+    logDate: Date,
+    currentDate: Date = new Date(),
+    pausedRanges?: readonly CyclePauseRange[],
+  ): boolean {
     if (!this.createdAt) return false;
     const createdMs = new Date(this.createdAt).getTime();
     if (!Number.isNaN(createdMs) && logDate.getTime() < createdMs) return false;
 
-    const logDiffDays = this.getDiffDays(logDate);
+    const logDiffDays = this.getEffectiveDiffDays(logDate, pausedRanges);
     // If the log is from before the plan started, it's never in the current cycle
     if (logDiffDays < 0) return false;
 
-    const currentDiffDays = this.getDiffDays(currentDate);
+    const currentDiffDays = this.getEffectiveDiffDays(currentDate, pausedRanges);
     const currentCycleNumber =
       currentDiffDays >= 0 ? Math.floor(currentDiffDays / (this.cycleWeeks * 7)) : 0;
     const logCycleNumber = Math.floor(logDiffDays / (this.cycleWeeks * 7));
@@ -164,8 +232,11 @@ export class TrainingPlan {
   /**
    * Calculates the current cycle week (1-indexed) based on the current date.
    */
-  public getCurrentWeekNumber(currentDate: Date = new Date()): number {
-    const diffDays = this.getDiffDays(currentDate);
+  public getCurrentWeekNumber(
+    currentDate: Date = new Date(),
+    pausedRanges?: readonly CyclePauseRange[],
+  ): number {
+    const diffDays = this.getEffectiveDiffDays(currentDate, pausedRanges);
     if (diffDays < 0) return 1;
 
     const diffWeeks = Math.floor(diffDays / 7);
@@ -181,6 +252,20 @@ export class TrainingPlan {
   }
 
   /**
+   * Resolves the next session milestone, optionally wrapping back to the first split session
+   * when every session is marked completed (e.g. during an active deload rotation).
+   */
+  public getNextSession(
+    completedKeys: ReadonlySet<string>,
+    options?: { wrapWhenCompleted?: boolean },
+  ): PlannedSession | undefined {
+    return (
+      this.getNextUncompletedSession(completedKeys) ??
+      (options?.wrapWhenCompleted ? this.sessions[0] : undefined)
+    );
+  }
+
+  /**
    * Resolves the target planned session for today:
    * - If today's logs already satisfy a completed session (checked newest-first), keeps that session active for the rest of today.
    * - Otherwise, returns the next uncompleted session in sequence.
@@ -190,6 +275,7 @@ export class TrainingPlan {
     todaysLogs: { exerciseName: string }[] = [],
     normalizeFn: (name: string) => string = exerciseNameKey,
     getPrimaryMuscleFn?: (name: string) => string | undefined,
+    options?: { wrapWhenCompleted?: boolean },
   ): PlannedSession | undefined {
     if (todaysLogs.length > 0) {
       const completedReversed = [...this.sessions]
@@ -209,7 +295,7 @@ export class TrainingPlan {
       }
     }
 
-    return this.getNextUncompletedSession(completedKeys);
+    return this.getNextSession(completedKeys, options);
   }
 
   /**
@@ -223,8 +309,9 @@ export class TrainingPlan {
     completedKeys: ReadonlySet<string>,
     normalizeFn: (name: string) => string = exerciseNameKey,
     getPrimaryMuscleFn?: (name: string) => string | undefined,
+    pausedRanges?: readonly CyclePauseRange[],
   ): PlannedSession | undefined {
-    const weekNum = this.getCurrentWeekNumber(date);
+    const weekNum = this.getCurrentWeekNumber(date, pausedRanges);
     const dayOfWeek = date.getDay();
 
     const orderedCandidates: PlannedSession[] = [];

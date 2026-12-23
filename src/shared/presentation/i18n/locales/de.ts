@@ -257,6 +257,8 @@ export const de: MessageSchema = {
     },
   },
   deload: {
+    badge: "Deload",
+    sessionDone: "Deload erledigt",
     activeTitle: "Deload-Woche aktiv",
     daysRemaining: "noch {days} T. (7-Tage-Ziel: {date})",
     readyToCompleteTitle: "Deload-Ziel erreicht · Tag {day}",
@@ -281,13 +283,20 @@ export const de: MessageSchema = {
     startDeload: "Deload starten",
     snoozeCheckIn: "Alles fit (+1 Woche)",
     manualTrigger: "Deload-Woche starten",
-    overlayNote: "Deload-Ziele aktiv (-45 % Sätze, -10 % Gewicht, RPE 6,5).",
+    overlayNote: "Deload-Ziele aktiv (ca. 40–50 % weniger Sätze, ca. -10 % Gewicht, RPE 6,5).",
+    viewModeDeload: "Deload",
+    viewModeBase: "Basisplan",
+    basePlanHint: "Basisplan-Ansicht — im Training gelten aktuell deine Deload-Ziele.",
+    planSessionFocus: "Erhaltungsreiz & Technikfokus — reduziertes Volumen bei RPE 6,5.",
+    coachActiveBanner: "Deload aktiv · ca. 40–50 % weniger Sätze · ca. -10 % Last · RPE 6,5",
+    coachAdjustedNotice: "Ziele automatisch auf Deload-Protokoll angepasst",
+    staleBeforeDeload: "Vor Deload erstellt",
+    staleEndedDeload: "Aus beendetem Deload",
     restDayDesc:
       "Aktive Deload-Woche: Sowohl reduzierte Einheiten als auch komplette Ruhetage fördern die Erholung.",
-    transitionTitle: "Deload abgeschlossen — Woche-1-Wiedereinstieg",
+    transitionTitle: "Deload abgeschlossen — frische Woche 1 bereit",
     transitionDesc:
-      "Starte deinen aktuellen Plan frisch ab Woche 1 (~95–100 % Last, RPE 7,5) oder erstelle einen neuen Mesozyklus.",
-    continueCurrentPlan: "Aktuellen Plan fortsetzen (frische Woche 1)",
+      "Dein Plan wurde ab Woche 1 neu gestartet (~95–100 % Last, RPE 7,5). Alternativ kannst du einen neuen Mesozyklus erstellen.",
     buildNewMesocycle: "Neuen Mesozyklus mit Coach erstellen",
   },
   plan: {

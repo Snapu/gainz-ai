@@ -416,6 +416,7 @@ describe("requestCoachingAdvice", () => {
         },
       ],
       getCurrentWeekNumber: () => 9,
+      getNextSession: () => undefined,
       getNextUncompletedSession: () => undefined,
     } as unknown as CoachingAdviceRequest["activePlan"];
 
@@ -1055,6 +1056,7 @@ describe("requestCoachingAdvice", () => {
         weight: 60,
         reps: 8,
         rpe: 6,
+        isDeload: true,
       },
     ];
 
@@ -1129,6 +1131,229 @@ describe("requestCoachingAdvice", () => {
       targetRpe: 7.5,
       allowWeightIncrease: false,
       adherence: { status: "met", prescribedWeightKg: 80 },
+    });
+    expect(dto.recentLogs[0]?.isDeload).toBeUndefined();
+    expect(dto.recentLogs[1]?.isDeload).toBe(true);
+    expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
+  });
+
+  it("uses pause-aware currentWeekNumber and wraps nextUncompletedSessionKey when full plan completes during active deload", () => {
+    const now = new Date("2026-12-17T10:00:00.000Z");
+    const plan = TrainingPlan.create("2026-12-01T10:00:00.000Z", 2, [
+      {
+        weekNumber: 1,
+        dayOfWeek: 1,
+        sessionLabel: "Einheit 1",
+        focusDescription: "Upper",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+      },
+      {
+        weekNumber: 2,
+        dayOfWeek: 3,
+        sessionLabel: "Einheit 2",
+        focusDescription: "Lower",
+        exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "8" }],
+      },
+    ]);
+    const activePhase = {
+      startedAt: "2026-12-10T08:00:00.000Z",
+      endsAt: "2026-12-24T08:00:00.000Z",
+      fatigueRiskScore: 3,
+      triggeredBy: ["manual" as const],
+    };
+    const excludeRanges = [
+      { start: new Date(activePhase.startedAt), end: new Date(activePhase.endsAt) },
+    ];
+    const insights = calculateTrainingInsights([], now, undefined, undefined, [activePhase]);
+    const dto = buildCoachActionRequestDto(
+      createBaseRequest({
+        insights,
+        activePlan: plan,
+        completedSessionKeys: new Set(["W1-D1", "W2-D3"]),
+        deloadExcludeRanges: excludeRanges,
+      }),
+      undefined,
+      now,
+    );
+
+    // 16 calendar days - 7 paused days -> day 9 -> still Week 2 (not Week 1 of next cycle)
+    expect(dto.activePlan?.currentWeekNumber).toBe(2);
+    // All sessions done during active deload -> wraps cleanly to session 0 (W1-D1)
+    expect(dto.activePlan?.nextUncompletedSessionKey).toBe("W1-D1");
+  });
+
+  it("populates progression for weighted timed/distance exercises during active deload and normal training", () => {
+    const now = new Date("2026-12-17T10:00:00.000Z");
+    const preDeloadAt = new Date("2026-12-08T10:00:00.000Z");
+    const activePhase = {
+      startedAt: "2026-12-10T08:00:00.000Z",
+      endsAt: "2026-12-24T08:00:00.000Z",
+      fatigueRiskScore: 4,
+      triggeredBy: ["manual" as const],
+    };
+    const logs = [
+      {
+        id: "plank-1",
+        exerciseName: "Weighted Plank",
+        weight: 20,
+        duration: 60,
+        rpe: 8.5,
+        loggedAt: preDeloadAt,
+      },
+    ];
+    const plan = TrainingPlan.create("2026-12-01T10:00:00.000Z", 2, [
+      {
+        weekNumber: 1,
+        dayOfWeek: 4,
+        sessionLabel: "Core",
+        focusDescription: "Core stability",
+        exercises: [
+          {
+            exerciseName: "Weighted Plank",
+            targetSets: 3,
+            targetDurationSeconds: 60,
+            targetWeight: "15kg",
+          },
+        ],
+      },
+    ]);
+
+    const deloadInsights = calculateTrainingInsights(logs, now, undefined, undefined, [
+      activePhase,
+    ]);
+    const deloadDto = buildCoachActionRequestDto(
+      createBaseRequest({
+        insights: deloadInsights,
+        exerciseLogs: logs,
+        activePlan: plan,
+        deloadExcludeRanges: [
+          { start: new Date(activePhase.startedAt), end: new Date(activePhase.endsAt) },
+        ],
+      }),
+      undefined,
+      now,
+    );
+
+    expect(deloadDto.insights.e1rm["Weighted Plank"]?.progression).toMatchObject({
+      action: "deload",
+      reasonCode: "active_deload",
+      lastWeightKg: 20,
+      lastReps: [],
+      prescribedWeightKg: 17.5,
+      targetRpe: 6.5,
+      allowWeightIncrease: false,
+    });
+    expect(() => coachActionRequestDtoSchema.parse(deloadDto)).not.toThrow();
+
+    const normalInsights = calculateTrainingInsights(logs, now);
+    const normalDto = buildCoachActionRequestDto(
+      createBaseRequest({
+        insights: normalInsights,
+        exerciseLogs: logs,
+        activePlan: plan,
+      }),
+      undefined,
+      now,
+    );
+
+    expect(normalDto.insights.e1rm["Weighted Plank"]?.progression).toMatchObject({
+      action: "hold",
+      reasonCode: "working_within_range",
+      lastWeightKg: 20,
+      lastReps: [],
+      prescribedWeightKg: 20,
+      allowWeightIncrease: true,
+    });
+    expect(() => coachActionRequestDtoSchema.parse(normalDto)).not.toThrow();
+  });
+
+  it("ignores active session boundary during active deload so Coach matches PlanTab when deload starts <45m after a pre-deload set", () => {
+    const preDeloadAt = new Date("2026-12-17T09:50:00.000Z");
+    const deloadStart = new Date("2026-12-17T10:00:00.000Z");
+    const deloadEnd = new Date("2026-12-24T10:00:00.000Z");
+    const activePhase = {
+      startedAt: deloadStart.toISOString(),
+      endsAt: deloadEnd.toISOString(),
+      fatigueRiskScore: 4,
+      triggeredBy: ["manual" as const],
+    };
+    const logs = [
+      {
+        id: "bench-pre",
+        exerciseName: "Bench Press",
+        weight: 110,
+        reps: 8,
+        rpe: 8.5,
+        loggedAt: preDeloadAt,
+      },
+    ];
+
+    const insights = calculateTrainingInsights(logs, deloadStart, undefined, undefined, [
+      activePhase,
+    ]);
+    const dto = buildCoachActionRequestDto(
+      createBaseRequest({
+        insights,
+        exerciseLogs: logs,
+        deloadExcludeRanges: [{ start: deloadStart, end: deloadEnd }],
+      }),
+      undefined,
+      deloadStart,
+    );
+
+    expect(dto.insights.e1rm["Bench Press"]?.progression).toMatchObject({
+      action: "deload",
+      lastWeightKg: 110,
+      prescribedWeightKg: 100,
+    });
+    expect(dto.workoutPhase).toBe("planning");
+    expect(dto.workoutStatus).toBe("Not started");
+    expect(dto.sessionStartBoundaryMs).toBeGreaterThanOrEqual(deloadStart.getTime());
+  });
+
+  it("populates progression for high-rep (>20 reps) weighted exercises omitted from e1rm calculation", () => {
+    const now = new Date("2026-12-17T10:00:00.000Z");
+    const preDeloadAt = new Date("2026-12-08T10:00:00.000Z");
+    const activePhase = {
+      startedAt: "2026-12-10T08:00:00.000Z",
+      endsAt: "2026-12-24T08:00:00.000Z",
+      fatigueRiskScore: 4,
+      triggeredBy: ["manual" as const],
+    };
+    const logs = [
+      {
+        id: "calf-1",
+        exerciseName: "Calf Raises",
+        weight: 60,
+        reps: 25,
+        rpe: 8.5,
+        loggedAt: preDeloadAt,
+      },
+    ];
+
+    const insights = calculateTrainingInsights(logs, now, undefined, undefined, [activePhase]);
+    // Verify >20 reps is not in raw e1rm
+    expect(insights.e1rm["Calf Raises"]).toBeUndefined();
+
+    const dto = buildCoachActionRequestDto(
+      createBaseRequest({
+        insights,
+        exerciseLogs: logs,
+        deloadExcludeRanges: [
+          { start: new Date(activePhase.startedAt), end: new Date(activePhase.endsAt) },
+        ],
+      }),
+      undefined,
+      now,
+    );
+
+    expect(dto.insights.e1rm["Calf Raises"]?.progression).toMatchObject({
+      action: "deload",
+      lastWeightKg: 60,
+      lastReps: [25],
+      prescribedWeightKg: 55,
+      targetRpe: 6.5,
+      allowWeightIncrease: false,
     });
     expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
   });

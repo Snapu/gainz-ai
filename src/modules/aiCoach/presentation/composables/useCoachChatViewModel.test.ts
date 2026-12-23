@@ -5,6 +5,8 @@ import { createApp, defineComponent, h, KeepAlive } from "vue";
 import { useAiOrchestratorStore, useCoachChatStore } from "@/modules/aiCoach/presentation";
 import { useAuthStore } from "@/modules/auth/presentation";
 import { useBillingStore } from "@/modules/billing/presentation";
+import { useDeloadStore } from "@/modules/deload/presentation";
+import { setLocale } from "@/shared/presentation/i18n";
 import { extractUserQuestion, useCoachChatViewModel } from "./useCoachChatViewModel";
 
 const mockPush = vi.fn();
@@ -673,5 +675,75 @@ describe("useCoachChatViewModel", () => {
 
     vm.applyQuickPrompt("Should not fill disabled textarea");
     expect(vm.userQuestion.value).toBe("");
+  });
+
+  it("tags stale pre-deload and ended-deload coach workout cards and exposes deloadAdjusted", () => {
+    setLocale("en");
+    const store = useCoachChatStore();
+    const deloadStore = useDeloadStore();
+    const now = new Date();
+    const beforeDeload = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+    const deloadStart = new Date(now.getTime() - 60 * 60 * 1000);
+    const deloadEnd = new Date(now.getTime() + 6 * 24 * 60 * 60 * 1000);
+    const duringDeload = new Date(now.getTime() - 10 * 60 * 1000);
+
+    deloadStore.history = [
+      {
+        startedAt: deloadStart.toISOString(),
+        endsAt: deloadEnd.toISOString(),
+        fatigueRiskScore: 3,
+        triggeredBy: ["manual"],
+      },
+    ];
+
+    store.messages = [
+      {
+        id: "pre-msg",
+        role: "coach",
+        sessionId: "s1",
+        timestamp: beforeDeload.toISOString(),
+        logsCount: 0,
+        content: JSON.stringify({
+          coachMessage: "Regular plan.",
+          recommendedWorkout: [
+            { exerciseName: "Bench Press", targetSets: 3, targetWeight: "80kg" },
+          ],
+        }),
+      },
+      {
+        id: "in-deload-msg",
+        role: "coach",
+        sessionId: "s1",
+        timestamp: duringDeload.toISOString(),
+        logsCount: 0,
+        content: JSON.stringify({
+          coachMessage: "Deload plan.",
+          deloadAdjusted: true,
+          recommendedWorkout: [
+            { exerciseName: "Bench Press", targetSets: 2, targetWeight: "72.5kg" },
+          ],
+        }),
+      },
+    ];
+
+    const vm = useCoachChatViewModel();
+    expect(vm.isDeloadActive.value).toBe(true);
+    expect(vm.chatMessages.value[0]?.workoutStaleReason).toBe("before_deload");
+    expect(vm.chatMessages.value[1]?.workoutStaleReason).toBeNull();
+    expect(vm.chatMessages.value[1]?.deloadAdjusted).toBe(true);
+
+    // Cancel/end deload -> in-deload workout card becomes ended_deload, pre-deload becomes fresh
+    deloadStore.history = [
+      {
+        startedAt: deloadStart.toISOString(),
+        endsAt: deloadEnd.toISOString(),
+        canceledAt: now.toISOString(),
+        fatigueRiskScore: 3,
+        triggeredBy: ["manual"],
+      },
+    ];
+    expect(vm.isDeloadActive.value).toBe(false);
+    expect(vm.chatMessages.value[0]?.workoutStaleReason).toBeNull();
+    expect(vm.chatMessages.value[1]?.workoutStaleReason).toBe("ended_deload");
   });
 });

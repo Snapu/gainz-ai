@@ -687,4 +687,360 @@ describe("buildBoundedConversationContents", () => {
     expect(activeDay9Prompt).not.toContain("ended:");
     expect(activeDay9Prompt).not.toContain("daysLeft: 0");
   });
+
+  it("tags [deload] logs, includes # logs on follow-up questions, and forbids double-discounting NEXT:DELOAD", () => {
+    const inst = buildSystemInstruction("execution");
+    expect(inst).toContain("ALREADY includes");
+    expect(inst).toContain("[deload]");
+
+    const prompt = assembleCoachingPrompt(
+      createPromptDto({
+        localDate: "2026-12-17",
+        nowIso: "2026-12-17T10:00:00.000Z",
+        sessionStartBoundaryMs: Date.parse("2026-12-17T00:00:00.000Z"),
+        question: "siehst du die session am 13. nicht?",
+        previousMessages: [
+          {
+            role: "user",
+            content: "Please evaluate my workout readiness and recommend today's session.",
+            timestamp: "2026-12-17T09:50:00.000Z",
+          },
+          {
+            role: "coach",
+            content: JSON.stringify({ coachMessage: "Hier ist dein Deload-Training." }),
+            timestamp: "2026-12-17T09:51:00.000Z",
+          },
+        ],
+        recentLogs: [
+          {
+            exerciseName: "Bench Press",
+            reps: 9,
+            weight: 64,
+            rpe: 8.5,
+            loggedAt: "2026-12-10T10:00:00.000Z",
+            localDate: "2026-12-10",
+          },
+          {
+            exerciseName: "Bench Press",
+            reps: 10,
+            weight: 58,
+            rpe: 6.5,
+            loggedAt: "2026-12-13T10:00:00.000Z",
+            localDate: "2026-12-13",
+            isDeload: true,
+          },
+        ],
+        insights: {
+          ...createPromptDto().insights,
+          deloadStatus: "active",
+          deloadEndsAt: "2026-12-19T10:00:00.000Z",
+          deloadTimeRemainingMs: 2 * 86_400_000,
+        },
+        activePlan: {
+          createdAt: "2026-12-01T00:00:00.000Z",
+          cycleWeeks: 2,
+          currentWeekNumber: 2,
+          nextUncompletedSessionKey: "W2-D1",
+          sessions: [
+            {
+              dayOfWeek: 1,
+              weekNumber: 2,
+              sessionLabel: "Einheit 4",
+              focusDescription: "Push",
+              exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "6-10" }],
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(prompt).toContain("# logs");
+    expect(prompt).toContain("2026-12-10:\n  Bench Press: 9×64@8.5");
+    expect(prompt).toContain("2026-12-13 [deload]:\n  Bench Press: 10×58@6.5");
+    expect(prompt).toContain(
+      "W2-Mon Einheit 4 (Push): [NEXT_SESSION] (use exact DELOAD_TARGET values below)",
+    );
+    expect(prompt).toContain("→ DELOAD_TARGET: 2×6-10 @RPE6.5");
+    expect(inst).toContain("trainingPlan' MUST store normal non-deloaded base working targets");
+  });
+
+  it("embeds deterministic DELOAD_TARGET weights in # program when progression action is deload", () => {
+    const prompt = assembleCoachingPrompt(
+      createPromptDto({
+        localDate: "2026-12-17",
+        nowIso: "2026-12-17T10:00:00.000Z",
+        sessionStartBoundaryMs: Date.parse("2026-12-17T00:00:00.000Z"),
+        insights: {
+          ...createPromptDto().insights,
+          deloadStatus: "active",
+          deloadEndsAt: "2026-12-19T10:00:00.000Z",
+          deloadTimeRemainingMs: 2 * 86_400_000,
+          e1rm: {
+            "Schrägbankdrücken Kurzhanteln": {
+              e1rm: 80,
+              trend: [78, 80],
+              trendDates: ["2026-12-03", "2026-12-10"],
+              plateau: false,
+              rpeOverloadReady: false,
+              targetWeightHyp: null,
+              targetWeightStr: null,
+              swapRecommended: false,
+              primaryMuscle: "Chest",
+              progressionIncrementKg: 2,
+              progression: {
+                action: "deload",
+                reasonCode: "active_deload",
+                lastWeightKg: 64,
+                lastReps: [9, 9, 8],
+                lastMaxRpe: 8.5,
+                targetRepMin: 6,
+                targetRepMax: 10,
+                targetRpe: 6.5,
+                stepKg: 2,
+                prescribedWeightKg: 58,
+                allowWeightIncrease: false,
+                isIsolation: false,
+                adherence: { status: "met" },
+              },
+            },
+          },
+        },
+        activePlan: {
+          createdAt: "2026-12-01T00:00:00.000Z",
+          cycleWeeks: 2,
+          currentWeekNumber: 2,
+          nextUncompletedSessionKey: "W2-D1",
+          sessions: [
+            {
+              dayOfWeek: 1,
+              weekNumber: 2,
+              sessionLabel: "Einheit 4",
+              focusDescription: "Push",
+              exercises: [
+                {
+                  exerciseName: "Schrägbankdrücken Kurzhanteln",
+                  targetSets: 3,
+                  targetReps: "6-10",
+                  targetWeight: "66kg",
+                },
+                {
+                  exerciseName: "Hip Flexor Stretch",
+                  targetSets: 2,
+                  targetDurationSeconds: 60,
+                  targetWeight: "Bodyweight",
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(prompt).toContain(
+      "Schrägbankdrücken Kurzhanteln: 3×6-10 @66kg → DELOAD_TARGET: 2×6-10 @58kg @RPE6.5",
+    );
+    expect(prompt).toContain("Hip Flexor Stretch: 2×60s @Bodyweight");
+    expect(prompt).not.toContain("Hip Flexor Stretch: 2×60s @Bodyweight → DELOAD_TARGET");
+  });
+
+  it("includes fallback DELOAD_TARGET weight for unlogged plan exercises and marks wrapped completed session as NEXT_SESSION", () => {
+    const prompt = assembleCoachingPrompt(
+      createPromptDto({
+        localDate: "2026-12-17",
+        nowIso: "2026-12-17T10:00:00.000Z",
+        sessionStartBoundaryMs: Date.parse("2026-12-17T00:00:00.000Z"),
+        insights: {
+          ...createPromptDto().insights,
+          deloadStatus: "active",
+          deloadEndsAt: "2026-12-24T10:00:00.000Z",
+          deloadTimeRemainingMs: 7 * 86_400_000,
+          e1rm: {},
+        },
+        completedSessionKeys: ["W1-D1"],
+        activePlan: {
+          createdAt: "2026-12-01T00:00:00.000Z",
+          cycleWeeks: 1,
+          currentWeekNumber: 1,
+          nextUncompletedSessionKey: "W1-D1",
+          sessions: [
+            {
+              dayOfWeek: 1,
+              weekNumber: 1,
+              sessionLabel: "Einheit 1",
+              focusDescription: "Push",
+              exercises: [
+                {
+                  exerciseName: "Barbell Row",
+                  targetSets: 3,
+                  targetReps: "6-10",
+                  targetWeight: "80kg",
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(prompt).toContain(
+      "W1-Mon Einheit 1 (Push): [NEXT_SESSION] (use exact DELOAD_TARGET values below)",
+    );
+    expect(prompt).toContain("Barbell Row: 3×6-10 @80kg → DELOAD_TARGET: 2×6-10 @72.5kg @RPE6.5");
+  });
+
+  it("uses pre-deload progression for weighted timed/distance DELOAD_TARGET and formats # exercises without e1rm:0 or empty reps", () => {
+    const base = createPromptDto();
+    const prompt = assembleCoachingPrompt({
+      ...base,
+      localDate: "2026-12-17",
+      nowIso: "2026-12-17T10:00:00.000Z",
+      sessionStartBoundaryMs: Date.parse("2026-12-17T00:00:00.000Z"),
+      recentLogs: [
+        {
+          exerciseName: "Weighted Plank",
+          weight: 20,
+          duration: 60,
+          rpe: 8.5,
+          loggedAt: "2026-12-14T10:00:00.000Z",
+          localDate: "2026-12-14",
+        },
+      ],
+      insights: {
+        ...base.insights,
+        deloadStatus: "active",
+        deloadEndsAt: "2026-12-24T10:00:00.000Z",
+        deloadTimeRemainingMs: 7 * 86_400_000,
+        e1rm: {
+          "Weighted Plank": {
+            e1rm: 0,
+            trend: [],
+            trendDates: [],
+            plateau: false,
+            rpeOverloadReady: false,
+            targetWeightHyp: null,
+            targetWeightStr: null,
+            swapRecommended: false,
+            progressionIncrementKg: 2.5,
+            progression: {
+              action: "deload",
+              reasonCode: "active_deload",
+              lastWeightKg: 20,
+              lastReps: [],
+              targetRepMin: 1,
+              targetRepMax: 1,
+              targetRpe: 6.5,
+              stepKg: 2.5,
+              prescribedWeightKg: 17.5,
+              allowWeightIncrease: false,
+              isIsolation: false,
+              adherence: { status: "no_prior_target" },
+            },
+          },
+        },
+      },
+      activePlan: {
+        createdAt: "2026-12-01T00:00:00.000Z",
+        cycleWeeks: 1,
+        currentWeekNumber: 1,
+        nextUncompletedSessionKey: "W1-D1",
+        sessions: [
+          {
+            dayOfWeek: 1,
+            weekNumber: 1,
+            sessionLabel: "Core",
+            focusDescription: "Stability",
+            exercises: [
+              {
+                exerciseName: "Weighted Plank",
+                targetSets: 3,
+                targetDurationSeconds: 60,
+                targetWeight: "15kg",
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(prompt).toContain("Weighted Plank: 3×60s @15kg → DELOAD_TARGET: 2×60s @17.5kg @RPE6.5");
+    expect(prompt).toContain("Weighted Plank: wk:1 last:20kg NEXT:DELOAD@17.5kg(RPE6.5)");
+    expect(prompt).not.toContain("e1rm:0");
+    expect(prompt).not.toContain("×[]");
+  });
+
+  it("splits same-day normal and deload sets into separate date headers in compactLogs", () => {
+    const prompt = assembleCoachingPrompt(
+      createPromptDto({
+        localDate: "2026-12-18",
+        nowIso: "2026-12-18T14:00:00.000Z",
+        sessionStartBoundaryMs: Date.parse("2026-12-18T12:00:00.000Z"),
+        recentLogs: [
+          {
+            exerciseName: "Bench Press",
+            reps: 8,
+            weight: 100,
+            rpe: 8.5,
+            loggedAt: "2026-12-17T09:00:00.000Z",
+            localDate: "2026-12-17",
+          },
+          {
+            exerciseName: "Bench Press",
+            reps: 8,
+            weight: 90,
+            rpe: 6.5,
+            loggedAt: "2026-12-17T15:00:00.000Z",
+            localDate: "2026-12-17",
+            isDeload: true,
+          },
+        ],
+      }),
+    );
+
+    expect(prompt).toContain("2026-12-17:\n  Bench Press: 8×100@8.5");
+    expect(prompt).toContain("2026-12-17 [deload]:\n  Bench Press: 8×90@6.5");
+  });
+
+  it("excludes same-day canceled isDeload sets from # today and prior-plan progress while keeping them in # logs on follow-up questions", () => {
+    const prompt = assembleCoachingPrompt(
+      createPromptDto({
+        localDate: "2026-12-18",
+        nowIso: "2026-12-18T14:00:00.000Z",
+        sessionStartBoundaryMs: Date.parse("2026-12-18T00:00:00.000Z"),
+        workoutPhase: "planning",
+        question: "Warum waren meine Gewichte heute früh niedriger?",
+        previousMessages: [
+          {
+            role: "coach",
+            timestamp: "2026-12-18T08:00:00.000Z",
+            content: JSON.stringify({
+              coachMessage: "Normal session",
+              recommendedWorkout: [
+                {
+                  exerciseName: "Bench Press",
+                  targetSets: 3,
+                  targetReps: "8",
+                  targetWeight: "100kg",
+                },
+              ],
+            }),
+          },
+        ],
+        recentLogs: [
+          {
+            exerciseName: "Bench Press",
+            reps: 8,
+            weight: 90,
+            rpe: 6.5,
+            loggedAt: "2026-12-18T10:00:00.000Z",
+            localDate: "2026-12-18",
+            isDeload: true,
+          },
+        ],
+      }),
+    );
+
+    expect(prompt).not.toContain("# today");
+    expect(prompt).not.toContain("1/3");
+    expect(prompt).toContain("2026-12-18 [deload]:\n  Bench Press: 8×90@6.5");
+  });
 });

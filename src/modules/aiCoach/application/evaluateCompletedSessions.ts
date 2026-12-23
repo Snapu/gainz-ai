@@ -1,9 +1,19 @@
-import { TrainingPlan } from "../domain";
+import {
+  type ActiveDeloadCompletionResult,
+  type CyclePauseRange,
+  clusterSessionLogs,
+  type EvaluateSessionLog,
+  evaluateActiveDeloadCompletedSessions,
+  resolveActiveDeloadTodayBaseSession,
+  TrainingPlan,
+} from "../domain";
 
-export interface EvaluateSessionLog {
-  loggedAt: Date;
-  exerciseName: string;
-}
+export {
+  type ActiveDeloadCompletionResult,
+  type EvaluateSessionLog,
+  evaluateActiveDeloadCompletedSessions,
+  resolveActiveDeloadTodayBaseSession,
+};
 
 export interface EvaluateCompletedSessionsResult {
   newCompletedSessions: Set<string>;
@@ -11,45 +21,15 @@ export interface EvaluateCompletedSessionsResult {
   isPlanFullyCompleted: boolean;
 }
 
-const SESSION_INACTIVITY_MS = 45 * 60 * 1000;
-const SESSION_MAX_WINDOW_MS = 8 * 60 * 60 * 1000;
-
 function groupLogsByCycleDate(
   plan: TrainingPlan,
   logs: EvaluateSessionLog[],
   referenceDate: Date,
+  excludeRanges?: readonly CyclePauseRange[],
 ): { date: Date; logs: EvaluateSessionLog[] }[] {
-  if (logs.length === 0) return [];
-
-  const sorted = [...logs].sort((a, b) => a.loggedAt.getTime() - b.loggedAt.getTime());
-  const sessions: { date: Date; logs: EvaluateSessionLog[] }[] = [];
-  let currentGroup: { date: Date; logs: EvaluateSessionLog[] } | null = null;
-
-  for (const log of sorted) {
-    if (!currentGroup) {
-      currentGroup = { date: log.loggedAt, logs: [log] };
-      continue;
-    }
-
-    const prevLog = currentGroup.logs[currentGroup.logs.length - 1];
-    const gap = log.loggedAt.getTime() - prevLog.loggedAt.getTime();
-    const span = log.loggedAt.getTime() - currentGroup.date.getTime();
-
-    if (gap <= SESSION_INACTIVITY_MS && span <= SESSION_MAX_WINDOW_MS) {
-      currentGroup.logs.push(log);
-    } else {
-      if (plan.isInCurrentCycle(currentGroup.date, referenceDate)) {
-        sessions.push(currentGroup);
-      }
-      currentGroup = { date: log.loggedAt, logs: [log] };
-    }
-  }
-
-  if (currentGroup && plan.isInCurrentCycle(currentGroup.date, referenceDate)) {
-    sessions.push(currentGroup);
-  }
-
-  return sessions;
+  return clusterSessionLogs(logs).filter((group) =>
+    plan.isInCurrentCycle(group.date, referenceDate, excludeRanges),
+  );
 }
 
 function haveCompletedSessionsChanged(
@@ -70,18 +50,17 @@ export function evaluateCompletedSessions(
   normalizeExerciseName: (name: string) => string,
   resolveMuscle: (name: string) => string | undefined,
   referenceDate: Date = new Date(),
-  excludeRanges?: readonly { start: Date; end: Date }[],
+  excludeRanges?: readonly CyclePauseRange[],
 ): EvaluateCompletedSessionsResult {
-  const eligibleLogs =
-    excludeRanges && excludeRanges.length > 0
-      ? logs.filter(
-          (log) =>
-            !excludeRanges.some((range) => log.loggedAt > range.start && log.loggedAt <= range.end),
-        )
-      : logs;
+  const eligibleLogs = logs.filter((log) => !log.isDeload);
 
   const newCompletedSessions = new Set<string>();
-  const chronologicalDayGroups = groupLogsByCycleDate(plan, eligibleLogs, referenceDate);
+  const chronologicalDayGroups = groupLogsByCycleDate(
+    plan,
+    eligibleLogs,
+    referenceDate,
+    excludeRanges,
+  );
 
   for (const { date, logs: dayLogs } of chronologicalDayGroups) {
     const satisfiedSession = plan.findSatisfiedSession(
@@ -90,6 +69,7 @@ export function evaluateCompletedSessions(
       newCompletedSessions,
       normalizeExerciseName,
       resolveMuscle,
+      excludeRanges,
     );
 
     if (satisfiedSession) {

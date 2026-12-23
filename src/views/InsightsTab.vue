@@ -45,7 +45,6 @@ const {
   snoozeDeloadCheckIn,
   completeDeloadEarly,
   cancelDeload,
-  continueCurrentPlan,
   buildNewMesocycleWithCoach,
   dismissPostDeloadTransition,
 } = useInsightsTabViewModel();
@@ -231,14 +230,6 @@ const isEndDeloadSheetOpen = ref(false);
               </button>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <UiButton
-                variant="default"
-                size="xs"
-                class="active:scale-95"
-                @click="continueCurrentPlan"
-              >
-                {{ t("deload.continueCurrentPlan") }}
-              </UiButton>
               <UiButton
                 variant="secondary"
                 size="xs"

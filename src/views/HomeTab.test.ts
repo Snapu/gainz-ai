@@ -118,7 +118,6 @@ vi.mock("@/views/composables/useHomeWorkoutViewModel", () => ({
     dismissDeloadPrompt: vi.fn(),
     completeDeloadEarly: mockCompleteDeloadEarly,
     cancelDeload: vi.fn(),
-    continueCurrentPlanFromTransition: vi.fn(),
     buildNewMesocycleWithCoach: vi.fn(),
     dismissPostDeloadTransition: vi.fn(),
   }),
@@ -802,6 +801,28 @@ describe("HomeTab Stepper Highlights", () => {
       expect(mockCompleteDeloadEarly).toHaveBeenCalledTimes(1);
 
       app.unmount();
+    });
+
+    it("renders Deload badge in sticky workout header only while deload is active", async () => {
+      mockIsDeloadActive.value = false;
+      const inactiveContainer = document.createElement("div");
+      const inactiveApp = createApp(HomeTab);
+      inactiveApp.mount(inactiveContainer);
+      await nextTick();
+      expect(
+        inactiveContainer.querySelector('[data-testid="home-workout-deload-badge"]'),
+      ).toBeNull();
+      inactiveApp.unmount();
+
+      mockIsDeloadActive.value = true;
+      const activeContainer = document.createElement("div");
+      const activeApp = createApp(HomeTab);
+      activeApp.mount(activeContainer);
+      await nextTick();
+      expect(
+        activeContainer.querySelector('[data-testid="home-workout-deload-badge"]'),
+      ).not.toBeNull();
+      activeApp.unmount();
     });
   });
 });

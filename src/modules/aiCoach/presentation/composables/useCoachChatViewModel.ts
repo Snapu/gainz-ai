@@ -15,6 +15,7 @@ import {
   useCoachChatStore,
 } from "@/modules/aiCoach/presentation";
 import { useBillingStore } from "@/modules/billing/presentation";
+import { type DeloadTimestampStaleReason, useDeloadStore } from "@/modules/deload/presentation";
 import { useKeyboard } from "@/shared/presentation/composables/useKeyboard";
 import { useToast } from "@/shared/presentation/composables/useToast";
 import { t } from "@/shared/presentation/i18n";
@@ -32,6 +33,8 @@ export interface ChatBubbleMessage {
   parsedAdvice?: CoachingAdvice | null;
   scratchpad?: string | null;
   recommendedWorkout?: DisplayExercise[];
+  deloadAdjusted?: boolean;
+  workoutStaleReason?: DeloadTimestampStaleReason | null;
   requestPayload?: string | null;
   suggestedFollowUps?: SuggestedFollowUp[];
 }
@@ -80,6 +83,7 @@ function toCoachBubble(
   indexById: Map<string, number>,
   formatTimeFn: (d: Date | string) => string,
   isDev: boolean,
+  getTimestampStaleReason: (timestampIso: string) => DeloadTimestampStaleReason | null,
 ): ChatBubbleMessage {
   const parsedData = tryParseCoachingAdvice(msg.content);
   const msgIndex = indexById.get(msg.id);
@@ -93,6 +97,7 @@ function toCoachBubble(
       ? previous.content
       : null;
 
+  const recommendedWorkout = (parsedData?.recommendedWorkout as DisplayExercise[]) ?? undefined;
   return {
     id: msg.id,
     role: "coach",
@@ -101,7 +106,9 @@ function toCoachBubble(
     formattedTime: formatTimeFn(msg.timestamp),
     parsedAdvice: parsedData,
     scratchpad: parsedData?.scratchpad ?? null,
-    recommendedWorkout: (parsedData?.recommendedWorkout as DisplayExercise[]) ?? undefined,
+    recommendedWorkout,
+    deloadAdjusted: parsedData?.deloadAdjusted === true,
+    workoutStaleReason: recommendedWorkout?.length ? getTimestampStaleReason(msg.timestamp) : null,
     requestPayload,
     suggestedFollowUps: parsedData?.suggestedFollowUps,
   };
@@ -113,6 +120,7 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
   const orchestratorStore = useAiOrchestratorStore();
   const chatStore = useCoachChatStore();
   const billingStore = useBillingStore();
+  const deloadStore = useDeloadStore();
   const { toast } = useToast();
   const { isKeyboardVisible } = useKeyboard();
 
@@ -123,6 +131,7 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
 
   const isLoading = computed<boolean>(() => chatStore.isLoading);
   const streamingCoachMessage = computed<string>(() => chatStore.streamingCoachMessage);
+  const isDeloadActive = computed<boolean>(() => deloadStore.phaseContext.isActive);
   const showStarterBadge = computed<boolean>(
     () => billingStore.isFreeAllowance && billingStore.canUseCoach,
   );
@@ -143,7 +152,16 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
         const bubble = toUserBubble(msg, formatTime);
         if (bubble) bubbles.push(bubble);
       } else if (msg.role === "coach") {
-        bubbles.push(toCoachBubble(msg, allMessages, indexById, formatTime, isDev));
+        bubbles.push(
+          toCoachBubble(
+            msg,
+            allMessages,
+            indexById,
+            formatTime,
+            isDev,
+            deloadStore.phaseContext.getTimestampStaleReason,
+          ),
+        );
       }
     }
 
@@ -310,6 +328,7 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
     showStarterBadge,
     starterRemainingCount,
     starterLimitCount,
+    isDeloadActive,
     isCoachLocked,
     isInPastDueGrace,
     isPollingCheckout,

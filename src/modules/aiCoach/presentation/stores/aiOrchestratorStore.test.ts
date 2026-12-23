@@ -140,23 +140,116 @@ vi.mock("@/modules/events/presentation", () => ({
 }));
 
 const mockDeloadActive = ref(false);
+const mockDeloadLoading = ref(false);
 const mockShowPostDeloadTransition = ref(false);
 const mockDeloadExcludeRanges = ref<Array<{ start: Date; end: Date }>>([]);
+const mockDeloadClosedWindows = ref<Array<{ start: Date; end: Date }>>([]);
+const mockDeloadActiveRange = ref<{ start: Date; end: Date } | null>(null);
+const mockLastCompletedPhase = ref<{ startedAt: string; endsAt: string } | null>(null);
 
-vi.mock("@/modules/deload/presentation", () => ({
-  useDeloadStore: () => ({
-    get active() {
-      return mockDeloadActive.value;
-    },
-    get showPostDeloadTransition() {
-      return mockShowPostDeloadTransition.value;
-    },
-    get excludeRanges() {
-      return mockDeloadExcludeRanges.value;
-    },
-    startDeload: mockStartDeload,
-  }),
-}));
+vi.mock("@/modules/deload/presentation", () => {
+  const isTimestampInActiveDeload = (iso: string) => {
+    if (!mockDeloadActive.value || !mockDeloadActiveRange.value) return false;
+    const ts = Date.parse(iso);
+    return Number.isFinite(ts) && ts >= mockDeloadActiveRange.value.start.getTime();
+  };
+  const getTimestampStaleReason = (iso: string) => {
+    if (mockDeloadActive.value && mockDeloadActiveRange.value) {
+      const ts = Date.parse(iso);
+      return Number.isFinite(ts) && ts >= mockDeloadActiveRange.value.start.getTime()
+        ? null
+        : ("before_deload" as const);
+    }
+    if (mockDeloadActive.value) return "before_deload" as const;
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return null;
+    const windows = [...mockDeloadExcludeRanges.value, ...mockDeloadClosedWindows.value];
+    return windows.some((w) => ms >= w.start.getTime() && ms <= w.end.getTime())
+      ? ("ended_deload" as const)
+      : null;
+  };
+  const filterLogsForCurrentPhase = <T extends { loggedAt: Date; isDeload?: boolean }>(
+    logs: readonly T[],
+  ): T[] => {
+    const activeRange = mockDeloadActiveRange.value;
+    if (activeRange) {
+      const startMs = activeRange.start.getTime();
+      const endMs = activeRange.end.getTime();
+      return logs.filter((log) => {
+        if (log.isDeload !== true) return false;
+        const ms = log.loggedAt.getTime();
+        return ms >= startMs && ms <= endMs;
+      });
+    }
+    return logs.filter((log) => !log.isDeload);
+  };
+
+  return {
+    useDeloadStore: () => ({
+      get active() {
+        return mockDeloadActive.value;
+      },
+      get isLoading() {
+        return mockDeloadLoading.value;
+      },
+      get showPostDeloadTransition() {
+        return mockShowPostDeloadTransition.value;
+      },
+      get excludeRanges() {
+        return mockDeloadExcludeRanges.value;
+      },
+      get activeRange() {
+        return mockDeloadActiveRange.value;
+      },
+      get lastCompletedPhase() {
+        return mockLastCompletedPhase.value;
+      },
+      get phaseContext() {
+        const now = new Date();
+        const activeRange = mockDeloadActiveRange.value;
+        const excludeRanges = mockDeloadExcludeRanges.value;
+        return {
+          now,
+          status: mockDeloadActive.value ? ("active" as const) : ("none" as const),
+          isActive: mockDeloadActive.value,
+          latestPhase: null,
+          activePhase: null,
+          lastCompletedPhase: mockLastCompletedPhase.value,
+          activeRange,
+          excludeRanges,
+          allDeloadWindows: [
+            ...mockDeloadClosedWindows.value,
+            ...(activeRange ? [activeRange] : []),
+          ],
+          isInPostDeloadReentry: false,
+          daysSinceDeloadEnd: null,
+          currentDay: null,
+          daysRemaining: null,
+          progressPercent: null,
+          targetEndsAt: null,
+          isReadyToComplete: false,
+          canCompleteEarly: false,
+          defaultRpe: mockDeloadActive.value ? 6.5 : 8.5,
+          filterPhaseLogs: filterLogsForCurrentPhase,
+          isTimestampInActiveDeload,
+          getTimestampStaleReason,
+          clampSessionBoundary: (baseBoundaryMs: number) => {
+            if (activeRange) return Math.max(baseBoundaryMs, activeRange.start.getTime());
+            let clamped = baseBoundaryMs;
+            for (const r of excludeRanges) {
+              if (r.end.getTime() <= now.getTime()) clamped = Math.max(clamped, r.end.getTime());
+            }
+            return clamped;
+          },
+        };
+      },
+      isTimestampInActiveDeload,
+      getTimestampStaleReason,
+      filterLogsForCurrentPhase,
+      startDeload: mockStartDeload,
+    }),
+  };
+});
 
 vi.mock("@/modules/trainingInsights/presentation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/trainingInsights/presentation")>();
@@ -2463,6 +2556,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     ];
 
     try {
+      mockAsk.mockReturnValueOnce(okAsync({ advice: { coachMessage: "Deload briefing." } }));
       const orchestrator = useAiOrchestratorStore();
       await orchestrator.ensureSessionAdvice();
       // Should NOT trigger generateNewPlan during active deload
@@ -2495,6 +2589,463 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     } finally {
       mockDeloadActive.value = false;
       mockShowPostDeloadTransition.value = false;
+    }
+  });
+
+  it("advances completedSessionKeys during active deload when a 2-set deload session was completed and prunes stale today messages", async () => {
+    const planStore = useTrainingPlanStore();
+    const chatStore = useCoachChatStore();
+    planStore.initialize();
+    chatStore.initialize();
+
+    const now = new Date();
+    const deloadStart = new Date(now.getTime() - 2 * 86_400_000);
+    const deloadEnd = new Date(now.getTime() + 5 * 86_400_000);
+    const yesterday = new Date(now.getTime() - 86_400_000);
+
+    planStore.setPlan(
+      TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 2, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Einheit 4",
+          focusDescription: "Push",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        },
+        {
+          weekNumber: 1,
+          dayOfWeek: 3,
+          sessionLabel: "Einheit 5",
+          focusDescription: "Legs",
+          exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "8" }],
+        },
+      ]),
+    );
+
+    mockDeloadActive.value = true;
+    mockDeloadExcludeRanges.value = [{ start: deloadStart, end: deloadEnd }];
+    mockDeloadActiveRange.value = { start: deloadStart, end: deloadEnd };
+    mockExerciseLogs.value = [
+      {
+        id: "dl-1",
+        exerciseName: "Bench Press",
+        reps: 8,
+        weight: 60,
+        rpe: 6.5,
+        loggedAt: yesterday,
+      },
+      {
+        id: "dl-2",
+        exerciseName: "Bench Press",
+        reps: 8,
+        weight: 60,
+        rpe: 6.5,
+        loggedAt: new Date(yesterday.getTime() + 180_000),
+      },
+    ];
+
+    // Stale automated message today prescribing Einheit 4 (already completed in deload)
+    chatStore.addMessage({
+      id: "auto-u",
+      role: "user",
+      content: "AI request",
+      timestamp: now.toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+    chatStore.addMessage({
+      id: "auto-c",
+      role: "coach",
+      content: JSON.stringify({
+        coachMessage: "Heute Einheit 4.",
+        recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+      }),
+      timestamp: now.toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+
+    mockAsk.mockReturnValueOnce(
+      okAsync({
+        advice: {
+          coachMessage: "Heute Einheit 5.",
+          recommendedWorkout: [{ exerciseName: "Squat", targetSets: 2, targetReps: "8" }],
+        },
+      }),
+    );
+
+    try {
+      const orchestrator = useAiOrchestratorStore();
+      await orchestrator.ensureSessionAdvice();
+
+      expect(chatStore.messages.some((m) => m.id === "auto-c")).toBe(false);
+      expect(mockAsk).toHaveBeenCalledTimes(1);
+      const req = mockAsk.mock.calls[0]?.[0] as { completedSessionKeys?: Set<string> };
+      expect(req.completedSessionKeys?.has("W1-D1")).toBe(true);
+    } finally {
+      mockDeloadActive.value = false;
+      mockDeloadExcludeRanges.value = [];
+      mockDeloadActiveRange.value = null;
+    }
+  });
+
+  it("waits while deloadStore.isLoading is true and flushes ensureSessionAdvice once loaded", async () => {
+    const planStore = useTrainingPlanStore();
+    planStore.initialize();
+    const now = new Date();
+    planStore.setPlan(
+      TrainingPlan.create(new Date(now.getTime() - 3 * 86_400_000).toISOString(), 2, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Einheit 1",
+          focusDescription: "Push",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        },
+      ]),
+    );
+    mockDeloadLoading.value = true;
+    mockAsk.mockReturnValueOnce(okAsync({ advice: { coachMessage: "Loaded after deload sync" } }));
+
+    try {
+      const orchestrator = useAiOrchestratorStore();
+      await orchestrator.ensureSessionAdvice();
+      expect(mockAsk).not.toHaveBeenCalled();
+
+      mockDeloadLoading.value = false;
+      await nextTick();
+      await nextTick();
+      for (let i = 0; i < 5; i++) {
+        await Promise.resolve();
+      }
+
+      expect(mockAsk).toHaveBeenCalledTimes(1);
+    } finally {
+      mockDeloadLoading.value = false;
+    }
+  });
+
+  it("auto-restarts plan at fresh Week 1 once after deload completes (never on cancel)", async () => {
+    const planStore = useTrainingPlanStore();
+    planStore.initialize();
+
+    const dec1 = new Date("2026-12-01T10:00:00Z");
+    const deloadStart = new Date("2026-12-11T08:00:00Z");
+    const deloadEnd = new Date("2026-12-18T08:00:00Z");
+
+    planStore.setPlan(
+      TrainingPlan.create(dec1.toISOString(), 2, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Einheit 1",
+          focusDescription: "Push",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        },
+      ]),
+    );
+    planStore.setCompletedSessions(new Set(["W1-D1"]));
+
+    try {
+      const orchestrator = useAiOrchestratorStore();
+      void orchestrator;
+      // Canceled deload (lastCompletedPhase null) preserves pre-deload progress
+      expect(planStore.completedSessions.has("W1-D1")).toBe(true);
+
+      // Completed deload auto-restarts plan anchored to lastCompletedPhase.endsAt
+      mockLastCompletedPhase.value = {
+        startedAt: deloadStart.toISOString(),
+        endsAt: deloadEnd.toISOString(),
+      };
+      mockDeloadExcludeRanges.value = [{ start: deloadStart, end: deloadEnd }];
+      await nextTick();
+      await nextTick();
+
+      expect(planStore.activePlan?.createdAt).toBe(deloadEnd.toISOString());
+      expect(planStore.completedSessions.size).toBe(0);
+    } finally {
+      mockLastCompletedPhase.value = null;
+      mockDeloadExcludeRanges.value = [];
+    }
+  });
+
+  it("fetches a fresh coach briefing when deload starts or ends same-day with 0 logged sets, but skips auto-fetch when sets were logged today", async () => {
+    const planStore = useTrainingPlanStore();
+    const chatStore = useCoachChatStore();
+    planStore.initialize();
+    chatStore.initialize();
+
+    const now = new Date();
+    const earlierToday = new Date(now.getTime() - 60 * 60 * 1000);
+    const deloadStart = new Date(now.getTime() - 30 * 60 * 1000);
+    const deloadEnd = new Date(now.getTime() + 7 * 86_400_000);
+
+    planStore.setPlan(
+      TrainingPlan.create(new Date(now.getTime() - 5 * 86_400_000).toISOString(), 2, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Einheit 1",
+          focusDescription: "Push",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        },
+      ]),
+    );
+
+    // Earlier today Coach card created BEFORE deload started
+    chatStore.addMessage({
+      id: "pre-deload-msg",
+      role: "coach",
+      content: JSON.stringify({
+        coachMessage: "Reguläres Training.",
+        recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3, targetWeight: "80kg" }],
+      }),
+      timestamp: earlierToday.toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+
+    mockDeloadActive.value = true;
+    mockDeloadActiveRange.value = { start: deloadStart, end: deloadEnd };
+    mockDeloadExcludeRanges.value = [{ start: deloadStart, end: deloadEnd }];
+
+    mockAsk.mockReturnValueOnce(
+      okAsync({
+        advice: {
+          coachMessage: "Neues Deload-Briefing.",
+          recommendedWorkout: [
+            { exerciseName: "Bench Press", targetSets: 2, targetWeight: "72.5kg" },
+          ],
+        },
+      }),
+    );
+
+    try {
+      const orchestrator = useAiOrchestratorStore();
+      // With 0 sets logged today, entering active deload auto-fetches a fresh deload briefing while keeping history
+      await orchestrator.ensureSessionAdvice();
+      expect(mockAsk).toHaveBeenCalledTimes(1);
+      expect(chatStore.messages.some((m) => m.id === "pre-deload-msg")).toBe(true);
+
+      // If athlete already logged sets today, switching deload status does NOT interrupt mid-workout
+      mockAsk.mockClear();
+      mockExerciseLogs.value = [
+        {
+          id: "today-set",
+          exerciseName: "Bench Press",
+          weight: 72.5,
+          reps: 8,
+          loggedAt: new Date(now.getTime() - 5 * 60_000),
+        },
+      ];
+      mockDeloadActive.value = false;
+      mockDeloadClosedWindows.value = [{ start: deloadStart, end: now }];
+      await orchestrator.ensureSessionAdvice();
+      expect(mockAsk).not.toHaveBeenCalled();
+
+      // Even if today's sets were logged >60m ago (so activeSession === null), do NOT auto-fetch when deload switches same-day
+      vi.useFakeTimers();
+      try {
+        const laterToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 20, 0, 0, 0);
+        vi.setSystemTime(laterToday);
+        mockExerciseLogs.value = [
+          {
+            id: "earlier-today-set",
+            exerciseName: "Bench Press",
+            weight: 80,
+            reps: 8,
+            loggedAt: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 10, 0, 0, 0),
+          },
+        ];
+        await orchestrator.ensureSessionAdvice();
+        expect(mockAsk).not.toHaveBeenCalled();
+
+        // Normal day with NO prior coach message today STILL fetches post-workout debrief even when sets were logged earlier (>60m ago)
+        chatStore.messages = [];
+        mockAsk.mockReturnValueOnce(okAsync({ advice: { coachMessage: "Post-workout debrief." } }));
+        await orchestrator.ensureSessionAdvice();
+        expect(mockAsk).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      mockDeloadActive.value = false;
+      mockDeloadActiveRange.value = null;
+      mockDeloadExcludeRanges.value = [];
+      mockDeloadClosedWindows.value = [];
+      mockExerciseLogs.value = [];
+    }
+  });
+
+  it("ensureSessionAdvice still fetches daily deload briefing when activePlan is fully completed in base completedSessions during active deload", async () => {
+    mockRefreshToken.value = "valid-refresh-token";
+    mockEnsureValidIdToken = vi.fn().mockReturnValue(okAsync("valid-id-token"));
+
+    const planStore = useTrainingPlanStore();
+    const chatStore = useCoachChatStore();
+    chatStore.messages = [];
+
+    const now = new Date();
+    const plan = TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 1, [
+      {
+        weekNumber: 1,
+        dayOfWeek: 1,
+        sessionLabel: "Upper A",
+        focusDescription: "Push",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+      },
+    ]);
+    planStore.setPlan(plan);
+    planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+
+    const deloadStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const deloadEnd = new Date(now.getTime() + 6 * 86_400_000);
+    mockDeloadActive.value = true;
+    mockDeloadActiveRange.value = { start: deloadStart, end: deloadEnd };
+    mockDeloadExcludeRanges.value = [{ start: deloadStart, end: deloadEnd }];
+    mockAsk.mockReturnValueOnce(
+      okAsync({
+        advice: {
+          coachMessage: "Deload-Wiederholung Einheit 1.",
+          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        },
+      }),
+    );
+
+    try {
+      const orchestrator = useAiOrchestratorStore();
+      await orchestrator.ensureSessionAdvice();
+      expect(mockAsk).toHaveBeenCalledTimes(1);
+    } finally {
+      mockDeloadActive.value = false;
+      mockDeloadActiveRange.value = null;
+      mockDeloadExcludeRanges.value = [];
+      mockExerciseLogs.value = [];
+    }
+  });
+
+  it("strips recommendedWorkout from stale ended-deload coach messages in previousMessages while keeping conversational text and current messages", async () => {
+    mockRefreshToken.value = "valid-refresh-token";
+    mockEnsureValidIdToken = vi.fn().mockReturnValue(okAsync("valid-id-token"));
+
+    const now = new Date();
+    const deloadStart = new Date(now.getTime() - 2 * 3_600_000);
+    const inDeloadCoachTime = new Date(now.getTime() - 3_600_000);
+    const postCancelCoachTime = new Date(now.getTime() - 60_000);
+    const closedEnd = new Date(now.getTime() - 120_000);
+
+    const chatStore = useCoachChatStore();
+    chatStore.initialize();
+    chatStore.addMessage({
+      id: "stale-deload-msg",
+      role: "coach",
+      content: JSON.stringify({
+        coachMessage: "Deload-Einheit mit 52kg.",
+        recommendedWorkout: [
+          { exerciseName: "Bench Press", targetSets: 2, targetReps: "8", targetWeight: "52kg" },
+        ],
+      }),
+      timestamp: inDeloadCoachTime.toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+    chatStore.addMessage({
+      id: "current-normal-msg",
+      role: "coach",
+      content: JSON.stringify({
+        coachMessage: "Normale Einheit mit 64kg.",
+        recommendedWorkout: [
+          { exerciseName: "Bench Press", targetSets: 3, targetReps: "8", targetWeight: "64kg" },
+        ],
+      }),
+      timestamp: postCancelCoachTime.toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+
+    mockDeloadActive.value = false;
+    mockDeloadClosedWindows.value = [{ start: deloadStart, end: closedEnd }];
+    mockAsk.mockReturnValueOnce(okAsync({ advice: { coachMessage: "Antwort." } }));
+
+    try {
+      const orchestrator = useAiOrchestratorStore();
+      await orchestrator.requestAdvice("Kann ich heute trainieren?", "execution");
+
+      expect(mockAsk).toHaveBeenCalledTimes(1);
+      const sentReq = mockAsk.mock.calls[0]?.[0];
+      const staleSent = sentReq?.previousMessages.find(
+        (m: { id: string }) => m.id === "stale-deload-msg",
+      );
+      const currentSent = sentReq?.previousMessages.find(
+        (m: { id: string }) => m.id === "current-normal-msg",
+      );
+
+      expect(JSON.parse(staleSent?.content ?? "{}")).toEqual({
+        coachMessage: "Deload-Einheit mit 52kg.",
+      });
+      expect(JSON.parse(currentSent?.content ?? "{}")).toMatchObject({
+        coachMessage: "Normale Einheit mit 64kg.",
+        recommendedWorkout: [{ exerciseName: "Bench Press", targetWeight: "64kg" }],
+      });
+    } finally {
+      mockDeloadClosedWindows.value = [];
+    }
+  });
+
+  it("does not abort ensureSessionAdvice as mid-session when deload starts 10 minutes after a pre-deload set", async () => {
+    mockRefreshToken.value = "valid-refresh-token";
+    mockEnsureValidIdToken = vi.fn().mockReturnValue(okAsync("valid-id-token"));
+
+    const planStore = useTrainingPlanStore();
+    const chatStore = useCoachChatStore();
+    chatStore.initialize();
+
+    const now = new Date();
+    const preDeloadTime = new Date(now.getTime() - 10 * 60_000);
+    const deloadStart = new Date(now.getTime() - 60_000);
+    const deloadEnd = new Date(now.getTime() + 7 * 86_400_000);
+
+    planStore.setPlan(
+      TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 1, [
+        {
+          weekNumber: 1,
+          dayOfWeek: now.getDay(),
+          sessionLabel: "Upper A",
+          focusDescription: "Push",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        },
+      ]),
+    );
+    mockExerciseLogs.value = [
+      {
+        id: "pre-10m",
+        exerciseName: "Bench Press",
+        weight: 100,
+        reps: 8,
+        loggedAt: preDeloadTime,
+      },
+    ];
+    mockDeloadActive.value = true;
+    mockDeloadActiveRange.value = { start: deloadStart, end: deloadEnd };
+    mockDeloadExcludeRanges.value = [{ start: deloadStart, end: deloadEnd }];
+    mockAsk.mockReturnValueOnce(
+      okAsync({
+        advice: {
+          coachMessage: "Deload-Start Briefing.",
+          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        },
+      }),
+    );
+
+    try {
+      const orchestrator = useAiOrchestratorStore();
+      await orchestrator.ensureSessionAdvice();
+      expect(mockAsk).toHaveBeenCalledTimes(1);
+    } finally {
+      mockDeloadActive.value = false;
+      mockDeloadActiveRange.value = null;
+      mockDeloadExcludeRanges.value = [];
+      mockExerciseLogs.value = [];
     }
   });
 });

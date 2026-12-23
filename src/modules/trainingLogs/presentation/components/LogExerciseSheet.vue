@@ -3,8 +3,9 @@ import { ChevronDown, Plus, Trash } from "@lucide/vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, ref, watch } from "vue";
 import { useDeloadStore } from "@/modules/deload/presentation";
-import { useRestTimerStore } from "@/modules/platform/presentation";
+import { useExerciseMuscleMapStore, useRestTimerStore } from "@/modules/platform/presentation";
 import { exerciseNameKey, formatDurationMinutes } from "@/modules/sharedKernel/presentation";
+import { resolveManualPhasePrefill } from "@/modules/trainingInsights/presentation";
 import type { ExerciseLog } from "@/modules/trainingLogs/presentation";
 import {
   buildExerciseLogErrorToast,
@@ -46,6 +47,7 @@ const emit = defineEmits<{
 
 const deloadStore = useDeloadStore();
 const logsStore = useExerciseLogsStore();
+const muscleMapStore = useExerciseMuscleMapStore();
 const restTimerStore = useRestTimerStore();
 const { toast } = useToast();
 const { bcp47Locale } = useLocale();
@@ -74,7 +76,7 @@ const formReps = ref<number | null>(null);
 const formWeight = ref<number | null>(null);
 const formDistance = ref<number | null>(null);
 const formDuration = ref<number | null>(null);
-const formRpe = ref<number>(deloadStore.active ? 6 : 8.5);
+const formRpe = ref<number>(deloadStore.phaseContext.defaultRpe);
 const isRpeEnabled = ref(false);
 const isApplyingPrefill = ref(false);
 const isProgressionExpanded = ref(false);
@@ -294,7 +296,7 @@ function applyExerciseMetrics(
     preserveDurationUnit,
   );
   visibleMetrics.value = nextVisible;
-  formRpe.value = metrics?.rpe ?? (deloadStore.active ? 6 : 8.5);
+  formRpe.value = metrics?.rpe ?? deloadStore.phaseContext.defaultRpe;
   isRpeEnabled.value = metrics?.rpe != null;
 }
 
@@ -329,7 +331,17 @@ watch(formExerciseName, (name) => {
   isProgressionExpanded.value = false;
   if (!name || isApplyingPrefill.value) return;
 
-  applyExerciseMetrics(name, logsStore.lastLogForExercise(name));
+  const baseLog = logsStore.lastLogForExercise(name);
+  applyExerciseMetrics(
+    name,
+    resolveManualPhasePrefill(
+      name,
+      baseLog,
+      exerciseLogs.value,
+      deloadStore.phaseContext.isActive,
+      muscleMapStore.learnedMap,
+    ),
+  );
 });
 
 const latestExerciseLogs = computed(() => {
@@ -338,6 +350,22 @@ const latestExerciseLogs = computed(() => {
   for (const log of [...exerciseLogs.value].sort(
     (a, b) => b.loggedAt.getTime() - a.loggedAt.getTime(),
   )) {
+    const key = exerciseNameKey(log.exerciseName);
+    if (!latestByExercise.has(key)) {
+      latestByExercise.set(key, log);
+    }
+  }
+
+  return latestByExercise;
+});
+
+const latestNormalExerciseLogs = computed(() => {
+  const latestByExercise = new Map<string, ExerciseLog>();
+
+  for (const log of [...exerciseLogs.value].sort(
+    (a, b) => b.loggedAt.getTime() - a.loggedAt.getTime(),
+  )) {
+    if (log.isDeload) continue;
     const key = exerciseNameKey(log.exerciseName);
     if (!latestByExercise.has(key)) {
       latestByExercise.set(key, log);
@@ -366,7 +394,7 @@ function formatMetric(value: number | undefined, suffix: string): string | null 
 const exerciseOptionDetails = computed<Record<string, ExerciseSelectorOptionDetails>>(() => {
   return Object.fromEntries(
     exerciseOptions.value.map((exerciseName) => {
-      const lastLog = latestExerciseLogs.value.get(exerciseNameKey(exerciseName));
+      const lastLog = latestNormalExerciseLogs.value.get(exerciseNameKey(exerciseName));
       const formattedDur =
         typeof lastLog?.duration === "number" && lastLog.duration > 0
           ? formatDurationMinutes(lastLog.duration)
@@ -404,7 +432,7 @@ const exerciseLogsForCurrentName = computed(() => {
 });
 
 const exerciseProgression = computed(() => {
-  return buildExerciseProgression(exerciseLogsForCurrentName.value);
+  return buildExerciseProgression(exerciseLogsForCurrentName.value, 24);
 });
 
 const exercisePrSummary = computed(() => {
@@ -451,6 +479,7 @@ async function saveLog() {
     duration: canonicalDuration,
     rpe: isRpeEnabled.value ? formRpe.value : undefined,
     loggedAt: props.logToEdit?.loggedAt || new Date(),
+    isDeload: props.logToEdit ? props.logToEdit.isDeload : deloadStore.phaseContext.isActive,
   };
 
   const result = props.logToEdit

@@ -342,7 +342,7 @@ function bucketWindowVolume(
   };
 
   for (const log of logs) {
-    if (log.synthetic) continue;
+    if (log.synthetic || log.isDeload) continue;
     const logTime = log.loggedAt.getTime();
     if (!(logTime >= windowStartMs && logTime <= windowEndMs)) continue;
 
@@ -413,7 +413,7 @@ function buildEwmaImputationMap(
     const preDirect = new Map<MuscleGroup, number>();
 
     for (const log of logs) {
-      if (log.synthetic) continue;
+      if (log.synthetic || log.isDeload) continue;
       const d = getLocalDayIndex(log.loggedAt);
       if (d < preWindowStart || d >= rangeStartDay) continue;
 

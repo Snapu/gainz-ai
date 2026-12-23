@@ -206,6 +206,26 @@ export function getDaysSinceDeloadEnd(
   return elapsedMs >= 0 ? Math.floor(elapsedMs / (24 * 60 * 60 * 1000)) : null;
 }
 
+function toValidatedDeloadRange(phase: DeloadPhase): DeloadExcludeRange | null {
+  const start = new Date(phase.startedAt);
+  const end = new Date(phase.endsAt);
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) return null;
+  if (end.getTime() <= start.getTime()) return null;
+  return { start, end };
+}
+
+/**
+ * Returns the validated date range for an active deload phase, or `null` when
+ * no deload is active or timestamps are invalid.
+ */
+export function getActiveDeloadRange(
+  phase: DeloadPhase | null | undefined,
+  now: Date = new Date(),
+): DeloadExcludeRange | null {
+  if (!phase || !isDeloadActive(phase, now)) return null;
+  return toValidatedDeloadRange(phase);
+}
+
 /**
  * Exposes date ranges for ONLY `active` and `completed` phases (never `canceled`).
  * Closed canceled phases are preserved in history for auditability without masking real fatigue sets.
@@ -218,11 +238,8 @@ export function getDeloadExcludeRanges(
   for (const phase of toHistoryArray(historyOrPhase)) {
     const status = getDeloadStatus(phase, now);
     if (status !== "active" && status !== "completed") continue;
-    const start = new Date(phase.startedAt);
-    const end = new Date(phase.endsAt);
-    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) continue;
-    if (end.getTime() <= start.getTime()) continue;
-    ranges.push({ start, end });
+    const range = toValidatedDeloadRange(phase);
+    if (range) ranges.push(range);
   }
   return ranges;
 }
@@ -258,4 +275,105 @@ export function isTimestampDuringActiveDeload(
   const ts = Date.parse(timestampIso);
   const startMs = Date.parse(phase.startedAt);
   return Number.isFinite(ts) && Number.isFinite(startMs) && ts >= startMs;
+}
+
+export type DeloadTimestampStaleReason = "before_deload" | "ended_deload";
+
+/**
+ * True when no deload is currently active and `timestampIso` fell inside a past
+ * active/completed/closed deload phase window.
+ */
+export function isTimestampInEndedDeload(
+  history: readonly DeloadPhase[],
+  timestampIso: string,
+  now: Date = new Date(),
+): boolean {
+  const latest = getLatestDeloadPhase(history);
+  if (isDeloadActive(latest, now)) return false;
+
+  const ms = Date.parse(timestampIso);
+  if (!Number.isFinite(ms)) return false;
+
+  const windows = getClosedDeloadWindows(history, now);
+  return windows.some((w) => ms >= w.start.getTime() && ms <= w.end.getTime());
+}
+
+/**
+ * Resolves whether a timestamp is stale relative to the current deload lifecycle phase
+ * (`before_deload` during an active deload, or `ended_deload` after a closed deload).
+ */
+export function resolveDeloadTimestampStaleReason(
+  history: readonly DeloadPhase[],
+  timestampIso: string,
+  now: Date = new Date(),
+): DeloadTimestampStaleReason | null {
+  const latest = getLatestDeloadPhase(history);
+  if (isDeloadActive(latest, now)) {
+    return isTimestampDuringActiveDeload(latest, timestampIso, now) ? null : "before_deload";
+  }
+  return isTimestampInEndedDeload(history, timestampIso, now) ? "ended_deload" : null;
+}
+
+/**
+ * Canonical inclusive `[start, end]` range membership check for deload phase windows.
+ */
+export function isDateInDeloadRanges(
+  date: Date,
+  ranges: readonly DeloadExcludeRange[] | undefined,
+): boolean {
+  if (!ranges || ranges.length === 0) return false;
+  const ms = date.getTime();
+  if (!Number.isFinite(ms)) return false;
+  return ranges.some((range) => ms >= range.start.getTime() && ms <= range.end.getTime());
+}
+
+/**
+ * Filters exercise logs to those belonging to the current deload lifecycle phase:
+ * - Active deload (`activeRange != null`): keeps only explicit `isDeload === true` logs inside `activeRange`.
+ * - Inactive deload: excludes explicit `isDeload === true` logs.
+ */
+export function filterLogsForDeloadPhase<T extends { loggedAt: Date; isDeload?: boolean }>(
+  logs: readonly T[],
+  activeRange: DeloadExcludeRange | null | undefined,
+): T[] {
+  if (activeRange) {
+    const activeWindow = [activeRange];
+    return logs.filter(
+      (log) => log.isDeload === true && isDateInDeloadRanges(log.loggedAt, activeWindow),
+    );
+  }
+  return logs.filter((log) => !log.isDeload);
+}
+
+/** Returns the active deload range matching `nowMs` when a deload is active, otherwise undefined. */
+export function resolveActiveExcludeRange(
+  excludeRanges: readonly DeloadExcludeRange[] | undefined,
+  nowMs: number,
+  deloadActive: boolean,
+): DeloadExcludeRange | undefined {
+  if (!deloadActive || !excludeRanges) return undefined;
+  const nowDate = new Date(nowMs);
+  return excludeRanges.find((r) => isDateInDeloadRanges(nowDate, [r]));
+}
+
+/** Clamps a session start boundary to avoid counting pre-deload or ended-deload logs across transitions. */
+export function clampSessionBoundaryToDeloadPhase(
+  baseBoundaryMs: number,
+  activeRange: DeloadExcludeRange | null | undefined,
+  excludeRanges: readonly DeloadExcludeRange[] | undefined,
+  nowMs: number,
+): number {
+  if (activeRange) {
+    return Math.max(baseBoundaryMs, activeRange.start.getTime());
+  }
+  if (!excludeRanges || excludeRanges.length === 0) return baseBoundaryMs;
+
+  let clamped = baseBoundaryMs;
+  for (const range of excludeRanges) {
+    const endMs = range.end.getTime();
+    if (endMs <= nowMs) {
+      clamped = Math.max(clamped, endMs);
+    }
+  }
+  return clamped;
 }

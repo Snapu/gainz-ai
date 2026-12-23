@@ -465,9 +465,10 @@ export const useExerciseLogsStore = defineStore("exerciseLogs", () => {
 
   function lastLogForExercise(exerciseName: string): ExerciseLog | undefined {
     const key = exerciseNameKey(exerciseName);
-    return exerciseLogs.value
-      .filter((log) => exerciseNameKey(log.exerciseName) === key)
-      .sort((a, b) => b.loggedAt.getTime() - a.loggedAt.getTime())?.[0];
+    const sorted = exerciseLogs.value
+      .filter((log) => !log.isDeload && exerciseNameKey(log.exerciseName) === key)
+      .sort((a, b) => b.loggedAt.getTime() - a.loggedAt.getTime());
+    return sorted[0];
   }
 
   return {

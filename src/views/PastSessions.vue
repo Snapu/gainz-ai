@@ -22,6 +22,7 @@ interface GroupedSession {
   id: string;
   date: string;
   logs: ExerciseLog[];
+  isDeload: boolean;
   stats: {
     sets: number;
     volume: number;
@@ -52,10 +53,13 @@ const groupedLogs = computed(() => {
     const maxTime = Math.max(...times);
     const durationMinutes = Math.round((maxTime - minTime) / 60000);
 
+    const isDeload = logs.some((log) => log.isDeload === true);
+
     return {
       id: `${session.sessionId}-${session.startTime.getTime()}`,
       date: formatSessionDate(session.startTime),
       logs,
+      isDeload,
       stats: {
         sets: logs.length,
         volume,
@@ -118,6 +122,7 @@ async function deleteLog(log: ExerciseLog) {
         :date="session.date"
         :logs="session.logs"
         :stats="session.stats"
+        :is-deload="session.isDeload"
         :is-collapsed="!!collapsedSessions[session.id]"
         @toggle="toggleSession(session.id)"
         @delete-log="deleteLog"

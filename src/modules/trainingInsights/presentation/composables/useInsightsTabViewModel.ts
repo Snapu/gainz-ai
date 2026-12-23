@@ -1,7 +1,7 @@
 import { storeToRefs } from "pinia";
 import { computed, onMounted, watch } from "vue";
 import { useRouter } from "vue-router";
-import { useAiOrchestratorStore, useTrainingPlanStore } from "@/modules/aiCoach/presentation";
+import { useAiOrchestratorStore } from "@/modules/aiCoach/presentation";
 import { useBillingStore } from "@/modules/billing/presentation";
 import { useDeloadStore } from "@/modules/deload/presentation";
 import { useExerciseMuscleMapStore, useUserProgressStore } from "@/modules/platform/presentation";
@@ -43,7 +43,6 @@ export function useInsightsTabViewModel() {
   const userProgressStore = useUserProgressStore();
   const deloadStore = useDeloadStore();
   const orchestratorStore = useAiOrchestratorStore();
-  const planStore = useTrainingPlanStore();
   const billingStore = useBillingStore();
   const trainingInsightsStore = useTrainingInsightsStore();
   const metricsStore = useMetricsStore();
@@ -102,11 +101,6 @@ export function useInsightsTabViewModel() {
 
   function cancelDeload() {
     deloadStore.cancelDeload();
-  }
-
-  function continueCurrentPlan() {
-    planStore.restartCycle();
-    deloadStore.dismissPostDeloadTransition();
   }
 
   function buildNewMesocycleWithCoach() {
@@ -399,7 +393,6 @@ export function useInsightsTabViewModel() {
     snoozeDeloadCheckIn,
     completeDeloadEarly,
     cancelDeload,
-    continueCurrentPlan,
     buildNewMesocycleWithCoach,
     dismissPostDeloadTransition,
   };

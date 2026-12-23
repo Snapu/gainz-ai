@@ -524,8 +524,9 @@ describe("ExerciseLogsSheetsRepository dynamic year rollover", () => {
     } as never);
 
     expect(await repository.loadCurrentYear()).toEqual(ok([]));
-    expect(callOrder).toEqual(["setHeaderRow", "addRows", "deleteRows"]);
-    expect(sheet.setHeaderRow).toHaveBeenCalledWith([...originalHeaders, "id"]);
+    expect(callOrder).toEqual(["setHeaderRow", "addRows", "deleteRows", "setHeaderRow"]);
+    expect(sheet.setHeaderRow).toHaveBeenNthCalledWith(1, [...originalHeaders, "id"]);
+    expect(sheet.setHeaderRow).toHaveBeenNthCalledWith(2, [...originalHeaders, "id", "isDeload"]);
     expect(sheet.deleteRows).toHaveBeenCalledWith(1, 2);
     expect(sheet.clearRows).not.toHaveBeenCalled();
 
@@ -550,5 +551,49 @@ describe("ExerciseLogsSheetsRepository dynamic year rollover", () => {
     expect(failingSheet.setHeaderRow).toHaveBeenNthCalledWith(2, failingHeaders);
     expect(failingSheet.deleteRows).not.toHaveBeenCalled();
     expect(failingSheet.clearRows).not.toHaveBeenCalled();
+  });
+
+  it("ensures canonical isDeload header before addRow when addLog flushes prior to loadCurrentYear", async () => {
+    const callOrder: string[] = [];
+    const sheet = {
+      headerValues: [
+        "id",
+        "exerciseName",
+        "reps",
+        "weight",
+        "distance",
+        "duration",
+        "rpe",
+        "loggedAt",
+      ],
+      loadHeaderRow: vi.fn().mockResolvedValue(undefined),
+      setHeaderRow: vi.fn().mockImplementation(async (headers: string[]) => {
+        callOrder.push("setHeaderRow");
+        sheet.headerValues = headers;
+      }),
+      addRow: vi.fn().mockImplementation(async () => {
+        callOrder.push("addRow");
+      }),
+    };
+    const repository = new ExerciseLogsSheetsRepository(
+      createMockDocWithSheet(sheet, VALID_LOG.loggedAt.getFullYear()) as never,
+    );
+
+    expect(await repository.addLog({ ...VALID_LOG, isDeload: true })).toEqual(ok(undefined));
+    expect(await repository.addLog({ ...VALID_LOG, isDeload: false })).toEqual(ok(undefined));
+
+    expect(callOrder).toEqual(["setHeaderRow", "addRow", "addRow"]);
+    expect(sheet.setHeaderRow).toHaveBeenCalledTimes(1);
+    expect(sheet.setHeaderRow).toHaveBeenCalledWith([
+      "id",
+      "exerciseName",
+      "reps",
+      "weight",
+      "distance",
+      "duration",
+      "rpe",
+      "loggedAt",
+      "isDeload",
+    ]);
   });
 });

@@ -97,10 +97,16 @@ describe("calculateTrainingInsights", () => {
         makeLog("Squat", new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000), 120, 5),
         makeLog("Squat", new Date(now.getTime() - 21 * 24 * 60 * 60 * 1000), 115, 5),
       ];
-      // Deload logs: very light (should be excluded from trend)
+      // Deload logs: very light (explicitly marked isDeload: true, excluded from trend)
       const deloadLogs = [
-        makeLog("Squat", new Date(deloadStart.getTime() + 2 * 24 * 60 * 60 * 1000), 60, 10),
-        makeLog("Squat", new Date(deloadStart.getTime() + 3 * 24 * 60 * 60 * 1000), 60, 10),
+        {
+          ...makeLog("Squat", new Date(deloadStart.getTime() + 2 * 24 * 60 * 60 * 1000), 60, 10),
+          isDeload: true,
+        },
+        {
+          ...makeLog("Squat", new Date(deloadStart.getTime() + 3 * 24 * 60 * 60 * 1000), 60, 10),
+          isDeload: true,
+        },
       ];
 
       const withDeloadLogs = calculateTrainingInsights(
@@ -125,7 +131,7 @@ describe("calculateTrainingInsights", () => {
       );
     });
 
-    it("excludes completed and canceled deload window logs from e1RM trend", () => {
+    it("excludes logs marked isDeload from e1RM trend across both completed and canceled deload phases", () => {
       // Deload started 14 days ago, ended 7 days ago (completed)
       const deloadStart = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
       const deloadEnd = new Date(deloadStart.getTime() + DELOAD_DURATION_MS);
@@ -146,9 +152,12 @@ describe("calculateTrainingInsights", () => {
       const preLogs = [
         makeLog("Squat", new Date(now.getTime() - 21 * 24 * 60 * 60 * 1000), 120, 5),
       ];
-      // Deload logs: light (should be excluded)
+      // Deload logs: light and explicitly marked isDeload: true (excluded even if deload was later canceled)
       const deloadLogs = [
-        makeLog("Squat", new Date(deloadStart.getTime() + 2 * 24 * 60 * 60 * 1000), 60, 10),
+        {
+          ...makeLog("Squat", new Date(deloadStart.getTime() + 2 * 24 * 60 * 60 * 1000), 60, 10),
+          isDeload: true,
+        },
       ];
       // Post-deload: heavy again
       const postLogs = [
@@ -180,13 +189,13 @@ describe("calculateTrainingInsights", () => {
         undefined,
       );
 
-      // Completed deloads exclude light deload sets; canceled deloads do NOT exclude sets.
+      // Explicitly marked isDeload: true sets are always excluded from e1RM trend (even after cancelation).
       expect(withCompletedDeload.e1rm.Squat?.e1rm).toBeCloseTo(
         withoutDeloadPhase.e1rm.Squat?.e1rm ?? 0,
         0,
       );
       expect(withCompletedDeload.e1rm.Squat?.trend).toHaveLength(2);
-      expect(withCanceledDeload.e1rm.Squat?.trend).toHaveLength(3);
+      expect(withCanceledDeload.e1rm.Squat?.trend).toHaveLength(2);
     });
 
     it("deloadEndsAt and deloadTimeRemainingMs are set during active deload", () => {
@@ -347,7 +356,7 @@ describe("calculateTrainingInsights", () => {
       expect(["Inactive", "Maintain"]).toContain(result.phase);
     });
 
-    it("shouldDeload=true overrides phase to Deload even without active deloadPhase record", () => {
+    it("does NOT set systemic phase to Deload when shouldDeload=true without active deload (ADR-0004)", () => {
       // Build logs that trigger shouldDeload
       const logs = buildFourWeekLogs(now, 15);
       // Current week spike
@@ -355,8 +364,9 @@ describe("calculateTrainingInsights", () => {
         logs.push(makeLog("Bench Press", new Date(now.getTime() - i * 3600_000)));
       }
       const result = calculateTrainingInsights(logs, now);
+      expect(result.deloadStatus).toBe("none");
       if (result.fatigue.shouldDeload) {
-        expect(result.phase).toBe("Deload");
+        expect(result.phase).not.toBe("Deload");
       }
     });
   });

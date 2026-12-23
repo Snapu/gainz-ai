@@ -8,6 +8,7 @@ import type {
 } from "@/modules/trainingInsights/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import type { TrainingSummary } from "@/modules/trainingSummary/domain";
+import type { TrainingPhaseSnapshot } from "./trainingPhaseSnapshot";
 import type { TrainingPlan } from "./trainingPlan";
 
 /**
@@ -31,6 +32,7 @@ export interface CoachingAdviceRequest {
   mode?: CoachingMode;
   activePlan?: TrainingPlan | null;
   completedSessionKeys?: ReadonlySet<string>;
+  phaseSnapshot?: TrainingPhaseSnapshot;
   priorPrescriptions?: Record<string, PriorPrescriptionTarget>;
   deloadExcludeRanges?: readonly DeloadExcludeRange[];
   onStreamPreview?: (textSoFar: string) => void;
@@ -122,6 +124,8 @@ export interface CoachingAdvice {
   coachMessage: string;
   /** Set to true only when the athlete explicitly requests or confirms starting a deload phase. */
   startDeload?: boolean;
+  /** Set by Edge post-processing when deload targets on recommendedWorkout were corrected. */
+  deloadAdjusted?: boolean;
   suggestedFollowUps?: SuggestedFollowUp[];
   recommendedWorkout?: {
     exerciseName: string;
@@ -152,7 +156,9 @@ export interface PlannedSession {
   exercises: PlannedExercise[];
 }
 
-interface PlannedExercise {
+export type PrescriptionMode = "standard" | "pain_modified" | "user_override";
+
+export interface PlannedExercise {
   exerciseName: string;
   targetSets: number;
   targetReps?: string;
@@ -166,4 +172,5 @@ interface PlannedExercise {
   isMetabolicProtocol?: boolean;
   primaryMuscle?: string;
   secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+  prescriptionMode?: PrescriptionMode;
 }

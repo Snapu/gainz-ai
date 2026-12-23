@@ -12,6 +12,7 @@ export interface ProgressionSessionItem {
   key: string;
   dateLabel: string;
   sets: ProgressionSetItem[];
+  isDeload?: boolean;
 }
 
 interface Props {
@@ -152,6 +153,7 @@ interface RenderedPoint {
 interface RenderedSession {
   key: string;
   dateLabel: string;
+  isDeload: boolean;
   points: RenderedPoint[];
   startX: number;
   endX: number;
@@ -219,6 +221,7 @@ const layout = computed(() => {
     sessions.push({
       key: session.key,
       dateLabel: session.dateLabel,
+      isDeload: Boolean(session.isDeload),
       points,
       startX,
       endX,
@@ -280,7 +283,7 @@ const layout = computed(() => {
           v-if="session.fillPath"
           :d="session.fillPath"
           fill="currentColor"
-          class="text-primary/10"
+          :class="session.isDeload ? 'text-orange-400/15' : 'text-primary/10'"
         />
 
         <!-- Solid curve connecting sets in this session -->
@@ -288,7 +291,8 @@ const layout = computed(() => {
           v-if="session.linePath"
           :d="session.linePath"
           fill="none"
-          :stroke="color"
+          :stroke="session.isDeload ? undefined : color"
+          :class="session.isDeload ? 'stroke-orange-400' : ''"
           stroke-width="2"
           stroke-linecap="round"
           stroke-linejoin="round"
@@ -297,9 +301,21 @@ const layout = computed(() => {
         <!-- Set Points & Labels -->
         <template v-for="(p, pIdx) in session.points" :key="pIdx">
           <!-- Outer subtle glow circle -->
-          <circle :cx="p.x" :cy="p.y" r="5" fill="currentColor" class="text-primary/20" />
+          <circle
+            :cx="p.x"
+            :cy="p.y"
+            r="5"
+            fill="currentColor"
+            :class="session.isDeload ? 'text-orange-400/20' : 'text-primary/20'"
+          />
           <!-- Inner solid point -->
-          <circle :cx="p.x" :cy="p.y" r="3" class="fill-primary" />
+          <circle
+            :cx="p.x"
+            :cy="p.y"
+            r="3"
+            :data-deload="session.isDeload ? 'true' : undefined"
+            :class="session.isDeload ? 'fill-orange-400' : 'fill-primary'"
+          />
 
           <!-- Value on top of point (Weight / Duration / Reps) -->
           <text
@@ -328,9 +344,11 @@ const layout = computed(() => {
           :x="session.centerX"
           :y="SVG_HEIGHT - 6"
           text-anchor="middle"
-          class="text-[10px] font-bold fill-muted-foreground/70 tracking-wider uppercase"
+          :data-deload="session.isDeload ? 'true' : undefined"
+          class="text-[10px] font-bold tracking-wider uppercase"
+          :class="session.isDeload ? 'fill-orange-400' : 'fill-muted-foreground/70'"
         >
-          {{ session.dateLabel }}
+          {{ session.isDeload ? `${session.dateLabel} · D` : session.dateLabel }}
         </text>
       </template>
     </svg>

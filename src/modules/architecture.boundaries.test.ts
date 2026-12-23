@@ -506,6 +506,47 @@ async function findSharedPresentationCycleViolations(allFiles: string[]): Promis
   return violations;
 }
 
+describe("Deload Read-Model Boundaries", () => {
+  it("forces presentation views, composables, and components to consume DeloadPhaseContext / TrainingPhaseSnapshot instead of low-level deload helpers", async () => {
+    const forbiddenIdentifiers = [
+      "getDeloadExcludeRanges",
+      "filterLogsForDeloadPhase",
+      "resolveDeloadTimestampStaleReason",
+      "getActiveDeloadRange",
+      "clampSessionBoundaryToDeloadPhase",
+      "projectDeloadWorkout",
+      "isInExcludeRanges",
+      "resolveActiveDeloadSessionState",
+      "resolveActiveDeloadTodaySession",
+    ];
+    const allSrcFiles = (await listSourceFiles(SRC_ROOT)).filter(
+      (filePath) => !filePath.endsWith(".test.ts"),
+    );
+    const presentationUiFiles = allSrcFiles.filter((filePath) => {
+      const rel = path.relative(SRC_ROOT, filePath).split(path.sep).join("/");
+      return (
+        rel.startsWith("views/") ||
+        rel.includes("/presentation/composables/") ||
+        rel.includes("/presentation/components/") ||
+        rel.includes("/presentation/helpers/")
+      );
+    });
+    const violations: string[] = [];
+
+    for (const filePath of presentationUiFiles) {
+      const source = await readFile(filePath, "utf-8");
+      const rel = path.relative(SRC_ROOT, filePath).split(path.sep).join("/");
+      for (const token of forbiddenIdentifiers) {
+        if (new RegExp(`\\b${token}\\b`).test(source)) {
+          violations.push(`${rel} bypasses phase read-model via ${token}`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+});
+
 describe("Supabase Edge Function Boundaries", () => {
   it("keeps Supabase Edge Functions completely isolated from frontend src/ and @/modules/", async () => {
     const fnFiles = (await listTsFiles(SUPABASE_FUNCTIONS_ROOT)).filter(
@@ -548,8 +589,13 @@ describe("Supabase Edge Function Boundaries", () => {
     expect(violations).toEqual([]);
   });
 
-  it("keeps pure ai-coach backend modules (prompt, schemas, postProcess) free of HTTP/network side effects", async () => {
-    const pureFiles = ["ai-coach/prompt.ts", "ai-coach/schemas.ts", "ai-coach/postProcess.ts"];
+  it("keeps pure ai-coach backend modules (prompt, schemas, postProcess) and shared deloadMath free of HTTP/network side effects", async () => {
+    const pureFiles = [
+      "_shared/deloadMath.ts",
+      "ai-coach/prompt.ts",
+      "ai-coach/schemas.ts",
+      "ai-coach/postProcess.ts",
+    ];
     const forbiddenTokens = ["Deno.serve", "getDenoRuntime", "fetch(", "npm:jose"];
     const violations: string[] = [];
 
@@ -558,6 +604,38 @@ describe("Supabase Edge Function Boundaries", () => {
       for (const token of forbiddenTokens) {
         if (source.includes(token)) {
           violations.push(`${relPath} contains forbidden token "${token}"`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("keeps shared _shared/deloadMath.ts strictly zero-import and restricts frontend imports of @shared-edge/deloadMath to trainingInsights/domain", async () => {
+    const sharedDeloadMathSource = await readFile(
+      path.resolve(SUPABASE_FUNCTIONS_ROOT, "_shared/deloadMath.ts"),
+      "utf-8",
+    );
+    expect(extractImports(sharedDeloadMathSource)).toEqual([]);
+    for (const token of ["Deno.", "getDenoRuntime", "fetch(", "npm:"]) {
+      expect(sharedDeloadMathSource.includes(token)).toBe(false);
+    }
+
+    const allSrcFiles = (await listSourceFiles(SRC_ROOT)).filter(
+      (filePath) => !filePath.endsWith(".test.ts"),
+    );
+    const violations: string[] = [];
+
+    for (const filePath of allSrcFiles) {
+      const source = await readFile(filePath, "utf-8");
+      const rel = path.relative(SRC_ROOT, filePath).split(path.sep).join("/");
+      const isAllowedOwner = rel.startsWith("modules/trainingInsights/domain/");
+
+      for (const importPath of extractImports(source)) {
+        const targetsSharedEdge =
+          importPath.startsWith("@shared-edge/") || importPath.includes("supabase/functions");
+        if (targetsSharedEdge && !(isAllowedOwner && importPath === "@shared-edge/deloadMath")) {
+          violations.push(`${rel} -> ${importPath}`);
         }
       }
     }

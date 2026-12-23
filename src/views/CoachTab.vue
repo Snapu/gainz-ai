@@ -24,6 +24,7 @@ const {
   showStarterBadge,
   starterRemainingCount,
   starterLimitCount,
+  isDeloadActive,
   isCoachLocked,
   isInPastDueGrace,
   isPollingCheckout,
@@ -86,6 +87,14 @@ const showContentContainer = computed(
           <UiBadge variant="info" class="uppercase tracking-wider tabular-nums">
             {{ t("billing.starterRemaining", { remaining: starterRemainingCount, limit: starterLimitCount }) }}
           </UiBadge>
+        </div>
+
+        <div
+          v-if="isDeloadActive && !topLoaderText"
+          data-testid="coach-deload-banner"
+          class="rounded-xl bg-orange-500/10 border border-orange-500/20 px-3 py-2 text-xs font-semibold text-orange-400"
+        >
+          {{ t("deload.coachActiveBanner") }}
         </div>
 
         <!-- Empty State -->
@@ -151,22 +160,46 @@ const showContentContainer = computed(
             <UiCard
               v-if="message.recommendedWorkout?.length"
               class="p-4 flex flex-col gap-3 shadow-sm"
+              :class="message.workoutStaleReason ? 'opacity-60' : ''"
             >
-              <div class="flex items-center justify-between pb-2 border-b border-white/5">
-                <div class="flex items-center gap-2">
-                  <Dumbbell class="w-3.5 h-3.5 text-primary" />
-                  <span class="text-sm font-bold text-foreground">{{ t("coach.prescribedWorkout") }}</span>
+              <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/5">
+                <div class="flex items-center gap-2 min-w-0">
+                  <Dumbbell class="w-3.5 h-3.5 text-primary shrink-0" />
+                  <span class="text-sm font-bold text-foreground truncate">{{ t("coach.prescribedWorkout") }}</span>
                 </div>
-                <UiBadge variant="surface">
-                  {{ t("coach.exerciseCount", { count: message.recommendedWorkout.length }, message.recommendedWorkout.length) }}
-                </UiBadge>
+                <div class="flex items-center gap-2 shrink-0">
+                  <UiBadge
+                    v-if="message.workoutStaleReason"
+                    variant="warning"
+                    data-testid="coach-workout-stale-badge"
+                    class="uppercase tracking-wider"
+                  >
+                    {{
+                      message.workoutStaleReason === "before_deload"
+                        ? t("deload.staleBeforeDeload")
+                        : t("deload.staleEndedDeload")
+                    }}
+                  </UiBadge>
+                  <UiBadge variant="surface">
+                    {{ t("coach.exerciseCount", { count: message.recommendedWorkout.length }, message.recommendedWorkout.length) }}
+                  </UiBadge>
+                </div>
               </div>
 
               <!-- Compact Single-Line Exercise Rows -->
               <WorkoutExerciseList :exercises="message.recommendedWorkout" />
 
+              <p
+                v-if="message.deloadAdjusted && !message.workoutStaleReason"
+                data-testid="coach-deload-adjusted-notice"
+                class="text-xs font-medium text-orange-400"
+              >
+                {{ t("deload.coachAdjustedNotice") }}
+              </p>
+
               <!-- Action Link -->
               <button
+                v-if="!message.workoutStaleReason"
                 type="button"
                 @click="navigateToTrainTab"
                 class="text-xs font-bold text-primary hover:underline flex items-center gap-1.5 self-start pt-1 cursor-pointer active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-lg"

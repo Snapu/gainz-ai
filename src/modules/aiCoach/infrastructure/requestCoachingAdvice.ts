@@ -3,6 +3,7 @@ import { errAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 import type { Entitlement } from "@/modules/billing/domain";
 import { parseEntitlement } from "@/modules/billing/infrastructure";
+import { resolveDeloadPhaseContextFromRanges } from "@/modules/deload/domain";
 import { createExerciseMuscleMapRepository } from "@/modules/platform/infrastructure";
 import { normalizeEquipmentList } from "@/modules/profile/domain";
 import {
@@ -13,22 +14,18 @@ import {
 import { isoDateString } from "@/modules/sharedKernel/domain";
 import {
   classifyExercise,
+  computeNonE1rmExerciseProgression,
   computeProgressionPrescription,
   type DeloadExcludeRange,
   getMuscleActivation,
-  isInExcludeRanges,
+  isWeightedExerciseLog,
   type MuscleActivation,
   normalizeExerciseName,
   type PriorPrescriptionTarget,
   type ProgressionPrescription,
-  resolveProgressionStepKgFromLogs,
+  resolveLatestWorkingLoadFromLogs,
 } from "@/modules/trainingInsights/domain";
-import {
-  getSessionStartBoundary,
-  resolveCurrentSession,
-  type WorkoutPhase,
-  type WorkoutSession,
-} from "@/modules/trainingLogs/application";
+import type { WorkoutPhase, WorkoutSession } from "@/modules/trainingLogs/domain";
 import {
   type CoachingAdvice,
   type CoachingAdviceError,
@@ -41,6 +38,7 @@ import {
   type RecoverCoachingAdviceError,
   type RecoverCoachingAdviceResult,
   resolveCoachingIntent,
+  resolveTrainingPhaseSnapshot,
   sanitizeSuggestedFollowUps,
   TrainingPlan,
 } from "../domain";
@@ -57,6 +55,7 @@ const plannedExerciseResponseSchema = z.object({
   targetRpe: z.number().optional(),
   restSeconds: z.number().int().nonnegative().optional(),
   isMetabolicProtocol: z.boolean().optional(),
+  prescriptionMode: z.enum(["standard", "pain_modified", "user_override"]).optional(),
   notes: z.string().optional(),
   supersetId: z.string().optional(),
   primaryMuscle: z.string().optional(),
@@ -74,6 +73,7 @@ const coachAdviceSchema = z.object({
   coachMessage: z.string().min(1),
   scratchpad: z.string().optional(),
   startDeload: z.boolean().optional(),
+  deloadAdjusted: z.boolean().optional(),
   suggestedFollowUps: z.unknown().optional(),
   recommendedWorkout: z.array(plannedExerciseResponseSchema).optional(),
   trainingPlan: z
@@ -200,6 +200,7 @@ export type CoachActionRequestDto = {
     rpe?: number;
     loggedAt: string;
     localDate: string;
+    isDeload?: boolean;
   }>;
   trainingSummaries: Array<{
     year: number;
@@ -432,12 +433,10 @@ function mapProgressionDto(p: ProgressionPrescription): ProgressionPrescription 
 function collectLatestLogTimestampMsByExercise(
   exerciseLogs: CoachingAdviceRequest["exerciseLogs"],
   progressionBoundaryMs?: number,
-  excludeRanges?: readonly DeloadExcludeRange[],
 ): Record<string, number> {
   const latest: Record<string, number> = {};
   for (const log of exerciseLogs) {
-    if (log.synthetic || (log.weight ?? 0) <= 0 || (log.reps ?? 0) <= 0) continue;
-    if (isInExcludeRanges(log.loggedAt, excludeRanges)) continue;
+    if (log.synthetic || log.isDeload || (log.weight ?? 0) <= 0 || (log.reps ?? 0) <= 0) continue;
     const ms = log.loggedAt.getTime();
     if (progressionBoundaryMs != null && ms >= progressionBoundaryMs) continue;
     const key = normalizeExerciseName(log.exerciseName);
@@ -449,6 +448,81 @@ function collectLatestLogTimestampMsByExercise(
   return latest;
 }
 
+function buildNonE1rmProgressionEntry(
+  cleanName: string,
+  canonical: string,
+  exerciseLogs: CoachingAdviceRequest["exerciseLogs"],
+  muscleMap: Record<string, MuscleActivation>,
+  progressionBoundaryMs: number | undefined,
+  insights: CoachingAdviceRequest["insights"],
+  primaryGoal: string | undefined,
+  priorPrescriptions: Record<string, PriorPrescriptionTarget>,
+  now: Date,
+): CoachActionRequestDto["insights"]["e1rm"][string] | undefined {
+  const category = classifyExercise(cleanName, muscleMap);
+  const progression = computeNonE1rmExerciseProgression({
+    exerciseName: cleanName,
+    category,
+    logs: exerciseLogs,
+    sessionStartBoundaryMs: progressionBoundaryMs,
+    primaryGoal,
+    deloadActive: insights.deloadStatus === "active",
+    isInPostDeloadReentry: insights.isInPostDeloadReentry,
+    now,
+    priorPrescription: priorPrescriptions[canonical],
+  });
+  if (!progression) return undefined;
+
+  return compactObject({
+    e1rm: 0,
+    trend: [],
+    trendDates: [],
+    plateau: false,
+    rpeOverloadReady: false,
+    targetWeightHyp: null,
+    targetWeightStr: null,
+    swapRecommended: false,
+    primaryMuscle: getMuscleActivation(cleanName, muscleMap)?.primaryMuscle,
+    progressionIncrementKg: clampNumber(progression.stepKg, 0, 50),
+    progression: mapProgressionDto(progression),
+  });
+}
+
+function appendNonE1rmProgressionEntries(
+  e1rm: CoachActionRequestDto["insights"]["e1rm"],
+  seenCanonicals: Set<string>,
+  exerciseLogs: CoachingAdviceRequest["exerciseLogs"],
+  muscleMap: Record<string, MuscleActivation>,
+  progressionBoundaryMs: number | undefined,
+  insights: CoachingAdviceRequest["insights"],
+  primaryGoal: string | undefined,
+  priorPrescriptions: Record<string, PriorPrescriptionTarget>,
+  now: Date,
+): void {
+  for (const log of exerciseLogs) {
+    if (Object.keys(e1rm).length >= 200) break;
+    if (!isWeightedExerciseLog(log)) continue;
+
+    const cleanName = log.exerciseName.trim().slice(0, 120);
+    const canonical = normalizeExerciseName(cleanName);
+    if (!cleanName || !canonical || seenCanonicals.has(canonical)) continue;
+    seenCanonicals.add(canonical);
+
+    const entry = buildNonE1rmProgressionEntry(
+      cleanName,
+      canonical,
+      exerciseLogs,
+      muscleMap,
+      progressionBoundaryMs,
+      insights,
+      primaryGoal,
+      priorPrescriptions,
+      now,
+    );
+    if (entry) e1rm[cleanName] = entry;
+  }
+}
+
 function mapInsightsDto(
   insights: CoachingAdviceRequest["insights"],
   muscleMap: Record<string, MuscleActivation>,
@@ -456,7 +530,6 @@ function mapInsightsDto(
   progressionBoundaryMs: number | undefined,
   primaryGoal: string | undefined,
   priorPrescriptions: Record<string, PriorPrescriptionTarget>,
-  deloadExcludeRanges: readonly DeloadExcludeRange[] | undefined,
   now: Date,
 ): CoachActionRequestDto["insights"] {
   const muscleGroups: CoachActionRequestDto["insights"]["muscleGroups"] = {};
@@ -475,18 +548,20 @@ function mapInsightsDto(
   }
 
   const deloadActive = insights.deloadStatus === "active";
+  const effectiveBoundaryMs = deloadActive ? undefined : progressionBoundaryMs;
   const e1rm: CoachActionRequestDto["insights"]["e1rm"] = {};
+  const seenCanonicals = new Set<string>();
   for (const [name, data] of Object.entries(insights.e1rm).slice(0, 200)) {
     const cleanName = name.trim().slice(0, 120);
     if (!cleanName) continue;
     const canonical = normalizeExerciseName(name);
+    if (canonical) seenCanonicals.add(canonical);
     const category = classifyExercise(name, muscleMap);
     const progression = computeProgressionPrescription({
       exerciseName: name,
       category,
       logs: exerciseLogs,
-      sessionStartBoundaryMs: progressionBoundaryMs,
-      excludeRanges: deloadExcludeRanges,
+      sessionStartBoundaryMs: effectiveBoundaryMs,
       primaryGoal,
       deloadActive,
       isInPostDeloadReentry: insights.isInPostDeloadReentry,
@@ -496,13 +571,7 @@ function mapInsightsDto(
     });
     const stepKg =
       progression?.stepKg ??
-      resolveProgressionStepKgFromLogs(
-        name,
-        category,
-        exerciseLogs,
-        progressionBoundaryMs,
-        deloadExcludeRanges,
-      );
+      resolveLatestWorkingLoadFromLogs(name, category, exerciseLogs, effectiveBoundaryMs).stepKg;
 
     e1rm[cleanName] = compactObject({
       e1rm: data.e1rm,
@@ -521,6 +590,18 @@ function mapInsightsDto(
       progression: progression ? mapProgressionDto(progression) : undefined,
     });
   }
+
+  appendNonE1rmProgressionEntries(
+    e1rm,
+    seenCanonicals,
+    exerciseLogs,
+    muscleMap,
+    effectiveBoundaryMs,
+    insights,
+    primaryGoal,
+    priorPrescriptions,
+    now,
+  );
 
   return compactObject({
     acwr: insights.acwr,
@@ -567,6 +648,7 @@ function mapRecentLogsDto(
         rpe: log.rpe,
         loggedAt: log.loggedAt.toISOString(),
         localDate: isoDateString(log.loggedAt),
+        isDeload: log.isDeload === true ? true : undefined,
       }),
     );
 }
@@ -602,13 +684,20 @@ function mapActivePlanDto(
   plan: TrainingPlan | undefined,
   completedSessionKeys: string[],
   now: Date,
+  excludeRanges: readonly DeloadExcludeRange[] | undefined,
+  isDeloadActive: boolean,
+  precomputedNextSession?: { weekNumber: number; dayOfWeek: number },
 ): CoachActionRequestDto["activePlan"] {
   if (!plan) return null;
-  const nextSession = plan.getNextUncompletedSession(new Set(completedSessionKeys));
+  const nextSession =
+    precomputedNextSession ??
+    plan.getNextSession(new Set(completedSessionKeys), {
+      wrapWhenCompleted: isDeloadActive,
+    });
   return compactObject({
     createdAt: plan.createdAt.slice(0, 40),
     cycleWeeks: clampOptionalInt(plan.cycleWeeks, 1, 4) ?? 2,
-    currentWeekNumber: clampOptionalInt(plan.getCurrentWeekNumber(now), 1, 4) ?? 1,
+    currentWeekNumber: clampOptionalInt(plan.getCurrentWeekNumber(now, excludeRanges), 1, 4) ?? 1,
     nextUncompletedSessionKey: nextSession
       ? TrainingPlan.sessionKey(nextSession.weekNumber, nextSession.dayOfWeek)
       : undefined,
@@ -640,9 +729,23 @@ export function buildCoachActionRequestDto(
   learnedMuscleMap?: Record<string, MuscleActivation>,
   now: Date = new Date(),
 ): CoachActionRequestDto {
-  const nowMs = now.getTime();
   const muscleMap = learnedMuscleMap ?? getLearnedMuscleMap(createExerciseMuscleMapRepository());
-  const session = resolveCurrentSession(options.exerciseLogs, nowMs);
+  const excludeRanges = options.phaseSnapshot?.deload.excludeRanges ?? options.deloadExcludeRanges;
+  const phaseSnapshot =
+    options.phaseSnapshot ??
+    resolveTrainingPhaseSnapshot({
+      plan: options.activePlan instanceof TrainingPlan ? options.activePlan : null,
+      baseCompletedSessions: options.completedSessionKeys ?? new Set<string>(),
+      deloadContext: resolveDeloadPhaseContextFromRanges(
+        options.insights.deloadStatus,
+        excludeRanges,
+        now,
+        options.insights.isInPostDeloadReentry,
+      ),
+      logs: options.exerciseLogs,
+      learnedMuscleMap: muscleMap,
+    });
+  const { currentSession: session, sessionStartBoundaryMs, progressionBoundaryMs } = phaseSnapshot;
   const intent = resolveCoachingIntent({
     requestedMode: options.mode,
     activePlan: options.activePlan,
@@ -650,16 +753,12 @@ export function buildCoachActionRequestDto(
   const completedSessionKeys =
     intent.effectiveMode === "planning"
       ? []
-      : Array.from(options.completedSessionKeys ?? []).slice(0, 28);
+      : Array.from(phaseSnapshot.effectiveCompletedSessions).slice(0, 28);
 
   const localDate = isoDateString(now);
-  const sessionStartBoundaryMs = getSessionStartBoundary(session, nowMs);
-  const progressionBoundaryMs = session ? session.startTime.getTime() : undefined;
-  const excludeRanges = options.deloadExcludeRanges;
   const latestLogTimestampMsByExercise = collectLatestLogTimestampMsByExercise(
     options.exerciseLogs,
     progressionBoundaryMs,
-    excludeRanges,
   );
   const priorPrescriptions =
     options.priorPrescriptions ??
@@ -668,7 +767,7 @@ export function buildCoachActionRequestDto(
       localDate,
       intent.activePlanForPrompt,
       latestLogTimestampMsByExercise,
-      excludeRanges,
+      phaseSnapshot.deload.allDeloadWindows,
     );
 
   return compactObject({
@@ -691,7 +790,6 @@ export function buildCoachActionRequestDto(
       progressionBoundaryMs,
       options.userProfile.fitnessGoal?.[0],
       priorPrescriptions,
-      excludeRanges,
       now,
     ),
     recentLogs: mapRecentLogsDto(options.exerciseLogs, now),
@@ -705,7 +803,14 @@ export function buildCoachActionRequestDto(
           dates: e.dates.slice(0, 60),
         }))
       : undefined,
-    activePlan: mapActivePlanDto(intent.activePlanForPrompt, completedSessionKeys, now),
+    activePlan: mapActivePlanDto(
+      intent.activePlanForPrompt,
+      completedSessionKeys,
+      now,
+      excludeRanges,
+      phaseSnapshot.deload.isActive,
+      intent.effectiveMode === "planning" ? undefined : phaseSnapshot.nextSession,
+    ),
     completedSessionKeys,
   });
 }

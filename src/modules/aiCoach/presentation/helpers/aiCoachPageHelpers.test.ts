@@ -750,7 +750,10 @@ describe("resolveTodaysCoachWorkoutWithMeta", () => {
       messages,
       todayIso,
       completedSessions: new Set(),
-      ignoredWindows: [{ start: closedStart, end: closedEnd }],
+      isTimestampStale: (ts) => {
+        const ms = Date.parse(ts);
+        return ms >= closedStart.getTime() && ms <= closedEnd.getTime();
+      },
     });
     expect(withClosedWindow?.workout[0]?.targetSets).toBe(3);
     expect(withClosedWindow?.timestamp).toBe("2026-12-03T07:00:00.000Z");

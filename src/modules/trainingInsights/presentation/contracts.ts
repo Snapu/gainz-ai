@@ -1,4 +1,5 @@
 export type {
+  DeloadExcludeRange,
   DeloadOverlayExerciseShape,
   DeloadRecommendationKind,
   MuscleActivation,
@@ -8,14 +9,12 @@ export type {
   VolumeLandmark,
 } from "@/modules/trainingInsights/domain";
 export {
-  computeDeloadTargetSets,
   getMuscleActivation,
   isBilateralDumbbellExercise,
   MAX_FATIGUE_RISK_SCORE,
   normalizeExerciseName,
-  projectDeloadExercise,
-  projectDeloadWorkout,
   RECOVERY_HOURS,
   resolveDeloadRecommendationKind,
+  resolveManualPhasePrefill,
   VOLUME_LANDMARKS,
 } from "@/modules/trainingInsights/domain";

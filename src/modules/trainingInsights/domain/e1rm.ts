@@ -8,12 +8,6 @@ import {
   roundToTwoDecimals,
 } from "./exerciseMuscleMap";
 
-/** A date range representing a detected deload week (exclusive start, inclusive end). */
-export interface ExcludeRange {
-  start: Date;
-  end: Date;
-}
-
 /** E1RM tracking with trend analysis for a single exercise */
 export interface ExerciseE1RM {
   e1rm: number;
@@ -336,17 +330,9 @@ function linearRegressionSlope(values: number[]): number {
 
 export function calculateE1RMInsights(
   logs: ExerciseLog[],
-  excludeRanges?: ExcludeRange[],
   now: Date = new Date(),
 ): Record<string, ExerciseE1RM> {
-  const filteredLogs =
-    excludeRanges && excludeRanges.length > 0
-      ? logs.filter(
-          (log) =>
-            !log.synthetic &&
-            !excludeRanges.some((range) => log.loggedAt > range.start && log.loggedAt <= range.end),
-        )
-      : logs.filter((log) => !log.synthetic);
+  const filteredLogs = logs.filter((log) => !log.synthetic && !log.isDeload);
 
   const byExercise = new Map<string, Map<string, ExerciseLog[]>>();
   const displayNames = new Map<string, string>();

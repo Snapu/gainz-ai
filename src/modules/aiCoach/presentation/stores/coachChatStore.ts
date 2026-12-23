@@ -112,18 +112,21 @@ export const useCoachChatStore = defineStore("coachChat", () => {
     },
   );
 
-  const hasTodayCoachMessage = computed<boolean>(() => {
+  const todayCoachMessages = computed<CoachingMessage[]>(() => {
     const targetDate = currentSessionId.value;
-    return messages.value.some(
+    return messages.value.filter(
       (m) =>
         m.role === "coach" &&
         (m.sessionId === targetDate || isoDateString(new Date(m.timestamp)) === targetDate),
     );
   });
 
+  const hasTodayCoachMessage = computed<boolean>(() => todayCoachMessages.value.length > 0);
+
   return {
     initialize,
     messages,
+    todayCoachMessages,
     streamingCoachMessage,
     isLoading,
     hasInitialized,

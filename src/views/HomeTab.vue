@@ -59,7 +59,6 @@ const {
   dismissDeloadPrompt,
   completeDeloadEarly,
   cancelDeload,
-  continueCurrentPlanFromTransition,
   buildNewMesocycleWithCoach,
   dismissPostDeloadTransition,
 } = useHomeWorkoutViewModel();
@@ -447,15 +446,6 @@ onActivated(() => {
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <UiButton
-              variant="default"
-              size="xs"
-              data-testid="home-continue-plan-btn"
-              class="active:scale-95"
-              @click="continueCurrentPlanFromTransition"
-            >
-              {{ t("deload.continueCurrentPlan") }}
-            </UiButton>
-            <UiButton
               variant="secondary"
               size="xs"
               data-testid="home-build-mesocycle-btn"
@@ -476,6 +466,13 @@ onActivated(() => {
             <div class="mb-2 flex items-center justify-between gap-4">
               <div class="flex items-center gap-2">
                 <h3 class="text-sm font-bold text-foreground">{{ t("home.todaysWorkout") }}</h3>
+                <UiBadge
+                  v-if="isDeloadActive"
+                  variant="warning"
+                  data-testid="home-workout-deload-badge"
+                >
+                  {{ t("deload.badge") }}
+                </UiBadge>
               </div>
               <div class="flex items-center gap-2">
                 <template v-if="restTimerStore.isResting">

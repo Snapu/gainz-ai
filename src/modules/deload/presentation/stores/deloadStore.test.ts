@@ -195,7 +195,9 @@ describe("useDeloadStore", () => {
       expect(store.active).toBe(false);
       expect(store.status).toBe("completed");
       expect(store.showPostDeloadTransition).toBe(true);
-      expect(store.closedDeloadWindows).toHaveLength(1);
+      expect(
+        store.phaseContext.getTimestampStaleReason(new Date(start.getTime() + 1000).toISOString()),
+      ).toBe("ended_deload");
     } finally {
       vi.useRealTimers();
     }

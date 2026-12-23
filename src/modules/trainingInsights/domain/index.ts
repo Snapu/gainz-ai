@@ -20,17 +20,7 @@ import type { FitnessLevel } from "@/modules/profile/domain";
 import type { MuscleGroup } from "@/modules/sharedKernel/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import { computeEWMAACWR } from "./acwr";
-import {
-  type DeloadPhase,
-  type DeloadStatus,
-  getDaysSinceDeloadEnd,
-  getDeloadExcludeRanges,
-  getDeloadStatus,
-  getDeloadTargetEndsAt,
-  getLatestDeloadPhase,
-  isDeloadActive,
-  isInPostDeloadReentry,
-} from "./deloadPhase";
+import { type DeloadPhase, type DeloadStatus, resolveDeloadPhaseContext } from "./deloadPhase";
 import { calculateE1RMInsights, type ExerciseE1RM } from "./e1rm";
 import type { MuscleActivation } from "./exerciseMuscleMap";
 import { calculateFatigueInsight } from "./fatigueDetection";
@@ -58,18 +48,17 @@ type SystemicPhase = "Build" | "Maintain" | "Deload" | "Inactive";
  * Derive the high-level systemic phase from available signals.
  *
  * Research basis (Gabbett 2016; Meeusen et al. 2013):
- * - active deload or shouldDeload → "Deload"
+ * - active deload → "Deload" (fatigue recommendations never silently auto-activate Deload)
  * - ACWR < 0.6 → "Inactive" (stimulus below MEV)
  * - ≥ 40% muscle groups at MAV or approaching MRV → "Build"
  * - Otherwise → "Maintain"
  */
 function derivePhase(
   acwr: number | null,
-  shouldDeload: boolean,
   deloadStatus: DeloadStatus,
   muscleGroups: ReturnType<typeof calculateMuscleGroupInsights>,
 ): SystemicPhase {
-  if (deloadStatus === "active" || shouldDeload) return "Deload";
+  if (deloadStatus === "active") return "Deload";
 
   const muscleList = Object.values(muscleGroups).filter(Boolean) as MuscleGroupInsight[];
   if (muscleList.length === 0) return "Inactive";
@@ -133,16 +122,17 @@ export function calculateTrainingInsights(
     : deloadPhaseOrHistory
       ? [deloadPhaseOrHistory]
       : [];
-  const phase = getLatestDeloadPhase(history);
-  const deloadActive = isDeloadActive(phase, targetDate);
-  const deloadStatus = getDeloadStatus(phase, targetDate);
-  const reentryActive = isInPostDeloadReentry(history, targetDate);
-  const daysSinceEnd = getDaysSinceDeloadEnd(history, targetDate);
+  const deloadCtx = resolveDeloadPhaseContext(history, targetDate);
+  const phase = deloadCtx.latestPhase;
+  const deloadActive = deloadCtx.isActive;
+  const deloadStatus = deloadCtx.status;
+  const reentryActive = deloadCtx.isInPostDeloadReentry;
+  const daysSinceEnd = deloadCtx.daysSinceDeloadEnd;
 
   // Only active and completed phases form exclusion windows; canceled deloads remain excluded from masking.
-  const excludeRanges = getDeloadExcludeRanges(history, targetDate);
+  const excludeRanges = [...deloadCtx.excludeRanges];
 
-  const e1rm = calculateE1RMInsights(logs, excludeRanges, targetDate);
+  const e1rm = calculateE1RMInsights(logs, targetDate);
   const acwr = computeEWMAACWR(logs, targetDate, undefined, undefined, excludeRanges);
   const muscleGroups = calculateMuscleGroupInsights(
     logs,
@@ -162,16 +152,12 @@ export function calculateTrainingInsights(
     snoozedUntil: options?.snoozedUntil,
     isInPostDeloadReentry: reentryActive,
   });
-  const systemicPhase = derivePhase(acwr, fatigue.shouldDeload, deloadStatus, muscleGroups);
+  const systemicPhase = derivePhase(acwr, deloadStatus, muscleGroups);
 
-  const deloadEndsAt = phase
-    ? deloadActive
-      ? getDeloadTargetEndsAt(phase).toISOString()
-      : phase.endsAt
-    : null;
+  const deloadEndsAt = phase ? (deloadActive ? deloadCtx.targetEndsAt : phase.endsAt) : null;
   const deloadTimeRemainingMs =
-    deloadActive && phase
-      ? Math.max(0, getDeloadTargetEndsAt(phase).getTime() - targetDate.getTime())
+    deloadActive && deloadCtx.targetEndsAt
+      ? Math.max(0, new Date(deloadCtx.targetEndsAt).getTime() - targetDate.getTime())
       : null;
 
   const deloadTriggerSnapshot =

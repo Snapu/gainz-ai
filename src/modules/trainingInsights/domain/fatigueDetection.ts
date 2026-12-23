@@ -17,7 +17,6 @@ import {
   createMuscleActivationResolver,
   filterWorkingWeightedLogs,
   getImputableDeloadDays,
-  isInExcludeRanges,
   type MuscleActivation,
   normalizeExerciseName,
 } from "./exerciseMuscleMap";
@@ -171,7 +170,7 @@ function computeDeloadCheckIn(
   let minWeekStartMs = Number.POSITIVE_INFINITY;
 
   for (const log of logs) {
-    if (log.synthetic) continue;
+    if (log.synthetic || log.isDeload) continue;
     if (log.loggedAt.getTime() <= cutoffMs) continue;
     const dayIdx = getLocalDayIndex(log.loggedAt);
     if (dayIdx > targetDay) continue;
@@ -296,11 +295,7 @@ function getWorkingRepsAtTopWeight(logs: readonly ExerciseLog[]): {
   return { maxWeight, meanReps };
 }
 
-function detectSustainedHighRpeOrRepCollapse(
-  logs: ExerciseLog[],
-  targetDate: Date,
-  excludeRanges?: readonly DeloadExcludeRange[],
-): boolean {
+function detectSustainedHighRpeOrRepCollapse(logs: ExerciseLog[], targetDate: Date): boolean {
   const targetMs = targetDate.getTime();
   const targetDay = getLocalDayIndex(targetDate);
   const sevenDaysAgoMs = targetMs - 7 * MS_PER_DAY;
@@ -314,7 +309,7 @@ function detectSustainedHighRpeOrRepCollapse(
     const logMs = log.loggedAt.getTime();
     const dayIdx = getLocalDayIndex(log.loggedAt);
     if (dayIdx > targetDay || logMs > targetMs) continue;
-    if (isInExcludeRanges(log.loggedAt, excludeRanges)) continue;
+    if (log.isDeload) continue;
 
     const canonical = normalizeExerciseName(log.exerciseName);
     if (!canonical) continue;
@@ -450,7 +445,7 @@ export function calculateFatigueInsight(
   const dailyTonnage = new Map<number, number>();
 
   for (const log of logs) {
-    if (log.synthetic) continue;
+    if (log.synthetic || log.isDeload) continue;
     const dayKey = getLocalDayIndex(log.loggedAt);
     if (dayKey > targetDay) continue;
 
@@ -545,7 +540,7 @@ export function calculateFatigueInsight(
     declineStats.distinctMuscles >= MIN_DECLINING_MUSCLE_GROUPS;
 
   const sustainedHighRpe =
-    !isCurrentWeekDeload && detectSustainedHighRpeOrRepCollapse(logs, targetDate, excludeRanges);
+    !isCurrentWeekDeload && detectSustainedHighRpeOrRepCollapse(logs, targetDate);
 
   const aboveMrv = !isCurrentWeekDeload && detectAboveMrvTrigger(options);
 

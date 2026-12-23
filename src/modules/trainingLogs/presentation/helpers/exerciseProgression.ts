@@ -20,14 +20,18 @@ export function buildExerciseProgression(
   const sortedLogs = [...logs].sort(
     (a, b) => toDate(a.loggedAt).getTime() - toDate(b.loggedAt).getTime(),
   );
-  const sessionsMap = new Map<string, { date: Date; sets: ProgressionSetItem[] }>();
+  const sessionsMap = new Map<
+    string,
+    { date: Date; sets: ProgressionSetItem[]; isDeload: boolean }
+  >();
 
   for (const log of sortedLogs) {
     const logDate = toDate(log.loggedAt);
-    const key = logDate.toDateString();
+    const isDeload = log.isDeload === true;
+    const key = isDeload ? `${logDate.toDateString()}#deload` : logDate.toDateString();
     let session = sessionsMap.get(key);
     if (!session) {
-      session = { date: logDate, sets: [] };
+      session = { date: logDate, sets: [], isDeload };
       sessionsMap.set(key, session);
     }
     session.sets.push({
@@ -43,6 +47,7 @@ export function buildExerciseProgression(
       key,
       dateLabel: formatShortDate(val.date),
       sets: val.sets,
+      ...(val.isDeload ? { isDeload: true } : {}),
     });
   }
 

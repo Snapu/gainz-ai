@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import {
   computeProgressionPrescription,
+  computeWeightedTimedOrDistanceProgression,
+  isWeightedExerciseLog,
   parseRepRange,
-  resolveProgressionStepKgFromLogs,
+  resolveLatestWorkingLoadFromLogs,
 } from "./progression";
 
 function makeLog(
@@ -323,7 +325,7 @@ describe("computeProgressionPrescription", () => {
     expect(prescription?.stepKg).toBe(2.5);
   });
 
-  it("resolveProgressionStepKgFromLogs clusters per session and respects sessionStartBoundaryMs", () => {
+  it("resolveLatestWorkingLoadFromLogs clusters per session and respects sessionStartBoundaryMs", () => {
     // Earlier session had lighter working weight (38kg < 60% of current 80kg) -> per-session clustering
     // keeps it as working history so observed 1kg machine pin increments are preserved.
     const logs = [
@@ -333,7 +335,7 @@ describe("computeProgressionPrescription", () => {
       makeLog("Kabelrudern", "2026-12-03T08:00:00Z", 82.5, 6, 9), // at boundary -> excluded
     ];
 
-    const stepKg = resolveProgressionStepKgFromLogs(
+    const { stepKg } = resolveLatestWorkingLoadFromLogs(
       "Kabelrudern",
       "upper-compound",
       logs,
@@ -342,20 +344,17 @@ describe("computeProgressionPrescription", () => {
     expect(stepKg).toBe(1);
   });
 
-  it("ignores logs inside deload excludeRanges for prescription and progression step lookup", () => {
-    const deloadStart = new Date("2026-11-22T08:00:00Z");
-    const deloadEnd = new Date("2026-11-29T08:00:00Z");
+  it("ignores explicit isDeload logs for prescription and progression step lookup", () => {
     const logs = [
       makeLog("Bench Press", "2026-11-18T10:00:00Z", 80, 10, 8.5),
       makeLog("Bench Press", "2026-11-18T10:03:00Z", 80, 10, 8.5),
-      makeLog("Bench Press", "2026-11-25T10:00:00Z", 60, 8, 6), // during deload -> excluded!
+      { ...makeLog("Bench Press", "2026-11-25T10:00:00Z", 60, 8, 6), isDeload: true }, // explicit deload -> excluded!
     ];
 
     const reentry = computeProgressionPrescription({
       exerciseName: "Bench Press",
       category: "upper-compound",
       logs,
-      excludeRanges: [{ start: deloadStart, end: deloadEnd }],
       isInPostDeloadReentry: true,
       now: new Date("2026-11-30T10:00:00Z"), // > 10d gap since Nov 18 (12d) -> -5% step-back
     });
@@ -388,5 +387,101 @@ describe("computeProgressionPrescription", () => {
     });
     expect(lateralDeload?.prescribedWeightKg).toBe(12);
     expect(lateralDeload?.targetRpe).toBe(6.5);
+  });
+
+  it("classifies weighted timed/distance logs and computes deload, re-entry, and normal prescriptions in domain", () => {
+    const preDeloadLog = {
+      id: "plank-pre",
+      exerciseName: "Weighted Plank",
+      weight: 20,
+      duration: 60,
+      loggedAt: new Date("2026-12-08T10:00:00Z"),
+    };
+    const inDeloadLog = {
+      id: "plank-deload",
+      exerciseName: "Weighted Plank",
+      weight: 17.5,
+      duration: 60,
+      loggedAt: new Date("2026-12-12T10:00:00Z"),
+      isDeload: true,
+    };
+    const repLog = {
+      id: "bench",
+      exerciseName: "Bench Press",
+      weight: 80,
+      reps: 8,
+      loggedAt: new Date("2026-12-08T10:00:00Z"),
+    };
+    const bodyweightTimedLog = {
+      id: "bw-plank",
+      exerciseName: "Plank",
+      duration: 60,
+      loggedAt: new Date("2026-12-08T10:00:00Z"),
+    };
+    const syntheticTimedLog = {
+      ...preDeloadLog,
+      id: "plank-synth",
+      synthetic: true,
+    };
+
+    expect(isWeightedExerciseLog(preDeloadLog)).toBe(true);
+    expect(isWeightedExerciseLog(repLog)).toBe(true);
+    expect(isWeightedExerciseLog(bodyweightTimedLog)).toBe(false);
+    expect(isWeightedExerciseLog(syntheticTimedLog)).toBe(false);
+
+    expect(
+      computeWeightedTimedOrDistanceProgression({
+        exerciseName: "Weighted Plank",
+        category: "isolation",
+        logs: [preDeloadLog, inDeloadLog],
+        deloadActive: true,
+      }),
+    ).toMatchObject({
+      action: "deload",
+      reasonCode: "active_deload",
+      lastWeightKg: 20,
+      lastReps: [],
+      targetRpe: 6.5,
+      prescribedWeightKg: 17.5,
+      allowWeightIncrease: false,
+    });
+
+    expect(
+      computeWeightedTimedOrDistanceProgression({
+        exerciseName: "Weighted Plank",
+        category: "isolation",
+        logs: [preDeloadLog, inDeloadLog],
+        isInPostDeloadReentry: true,
+      }),
+    ).toMatchObject({
+      action: "hold",
+      reasonCode: "post_deload_reentry",
+      lastWeightKg: 20,
+      targetRpe: 7.5,
+      prescribedWeightKg: 20,
+      allowWeightIncrease: false,
+    });
+
+    expect(
+      computeWeightedTimedOrDistanceProgression({
+        exerciseName: "Weighted Plank",
+        category: "isolation",
+        logs: [preDeloadLog],
+      }),
+    ).toMatchObject({
+      action: "hold",
+      targetRpe: 8.5,
+      prescribedWeightKg: 20,
+      allowWeightIncrease: true,
+    });
+
+    expect(
+      computeWeightedTimedOrDistanceProgression({
+        exerciseName: "Weighted Plank",
+        category: "isolation",
+        logs: [inDeloadLog],
+        deloadActive: true,
+      }),
+    ).toBeNull();
   });
 });

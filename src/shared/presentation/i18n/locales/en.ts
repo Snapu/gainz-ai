@@ -251,6 +251,8 @@ export const en = {
     },
   },
   deload: {
+    badge: "Deload",
+    sessionDone: "Deload done",
     activeTitle: "Deload Week Active",
     daysRemaining: "{days}d left (7-day target: {date})",
     readyToCompleteTitle: "Deload Goal Reached · Day {day}",
@@ -275,13 +277,20 @@ export const en = {
     startDeload: "Start Deload",
     snoozeCheckIn: "Feel great (+1 week)",
     manualTrigger: "Start Deload Week",
-    overlayNote: "Deload targets applied (-45% sets, -10% load, RPE 6.5).",
+    overlayNote: "Deload targets active (~40–50% fewer sets, ~-10% weight, RPE 6.5).",
+    viewModeDeload: "Deload",
+    viewModeBase: "Base Plan",
+    basePlanHint: "Viewing base plan — active deload targets apply during workouts.",
+    planSessionFocus: "Maintenance stimulus & technique focus — reduced volume at RPE 6.5.",
+    coachActiveBanner: "Deload active · ~40–50% fewer sets · ~-10% load · RPE 6.5",
+    coachAdjustedNotice: "Targets automatically aligned to deload protocol",
+    staleBeforeDeload: "Created before deload",
+    staleEndedDeload: "From ended deload",
     restDayDesc:
       "Active deload week: both reduced-volume sessions and full rest days count toward recovery.",
-    transitionTitle: "Deload Complete — Week 1 Re-Entry",
+    transitionTitle: "Deload complete — fresh Week 1 ready",
     transitionDesc:
-      "Restart your current split from fresh Week 1 (~95–100% load, RPE 7.5) or build a new mesocycle.",
-    continueCurrentPlan: "Continue current plan (fresh Week 1)",
+      "Your plan has restarted at Week 1 (~95–100% load, RPE 7.5). Or generate a fresh mesocycle with Coach.",
     buildNewMesocycle: "Build new mesocycle with Coach",
   },
   plan: {

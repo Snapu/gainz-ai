@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  classifyExercise,
+  computeDeloadLoadKg,
+  computeDeloadTargetSets,
+  projectDeloadWorkout,
+  resolveProgressionStepKg,
+} from "@/modules/trainingInsights/domain";
+import {
+  computeDeloadLoadKg as edgeComputeDeloadLoadKg,
+  computeDeloadTargetSets as edgeComputeDeloadTargetSets,
+  computeFallbackDeloadLoadKg as edgeComputeFallbackDeloadLoadKg,
+  parseNumericTargetWeightKg as edgeParseNumericTargetWeightKg,
+  resolveFallbackDeloadStepKg as edgeResolveFallbackDeloadStepKg,
+} from "../../../../supabase/functions/_shared/deloadMath";
+import {
   isDuration as edgeIsDuration,
   parseFirstRep as edgeParseFirstRep,
   splitReps as edgeSplitReps,
@@ -98,5 +112,65 @@ describe("aiCoach Client & Edge cross-boundary contract parity", () => {
     for (const tc of testCases) {
       expect(sanitizeSuggestedFollowUps(tc)).toEqual(edgeSanitizeSuggestedFollowUps(tc));
     }
+  });
+
+  it("maintains 100% parity on computeDeloadTargetSets across all set counts", () => {
+    for (const plannedSets of [-1, 0, 1, 2, 3, 4, 5, 6, 8, Number.NaN]) {
+      expect(computeDeloadTargetSets(plannedSets)).toBe(edgeComputeDeloadTargetSets(plannedSets));
+    }
+  });
+
+  it("maintains 100% parity on computeDeloadLoadKg across equipment step and weight edge cases", () => {
+    const cases: Array<[number, number]> = [
+      [64, 2],
+      [64, 4],
+      [100, 2.5],
+      [12, 2],
+      [20, 2],
+      [0, 2.5],
+      [82.5, 1.25],
+    ];
+    for (const [weight, step] of cases) {
+      expect(computeDeloadLoadKg(weight, step)).toBe(edgeComputeDeloadLoadKg(weight, step));
+    }
+  });
+
+  it("maintains 100% parity on resolveFallbackDeloadStepKg vs client resolveProgressionStepKg across equipment and movement categories", () => {
+    const cases: Array<[string, number]> = [
+      ["Squat", 85],
+      ["Bench Press", 80],
+      ["Lateral Raises", 16],
+      ["Seitheben", 16],
+      ["Kurzhantelbankdrücken", 64],
+      ["Bicep Curl", 15],
+      ["Leg Press", 100],
+      ["Dips", 20],
+      ["One-Arm Dumbbell Row", 20],
+      ["Hip Abduction", 85],
+      ["Hip Adduction", 85],
+    ];
+    for (const [name, weight] of cases) {
+      expect(edgeResolveFallbackDeloadStepKg(name, weight)).toBe(
+        resolveProgressionStepKg(name, classifyExercise(name), [], weight),
+      );
+    }
+    expect(edgeResolveFallbackDeloadStepKg("Hip Abduction", 85)).toBe(2.5);
+    expect(edgeResolveFallbackDeloadStepKg("Hip Adduction", 85)).toBe(2.5);
+  });
+
+  it("maintains 100% parity between client projectDeloadWorkout and Edge parseNumericTargetWeightKg on annotated weights", () => {
+    const [clientProjected] = projectDeloadWorkout([
+      {
+        exerciseName: "Barbell Row",
+        targetSets: 3,
+        targetReps: "8-10",
+        targetWeight: "80kg total",
+      },
+    ]);
+    const parsedEdgeKg = edgeParseNumericTargetWeightKg("80kg total");
+    expect(parsedEdgeKg).toBe(80);
+    const edgeProjectedKg = edgeComputeFallbackDeloadLoadKg("Barbell Row", parsedEdgeKg ?? 0);
+    expect(edgeProjectedKg).toBe(72.5);
+    expect(clientProjected?.targetWeight).toBe(`${edgeProjectedKg}kg`);
   });
 });

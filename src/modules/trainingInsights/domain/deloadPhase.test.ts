@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canCompleteDeloadEarly,
+  clampSessionBoundaryToDeloadPhase,
   completeDeloadEarly,
   createDeloadPhase,
   DELOAD_DURATION_MS,
@@ -8,6 +9,8 @@ import {
   deloadCurrentDay,
   deloadDaysRemaining,
   deloadProgressPercent,
+  filterLogsForDeloadPhase,
+  getActiveDeloadRange,
   getClosedDeloadWindows,
   getDaysSinceDeloadEnd,
   getDeloadExcludeRanges,
@@ -19,6 +22,9 @@ import {
   isDeloadReadyToComplete,
   isInPostDeloadReentry,
   isTimestampDuringActiveDeload,
+  isTimestampInEndedDeload,
+  resolveActiveExcludeRange,
+  resolveDeloadTimestampStaleReason,
 } from "./deloadPhase";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -253,5 +259,105 @@ describe("isTimestampDuringActiveDeload", () => {
     expect(
       isTimestampDuringActiveDeload(canceledPhase, "2026-06-02T09:00:00.000Z", activeNow),
     ).toBe(false);
+  });
+
+  it("identifies ended/canceled deload timestamps and resolves deload staleness reasons", () => {
+    const start = new Date("2026-06-01T10:00:00.000Z");
+    const duringActive = new Date("2026-06-02T10:00:00.000Z");
+    const afterEnd = new Date("2026-06-06T10:00:00.000Z");
+    const activePhase = createDeloadPhase(4, ["manual"], start);
+    const completedPhase = {
+      ...activePhase,
+      endsAt: "2026-06-05T10:00:00.000Z",
+    };
+
+    expect(
+      resolveDeloadTimestampStaleReason([activePhase], "2026-06-01T09:00:00.000Z", duringActive),
+    ).toBe("before_deload");
+    expect(
+      resolveDeloadTimestampStaleReason([activePhase], "2026-06-01T11:00:00.000Z", duringActive),
+    ).toBeNull();
+    expect(isTimestampInEndedDeload([activePhase], "2026-06-01T11:00:00.000Z", duringActive)).toBe(
+      false,
+    );
+
+    expect(isTimestampInEndedDeload([completedPhase], "2026-06-02T10:00:00.000Z", afterEnd)).toBe(
+      true,
+    );
+    expect(
+      resolveDeloadTimestampStaleReason([completedPhase], "2026-06-02T10:00:00.000Z", afterEnd),
+    ).toBe("ended_deload");
+    expect(
+      resolveDeloadTimestampStaleReason([completedPhase], "2026-06-01T09:00:00.000Z", afterEnd),
+    ).toBeNull();
+  });
+
+  it("getActiveDeloadRange returns validated bounds only for valid active phases", () => {
+    const start = new Date("2026-06-01T10:00:00.000Z");
+    const duringActive = new Date("2026-06-02T10:00:00.000Z");
+    const afterEnd = new Date("2026-06-16T10:00:00.000Z");
+    const activePhase = createDeloadPhase(4, ["manual"], start);
+
+    const range = getActiveDeloadRange(activePhase, duringActive);
+    expect(range).toEqual({
+      start,
+      end: new Date(activePhase.endsAt),
+    });
+    expect(getActiveDeloadRange(activePhase, afterEnd)).toBeNull();
+    expect(
+      getActiveDeloadRange(
+        { ...activePhase, canceledAt: duringActive.toISOString() },
+        duringActive,
+      ),
+    ).toBeNull();
+    expect(
+      getActiveDeloadRange(
+        { ...activePhase, startedAt: "invalid-date", endsAt: "2026-06-08T10:00:00.000Z" },
+        duringActive,
+      ),
+    ).toBeNull();
+    expect(
+      getActiveDeloadRange({ ...activePhase, endsAt: "2026-05-30T10:00:00.000Z" }, duringActive),
+    ).toBeNull();
+  });
+
+  it("filterLogsForDeloadPhase filters strictly on explicit isDeload flag and activeRange bounds", () => {
+    const preLog = { id: "pre", loggedAt: new Date("2026-06-01T08:00:00Z"), isDeload: false };
+    const inDeloadLog = { id: "in", loggedAt: new Date("2026-06-01T11:00:00Z"), isDeload: true };
+    const activeRange = {
+      start: new Date("2026-06-01T10:00:00Z"),
+      end: new Date("2026-06-08T10:00:00Z"),
+    };
+
+    expect(filterLogsForDeloadPhase([preLog, inDeloadLog], activeRange)).toEqual([inDeloadLog]);
+    // Inactive phase excludes explicit isDeload: true logs and preserves normal logs
+    expect(filterLogsForDeloadPhase([preLog, inDeloadLog], null)).toEqual([preLog]);
+  });
+
+  it("resolveActiveExcludeRange and clampSessionBoundaryToDeloadPhase align session boundaries with deload phases", () => {
+    const start = new Date("2026-06-01T10:00:00Z");
+    const end = new Date("2026-06-08T10:00:00Z");
+    const range = { start, end };
+    const startOfDayMs = Date.parse("2026-06-08T00:00:00Z");
+    const duringActiveMs = Date.parse("2026-06-01T10:15:00Z");
+    const afterEndMs = Date.parse("2026-06-08T10:15:00Z");
+
+    expect(resolveActiveExcludeRange([range], duringActiveMs, true)).toEqual(range);
+    expect(resolveActiveExcludeRange([range], duringActiveMs, false)).toBeUndefined();
+
+    // Active deload started after midnight -> clamps midnight up to deload start
+    expect(
+      clampSessionBoundaryToDeloadPhase(
+        Date.parse("2026-06-01T00:00:00Z"),
+        range,
+        [range],
+        duringActiveMs,
+      ),
+    ).toBe(start.getTime());
+
+    // Ended deload concluded after midnight -> clamps midnight up to deload end
+    expect(clampSessionBoundaryToDeloadPhase(startOfDayMs, null, [range], afterEndMs)).toBe(
+      end.getTime(),
+    );
   });
 });
