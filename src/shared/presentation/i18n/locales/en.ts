@@ -129,6 +129,15 @@ export const en = {
       home: "Home",
       both: "Both",
     },
+    avatarGender: {
+      male: "Male",
+      female: "Female",
+    },
+    avatarBuild: {
+      lean: "Slim",
+      standard: "Standard",
+      full: "Full",
+    },
     durationOption: "{minutes} min",
     steps: {
       goal: {
@@ -168,6 +177,13 @@ export const en = {
         age: "Age",
         heightCm: "Height (cm)",
         weightKg: "Weight (kg)",
+      },
+      avatar: {
+        title: "Avatar",
+        heading: "Choose Your Starting Avatar",
+        subtitle: "Optional — pick your visual starting point. Tracks merge at Athlete I.",
+        mergedEditNote:
+          "Starting physique applies during Rookie I–III; Male/Female stays editable.",
       },
       extra: {
         title: "Additional Info",
@@ -562,10 +578,12 @@ export const en = {
   progress: {
     lvl: "Lvl",
     rank: "Rank",
-    tonnage: "Total Load",
-    active: "Journey",
+    tonnage: "Load",
+    active: "Active",
     workouts: "Workouts",
     totalXp: "Total XP",
+    nextRankIn: "{levels} lvl to {rank} | {levels} lvls to {rank}",
+    maxRank: "Peak Rank",
     wk: "{value} wk | {value} wks",
     mo: "{value} mo | {value} mos",
     yr: "{value} yr | {value} yrs",

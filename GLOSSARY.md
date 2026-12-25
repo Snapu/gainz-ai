@@ -6,20 +6,20 @@ This glossary establishes the **Ubiquitous Language** for Gainz AI across all Bo
 
 ## 1. Bounded Contexts (`src/modules/`)
 
-| Bounded Context        | Responsibility                                                                                      | Key Domain Aggregates & Types                                                                                                                                      |
-| :--------------------- | :-------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`aiCoach`**          | AI-driven mesocycle planning, workout generation, exercise classification, and coaching advice.     | `TrainingPlan`, `PlannedSession`, `PlannedExercise`, `CoachingAdvice`, `CoachingMode`, `DeloadRotation`, `TrainingPhaseSnapshot`, `PrescriptionMode`               |
-| **`trainingInsights`** | Exercise science calculations: fatigue detection, ACWR, e1RM, volume landmarks, rest intervals.     | `VolumeLandmarks`, `ACWR`, `ExerciseE1RM`, `FatigueInsight`, `DeloadCheckIn`, `ExerciseMuscleMap`, `ProgressionPrescription`, `ExerciseAdherence`, `DeloadOverlay` |
-| **`trainingLogs`**     | Workout recording, set logging (weight, reps, RIR), and exercise history.                           | `ExerciseLog`, `WorkoutSession`, `LoggedSet`                                                                                                                       |
-| **`trainingSummary`**  | Aggregated session stats, weekly training tonnage, and volume rollups.                              | `TrainingSummary`, `WeeklySummary`                                                                                                                                 |
-| **`deload`**           | Fatigue-driven deload lifecycles, volume reduction recommendations, and append-only deload history. | `DeloadPhase`, `DeloadStatus`, `DeloadPhaseContext`                                                                                                                |
-| **`events`**           | Real-world life and health events affecting training (sickness, travel, injury).                    | `HealthEvent`, `ScheduleEvent`                                                                                                                                     |
-| **`profile`**          | Athlete biometrics, lifting experience, equipment access, API keys, and leveling.                   | `AthleteProfile`, `AthleteLevel`, `EquipmentAccess`                                                                                                                |
-| **`sharedKernel`**     | Cross-domain domain primitives, muscle group definitions, fatigue triggers, date/time utils.        | `MuscleGroup`, `FatigueTriggerId`, `DateIsoString`                                                                                                                 |
-| **`platform`**         | Technical infrastructure adapters: Google Sheets sync, LocalStorage, rest timer, network status.    | `SheetsClient`, `OfflineQueue`, `RestTimer`                                                                                                                        |
-| **`auth`**             | Google OAuth authentication, session tokens, and identity state.                                    | `AuthSession`, `UserIdentity`                                                                                                                                      |
-| **`billing`**          | Athlete access entitlements, recurring subscriptions, tester invite grants, and AI cost metrics.    | `Entitlement`, `FreeAllowance`, `Subscription`, `InviteGrant`, `TokenUsage`                                                                                        |
-| **`migration`**        | Schema upcasters and historical data migrations.                                                    | `SchemaMigration`, `LegacyExerciseUpcaster`                                                                                                                        |
+| Bounded Context        | Responsibility                                                                                                              | Key Domain Aggregates & Types                                                                                                                                      |
+| :--------------------- | :-------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`aiCoach`**          | AI-driven mesocycle planning, workout generation, exercise classification, and coaching advice.                             | `TrainingPlan`, `PlannedSession`, `PlannedExercise`, `CoachingAdvice`, `CoachingMode`, `DeloadRotation`, `TrainingPhaseSnapshot`, `PrescriptionMode`               |
+| **`trainingInsights`** | Exercise science calculations: fatigue detection, ACWR, e1RM, volume landmarks, rest intervals.                             | `VolumeLandmarks`, `ACWR`, `ExerciseE1RM`, `FatigueInsight`, `DeloadCheckIn`, `ExerciseMuscleMap`, `ProgressionPrescription`, `ExerciseAdherence`, `DeloadOverlay` |
+| **`trainingLogs`**     | Workout recording, set logging (weight, reps, RIR), and exercise history.                                                   | `ExerciseLog`, `WorkoutSession`, `LoggedSet`                                                                                                                       |
+| **`trainingSummary`**  | Aggregated session stats, weekly training tonnage, and volume rollups.                                                      | `TrainingSummary`, `WeeklySummary`                                                                                                                                 |
+| **`deload`**           | Fatigue-driven deload lifecycles, volume reduction recommendations, and append-only deload history.                         | `DeloadPhase`, `DeloadStatus`, `DeloadPhaseContext`                                                                                                                |
+| **`events`**           | Real-world life and health events affecting training (sickness, travel, injury).                                            | `HealthEvent`, `ScheduleEvent`                                                                                                                                     |
+| **`profile`**          | Athlete biometrics, lifting experience, equipment access, and API keys.                                                     | `AthleteProfile`, `EquipmentAccess`                                                                                                                                |
+| **`sharedKernel`**     | Cross-domain domain primitives, muscle group definitions, fatigue triggers, date/time utils, and athlete progression ranks. | `MuscleGroup`, `FatigueTriggerId`, `DateIsoString`, `UserProgress`, `RankTier`, `RankBracket`, `RankAvatar`, `AvatarPreference`                                    |
+| **`platform`**         | Technical infrastructure adapters: Google Sheets sync, LocalStorage, rest timer, network status.                            | `SheetsClient`, `OfflineQueue`, `RestTimer`                                                                                                                        |
+| **`auth`**             | Google OAuth authentication, session tokens, and identity state.                                                            | `AuthSession`, `UserIdentity`                                                                                                                                      |
+| **`billing`**          | Athlete access entitlements, recurring subscriptions, tester invite grants, and AI cost metrics.                            | `Entitlement`, `FreeAllowance`, `Subscription`, `InviteGrant`, `TokenUsage`                                                                                        |
+| **`migration`**        | Schema upcasters and historical data migrations.                                                                            | `SchemaMigration`, `LegacyExerciseUpcaster`                                                                                                                        |
 
 ---
 
@@ -131,6 +131,26 @@ Scientific set thresholds per muscle group over a rolling weekly window:
 ### `Superset`
 
 - **Definition**: Two or more exercises performed back-to-back with zero or minimal rest between them. Represented visually in training plan tables with continuous vertical accent indicator lines.
+
+### `RankTier`
+
+- **Definition**: One of the 18 concrete long-term training progression milestones in `sharedKernel` (`foundation` through `pinnacle`), pairing a minimum level threshold with a localized athletic title and a `RankAvatar`.
+- _Avoid_: Level, badge, rank image.
+
+### `RankBracket`
+
+- **Definition**: One of the 6 overarching progression tiers (`Rookie`, `Athlete`, `Pro`, `Elite`, `World Class`, `Apex`) that group `RankTier` stages into distinct semantic and visual epochs.
+- _Avoid_: League, division, tier group.
+
+### `RankAvatar`
+
+- **Definition**: The illustrated athletic portrait representing a `RankTier` for the athlete's chosen `AvatarPreference`, communicating long-term progression through physique, training gear, environment, and controlled lighting or atmospheric effects.
+- _Avoid_: Profile picture, skin, icon.
+
+### `AvatarPreference`
+
+- **Definition**: The athlete's opt-in visual avatar configuration owned as a `sharedKernel` primitive (`{ gender, startBuild }`) and persisted flat on `AthleteProfile` in `profile` as `avatarGender` (`male` | `female`) and `avatarStartBuild` (`lean` | `standard` | `full`, applied only during the `Rookie` `RankBracket` before merging into a unified athletic track per gender)—intentionally decoupled from `fitnessGoal`.
+- _Avoid_: Body type, fitness goal avatar, biological sex.
 
 ---
 

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { calculateUserProgress, getTitleForLevel } from "@/modules/sharedKernel/application";
+import {
+  getNextRankInfo,
+  isRookieAvatarTier,
+  resolveRankAvatarPath,
+} from "@/modules/sharedKernel/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 
 function mockLog(date: Date, exercise = "Bench Press", weight = 60): ExerciseLog {
@@ -22,7 +27,9 @@ describe("leveling system", () => {
       expect(result.totalXP).toBe(0);
       expect(result.readiness).toBe(0.5); // READINESS_MIN
       expect(result.title).toBe("Rookie I");
-      expect(result.avatar).toBe("/assets/ranks/rank-1.png");
+      expect(result.avatar).toBe("/assets/ranks/male/rank-1-standard.webp");
+      expect(result.nextRankId).toBe("consistent");
+      expect(result.levelsToNextRank).toBe(4);
     });
 
     it("should calculate progress for a single exercise day", () => {
@@ -150,6 +157,72 @@ describe("leveling system", () => {
       expect(getTitleForLevel(50)).toBe("Pro III");
       expect(getTitleForLevel(100)).toBe("Elite III");
       expect(getTitleForLevel(300)).toBe("G.O.A.T.");
+    });
+  });
+
+  describe("resolveRankAvatarPath", () => {
+    it("defaults to male standard Rookie I when preference is omitted", () => {
+      expect(resolveRankAvatarPath("foundation")).toBe("/assets/ranks/male/rank-1-standard.webp");
+      expect(resolveRankAvatarPath(1)).toBe("/assets/ranks/male/rank-1-standard.webp");
+      expect(resolveRankAvatarPath(0)).toBe("/assets/ranks/male/rank-1-standard.webp");
+      expect(resolveRankAvatarPath(Number.NaN)).toBe("/assets/ranks/male/rank-1-standard.webp");
+    });
+
+    it("branches Rookie I-III by gender and starting build for RankTierId and athlete level", () => {
+      expect(resolveRankAvatarPath("foundation", { gender: "female", startBuild: "lean" })).toBe(
+        "/assets/ranks/female/rank-1-lean.webp",
+      );
+      expect(resolveRankAvatarPath("committed", { gender: "male", startBuild: "full" })).toBe(
+        "/assets/ranks/male/rank-3-full.webp",
+      );
+      expect(resolveRankAvatarPath(10, { gender: "male", startBuild: "full" })).toBe(
+        "/assets/ranks/male/rank-3-full.webp",
+      );
+      expect(resolveRankAvatarPath(14, { gender: "female", startBuild: "lean" })).toBe(
+        "/assets/ranks/female/rank-3-lean.webp",
+      );
+    });
+
+    it("merges starting builds into one unified track per gender from Athlete I onward", () => {
+      expect(resolveRankAvatarPath("disciplined", { gender: "male", startBuild: "full" })).toBe(
+        "/assets/ranks/male/rank-4.webp",
+      );
+      expect(resolveRankAvatarPath(15, { gender: "male", startBuild: "full" })).toBe(
+        "/assets/ranks/male/rank-4.webp",
+      );
+      expect(resolveRankAvatarPath("pinnacle", { gender: "female", startBuild: "lean" })).toBe(
+        "/assets/ranks/female/rank-18.webp",
+      );
+      expect(resolveRankAvatarPath(300, { gender: "female", startBuild: "lean" })).toBe(
+        "/assets/ranks/female/rank-18.webp",
+      );
+    });
+  });
+
+  describe("isRookieAvatarTier", () => {
+    it("identifies branched Rookie I-III tiers and Athlete I+ merge boundary", () => {
+      expect(isRookieAvatarTier(1)).toBe(true);
+      expect(isRookieAvatarTier(14)).toBe(true);
+      expect(isRookieAvatarTier(15)).toBe(false);
+      expect(isRookieAvatarTier("committed")).toBe(true);
+      expect(isRookieAvatarTier("disciplined")).toBe(false);
+    });
+  });
+
+  describe("getNextRankInfo", () => {
+    it("clamps levels below 1 and non-finite inputs to level 1", () => {
+      expect(getNextRankInfo(0)).toEqual({ nextRankId: "consistent", levelsToNextRank: 4 });
+      expect(getNextRankInfo(Number.NaN)).toEqual({
+        nextRankId: "consistent",
+        levelsToNextRank: 4,
+      });
+      expect(getNextRankInfo(1)).toEqual({ nextRankId: "consistent", levelsToNextRank: 4 });
+    });
+
+    it("returns next rank boundaries and empty object at max rank", () => {
+      expect(getNextRankInfo(14)).toEqual({ nextRankId: "disciplined", levelsToNextRank: 1 });
+      expect(getNextRankInfo(15)).toEqual({ nextRankId: "structured", levelsToNextRank: 5 });
+      expect(getNextRankInfo(300)).toEqual({});
     });
   });
 });

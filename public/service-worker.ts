@@ -5,9 +5,11 @@ import { Queue } from "workbox-background-sync";
 import type { PrecacheEntry } from "workbox-precaching";
 import { cleanupOutdatedCaches, precacheAndRoute } from "workbox-precaching";
 import { registerRoute } from "workbox-routing";
-import { NetworkOnly } from "workbox-strategies";
+import { NetworkOnly, StaleWhileRevalidate } from "workbox-strategies";
 import {
+  evictCacheFifo,
   replaySyncQueue,
+  shouldCacheRankAvatar,
   shouldQueueSheetsWrite,
   updateQueueAuthHeaders,
 } from "../src/modules/platform/infrastructure/serviceWorkerSync";
@@ -23,6 +25,25 @@ cleanupOutdatedCaches();
 
 // Precache app shell assets
 precacheAndRoute(self.__WB_MANIFEST);
+
+const RANK_AVATARS_CACHE = "rank-avatars-v1";
+const RANK_AVATARS_MAX_ENTRIES = 24;
+
+// Cache rank avatar portraits on demand with a capped FIFO eviction policy for offline PWA sessions
+registerRoute(
+  ({ request, url }) => shouldCacheRankAvatar(request.method, url, self.location.origin),
+  new StaleWhileRevalidate({
+    cacheName: RANK_AVATARS_CACHE,
+    plugins: [
+      {
+        cacheDidUpdate: async ({ cacheName }) => {
+          const cache = await caches.open(cacheName);
+          await evictCacheFifo(cache, RANK_AVATARS_MAX_ENTRIES);
+        },
+      },
+    ],
+  }),
+);
 
 async function notifyClients(message: Record<string, unknown>): Promise<void> {
   const clients = await self.clients.matchAll();

@@ -41,7 +41,13 @@
  * CONFIGURATION CONSTANTS
  * ====================================================== */
 
-import type { RankTierId, UserProgress } from "@/modules/sharedKernel/domain";
+import {
+  type AvatarPreference,
+  getNextRankInfo,
+  getRankTierForLevel,
+  resolveRankAvatarPath,
+  type UserProgress,
+} from "@/modules/sharedKernel/domain";
 import {
   calculateE1RM,
   calculateMuscleGroupInsights,
@@ -73,184 +79,14 @@ const LEVEL_XP_LINEAR = 100;
  * TITLE SYSTEM
  * ====================================================== */
 
-const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
-const resolveAsset = (path: string) => `${BASE}${path}`;
-
-/**
- * Grounded athletic rank tiers that scale with long-term training consistency.
- *
- * Spaced for long-term progression:
- * - Early tiers come quickly to recognize initial consistency
- * - Mid-tier ranks reflect sustained multi-month habits
- * - Senior tiers represent years of disciplined strength training
- */
-const TITLES: ReadonlyArray<{
-  id: RankTierId;
-  level: number;
-  title: string;
-  avatar: string;
-  description: string;
-}> = [
-  {
-    id: "foundation",
-    level: 1,
-    title: "Rookie I",
-    avatar: resolveAsset("/assets/ranks/rank-1.png"),
-    description: "Every strength journey starts with the very first logged set.",
-  },
-  {
-    id: "consistent",
-    level: 5,
-    title: "Rookie II",
-    avatar: resolveAsset("/assets/ranks/rank-2.png"),
-    description: "First momentum built through steady weekly sessions.",
-  },
-  {
-    id: "committed",
-    level: 10,
-    title: "Rookie III",
-    avatar: resolveAsset("/assets/ranks/rank-3.png"),
-    description: "Training has become an established weekly routine.",
-  },
-  {
-    id: "disciplined",
-    level: 15,
-    title: "Athlete I",
-    avatar: resolveAsset("/assets/ranks/rank-4.png"),
-    description: "Showing up and executing the plan, even on demanding days.",
-  },
-  {
-    id: "structured",
-    level: 20,
-    title: "Athlete II",
-    avatar: resolveAsset("/assets/ranks/rank-5.png"),
-    description: "Volume, recovery, and progression clicking into place.",
-  },
-  {
-    id: "resilient",
-    level: 25,
-    title: "Athlete III",
-    avatar: resolveAsset("/assets/ranks/rank-6.png"),
-    description: "Adapting through fatigue cycles without losing momentum.",
-  },
-  {
-    id: "dedicated",
-    level: 30,
-    title: "Pro I",
-    avatar: resolveAsset("/assets/ranks/rank-7.png"),
-    description: "Months of deliberate effort showing across core lifts.",
-  },
-  {
-    id: "methodical",
-    level: 40,
-    title: "Pro II",
-    avatar: resolveAsset("/assets/ranks/rank-8.png"),
-    description: "Measured overload and sharp execution block after block.",
-  },
-  {
-    id: "seasoned",
-    level: 50,
-    title: "Pro III",
-    avatar: resolveAsset("/assets/ranks/rank-9.png"),
-    description: "A full year of structured strength work behind your baseline.",
-  },
-  {
-    id: "proficient",
-    level: 60,
-    title: "Elite I",
-    avatar: resolveAsset("/assets/ranks/rank-10.png"),
-    description: "High work capacity paired with technical precision under load.",
-  },
-  {
-    id: "advanced",
-    level: 75,
-    title: "Elite II",
-    avatar: resolveAsset("/assets/ranks/rank-11.png"),
-    description: "Sustained progression across years of training cycles.",
-  },
-  {
-    id: "veteran",
-    level: 100,
-    title: "Elite III",
-    avatar: resolveAsset("/assets/ranks/rank-12.png"),
-    description: "Triple-digit benchmark forged by patience and smart pacing.",
-  },
-  {
-    id: "specialist",
-    level: 125,
-    title: "World Class I",
-    avatar: resolveAsset("/assets/ranks/rank-13.png"),
-    description: "Years of deliberate work reflected in exceptional resilience.",
-  },
-  {
-    id: "performance",
-    level: 150,
-    title: "World Class II",
-    avatar: resolveAsset("/assets/ranks/rank-14.png"),
-    description: "High-level strength sustained across competitive seasons.",
-  },
-  {
-    id: "highCapacity",
-    level: 187,
-    title: "World Class III",
-    avatar: resolveAsset("/assets/ranks/rank-15.png"),
-    description: "Rare training maturity built through years of relentless output.",
-  },
-  {
-    id: "master",
-    level: 200,
-    title: "Icon",
-    avatar: resolveAsset("/assets/ranks/rank-16.png"),
-    description: "A benchmark of long-term dedication others look up to.",
-  },
-  {
-    id: "elite",
-    level: 250,
-    title: "Living Legend",
-    avatar: resolveAsset("/assets/ranks/rank-17.png"),
-    description: "Ironclad consistency over more than a decade under the bar.",
-  },
-  {
-    id: "pinnacle",
-    level: 300,
-    title: "G.O.A.T.",
-    avatar: resolveAsset("/assets/ranks/rank-18.png"),
-    description: "The pinnacle: lifetime mastery of strength, longevity, and grit.",
-  },
-];
-
-type RankInfo = (typeof TITLES)[number];
-
-/**
- * Get internal rank info for a given level.
- */
-function getRankInfoForLevel(level: number): RankInfo {
-  let current: RankInfo = TITLES[0];
-
-  for (const info of TITLES) {
-    if (level >= info.level) {
-      current = info;
-    } else {
-      break;
-    }
-  }
-
-  return current;
-}
+const BASE = import.meta.env.BASE_URL;
 
 /**
  * Get the appropriate title for a given level.
  * Returns the highest unlocked title.
  */
 export function getTitleForLevel(level: number): string {
-  return getRankInfoForLevel(level).title;
-}
-
-/**
- * Get the appropriate avatar path for a given level.
- */
-function getAvatarForLevel(level: number): string {
-  return getRankInfoForLevel(level).avatar;
+  return getRankTierForLevel(level).title;
 }
 
 /* ======================================================
@@ -325,8 +161,10 @@ function getRpeMultiplier(rpe?: number): number {
 export function calculateUserProgress(
   logs: ExerciseLog[],
   aimedWorkoutsPerWeek: number,
+  avatarPreference?: AvatarPreference,
 ): UserProgress {
   if (logs.length === 0) {
+    const initialRank = getRankTierForLevel(1);
     return {
       level: 1,
       totalXP: 0,
@@ -334,10 +172,11 @@ export function calculateUserProgress(
       xpForNextLevel: xpForLevel(1),
       progressPercent: 0,
       readiness: READINESS_MIN,
-      rankId: TITLES[0].id,
-      title: getTitleForLevel(1),
-      description: TITLES[0].description,
-      avatar: getAvatarForLevel(1),
+      rankId: initialRank.id,
+      title: initialRank.title,
+      description: initialRank.description,
+      avatar: resolveRankAvatarPath(initialRank.id, avatarPreference, BASE),
+      ...getNextRankInfo(1),
       totalWorkoutDays: 0,
       totalVolumeKg: 0,
       totalSets: 0,
@@ -521,7 +360,7 @@ export function calculateUserProgress(
 
   const xpForNext = xpForLevel(level);
   const progressPercent = Math.floor((xpRemaining / xpForNext) * 100);
-  const rankInfo = getRankInfoForLevel(level);
+  const rankInfo = getRankTierForLevel(level);
 
   return {
     level,
@@ -533,7 +372,8 @@ export function calculateUserProgress(
     rankId: rankInfo.id,
     title: rankInfo.title,
     description: rankInfo.description,
-    avatar: rankInfo.avatar,
+    avatar: resolveRankAvatarPath(rankInfo.id, avatarPreference, BASE),
+    ...getNextRankInfo(level),
     totalWorkoutDays: uniqueDays.size,
     totalVolumeKg: Math.floor(totalVolumeKg),
     totalSets,

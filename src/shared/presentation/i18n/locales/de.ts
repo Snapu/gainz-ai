@@ -134,6 +134,15 @@ export const de: MessageSchema = {
       home: "Zuhause",
       both: "Beides",
     },
+    avatarGender: {
+      male: "Männlich",
+      female: "Weiblich",
+    },
+    avatarBuild: {
+      lean: "Schmal",
+      standard: "Standard",
+      full: "Füllig",
+    },
     durationOption: "{minutes} Min.",
     steps: {
       goal: {
@@ -173,6 +182,12 @@ export const de: MessageSchema = {
         age: "Alter",
         heightCm: "Größe (cm)",
         weightKg: "Gewicht (kg)",
+      },
+      avatar: {
+        title: "Avatar",
+        heading: "Wähle deinen Start-Avatar",
+        subtitle: "Optional – wähle deine Startfigur. Ab Rang Athlet I vereint sich dein Pfad.",
+        mergedEditNote: "Startfigur gilt für Einsteiger I–III; Männlich/Weiblich bleibt wählbar.",
       },
       extra: {
         title: "Weitere Infos",
@@ -567,10 +582,12 @@ export const de: MessageSchema = {
   progress: {
     lvl: "Stufe",
     rank: "Status",
-    tonnage: "Gesamtgewicht",
-    active: "Zeitraum",
+    tonnage: "Tonnage",
+    active: "Aktiv",
     workouts: "Trainings",
     totalXp: "Gesamt-XP",
+    nextRankIn: "Noch {levels} Stufe bis {rank} | Noch {levels} Stufen bis {rank}",
+    maxRank: "Höchster Rang",
     wk: "{value} Woche | {value} Wochen",
     mo: "{value} Monat | {value} Monate",
     yr: "{value} Jahr | {value} Jahre",

@@ -36,6 +36,8 @@ const createMockSheet = (rows: unknown[] = [], headerValues?: string[]) => {
       "workoutDurationMinutes",
       "workoutLocation",
       "equipmentAccess",
+      "avatarGender",
+      "avatarStartBuild",
       "freeUserInput",
     ],
     loadHeaderRow: vi.fn().mockResolvedValue(undefined),
@@ -173,6 +175,8 @@ describe("userProfile service", () => {
           "workoutDurationMinutes",
           "workoutLocation",
           "equipmentAccess",
+          "avatarGender",
+          "avatarStartBuild",
           "freeUserInput",
         ],
       });
@@ -189,6 +193,8 @@ describe("userProfile service", () => {
         "workoutDaysPerWeek",
         "workoutLocation",
         "equipmentAccess",
+        "avatarGender",
+        "avatarStartBuild",
         "freeUserInput",
       ];
       const row = createMockRow({ age: "31", workoutDaysPerWeek: "4" });
@@ -264,6 +270,8 @@ describe("userProfile service", () => {
         workoutDurationMinutes: "45",
         workoutLocation: "gym",
         equipmentAccess: "dumbbells",
+        avatarGender: "",
+        avatarStartBuild: "",
         freeUserInput: "test",
       });
     });
@@ -286,8 +294,27 @@ describe("userProfile service", () => {
         workoutDurationMinutes: "",
         workoutLocation: "",
         equipmentAccess: "",
+        avatarGender: "",
+        avatarStartBuild: "",
         freeUserInput: "",
       });
+    });
+
+    it("normalizes and degrades invalid avatarGender/avatarStartBuild cells gracefully", async () => {
+      const row = createMockRow({
+        age: "30",
+        avatarGender: "  Female ",
+        avatarStartBuild: "unknown-build",
+      });
+      const result = await loadUserProfile(
+        createUserProfileRepository(createMockDoc(createMockSheet([row]))),
+      );
+
+      expect(result.isOk()).toBe(true);
+      if (result.isOk()) {
+        expect(result.value?.avatarGender).toBe("female");
+        expect(result.value?.avatarStartBuild).toBeUndefined();
+      }
     });
 
     it("round-trips workoutDurationMinutes across save, update, and reload", async () => {
@@ -397,6 +424,8 @@ describe("userProfile service", () => {
         "workoutDurationMinutes",
         "workoutLocation",
         "equipmentAccess",
+        "avatarGender",
+        "avatarStartBuild",
         "freeUserInput",
       ];
       const statefulSheet = {
@@ -425,7 +454,11 @@ describe("userProfile service", () => {
       const repository = createUserProfileRepository(createMockDoc(statefulSheet));
 
       await saveUserProfile(
-        { equipmentAccess: ["dumbbells", "Smith Machine", "Leg Press"] },
+        {
+          equipmentAccess: ["dumbbells", "Smith Machine", "Leg Press"],
+          avatarGender: "female",
+          avatarStartBuild: "full",
+        },
         repository,
       );
 
@@ -433,14 +466,25 @@ describe("userProfile service", () => {
       expect(loaded.isOk()).toBe(true);
       if (loaded.isOk()) {
         expect(loaded.value?.equipmentAccess).toEqual(["dumbbells", "Smith Machine", "Leg Press"]);
+        expect(loaded.value?.avatarGender).toBe("female");
+        expect(loaded.value?.avatarStartBuild).toBe("full");
       }
 
-      await saveUserProfile({ equipmentAccess: ["dumbbells", "Leg Press"] }, repository);
+      await saveUserProfile(
+        {
+          equipmentAccess: ["dumbbells", "Leg Press"],
+          avatarGender: "male",
+          avatarStartBuild: "lean",
+        },
+        repository,
+      );
 
       const reloaded = await loadUserProfile(repository);
       expect(reloaded.isOk()).toBe(true);
       if (reloaded.isOk()) {
         expect(reloaded.value?.equipmentAccess).toEqual(["dumbbells", "Leg Press"]);
+        expect(reloaded.value?.avatarGender).toBe("male");
+        expect(reloaded.value?.avatarStartBuild).toBe("lean");
       }
     });
   });

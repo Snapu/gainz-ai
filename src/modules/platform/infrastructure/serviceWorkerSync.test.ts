@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  evictCacheFifo,
   replaySyncQueue,
   type SyncQueueEntry,
+  shouldCacheRankAvatar,
   shouldQueueSheetsWrite,
   updateQueueAuthHeaders,
 } from "./serviceWorkerSync";
@@ -171,6 +173,50 @@ describe("serviceWorkerSync", () => {
       expect(updated?.headers.get("Authorization")).toBe("Bearer fresh-token-999");
       expect(updated?.method).toBe("PUT");
       expect(await updated?.json()).toEqual({ values: [["user", 80]] });
+    });
+  });
+
+  describe("shouldCacheRankAvatar", () => {
+    it("matches only same-origin GET requests under /assets/ranks/", () => {
+      const origin = "https://gainz.app";
+      expect(
+        shouldCacheRankAvatar("GET", new URL(`${origin}/assets/ranks/male/rank-4.webp`), origin),
+      ).toBe(true);
+      expect(
+        shouldCacheRankAvatar("POST", new URL(`${origin}/assets/ranks/male/rank-4.webp`), origin),
+      ).toBe(false);
+      expect(
+        shouldCacheRankAvatar(
+          "GET",
+          new URL("https://cdn.example.com/assets/ranks/male/rank-4.webp"),
+          origin,
+        ),
+      ).toBe(false);
+      expect(shouldCacheRankAvatar("GET", new URL(`${origin}/assets/icon-512.png`), origin)).toBe(
+        false,
+      );
+    });
+  });
+
+  describe("evictCacheFifo", () => {
+    it("keeps cache untouched when at or below maxEntries and evicts oldest keys above cap", async () => {
+      const r1 = new Request("https://gainz.app/assets/ranks/male/rank-1-standard.webp");
+      const r2 = new Request("https://gainz.app/assets/ranks/male/rank-2-standard.webp");
+      const r3 = new Request("https://gainz.app/assets/ranks/male/rank-3-standard.webp");
+      const deleted: Request[] = [];
+      const cache = {
+        keys: vi.fn(async () => [r1, r2, r3]),
+        delete: vi.fn(async (req: Request) => {
+          deleted.push(req);
+          return true;
+        }),
+      };
+
+      await evictCacheFifo(cache, 3);
+      expect(deleted).toHaveLength(0);
+
+      await evictCacheFifo(cache, 1);
+      expect(deleted).toEqual([r1, r2]);
     });
   });
 });
