@@ -4,6 +4,8 @@ import { clearPendingCheckoutRoute, hasPendingCheckoutRoute } from "@/modules/bi
 import { useSpreadsheetStore } from "@/modules/platform/presentation";
 import { useUserProfileStore } from "@/modules/profile/presentation";
 import { useLegalConsent } from "@/shared/presentation/composables/useLegalConsent";
+import Loading from "../views/Loading.vue";
+import Login from "../views/Login.vue";
 import { isPublicRoute, resolveRouteTarget } from "./routePolicy";
 
 const router = createRouter({
@@ -12,12 +14,12 @@ const router = createRouter({
     {
       path: "/",
       name: "login",
-      component: () => import("../views/Login.vue"),
+      component: Login,
     },
     {
       path: "/loading",
       name: "loading",
-      component: () => import("../views/Loading.vue"),
+      component: Loading,
     },
     {
       path: "/consent",
