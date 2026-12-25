@@ -82,15 +82,12 @@ const formattedJourney = computed(() => {
   return t("progress.wk", { value: formatNumber(weeks) }, weeks);
 });
 
-const formattedXP = computed(() => {
-  const xp = props.progress?.totalXP ?? 0;
-  return `${formatNumber(xp)} ${t("common.xp")}`;
-});
+const formattedXP = computed(() => formatNumber(props.progress?.totalXP ?? 0));
 </script>
 
 <template>
   <UiCard class="w-full shrink-0 overflow-hidden p-0">
-    <div class="relative w-full min-h-[19rem] sm:min-h-[20rem] overflow-hidden bg-muted/10 flex flex-col justify-end">
+    <div class="relative w-full aspect-[3/4] max-h-[34rem] overflow-hidden bg-muted/10 flex flex-col justify-end">
       <img
         v-if="progress?.avatar && !hasImgError"
         :src="progress.avatar"
@@ -100,26 +97,27 @@ const formattedXP = computed(() => {
         @error="hasImgError = true"
       />
 
-      <!-- Seamless dark gradient over lower torso / belly area -->
+      <!-- Top-Right Floating Level Badge -->
+      <div class="absolute top-4 right-4 z-10">
+        <UiBadge variant="info" class="uppercase tracking-wider tabular-nums backdrop-blur-sm">
+          {{ t("progress.lvl") }} {{ progress?.level ?? 1 }}
+        </UiBadge>
+      </div>
+
+      <!-- Lower, softer gradient over belly / shorts area -->
       <div
         aria-hidden="true"
-        class="pointer-events-none absolute inset-0 bg-linear-to-t from-card via-card/80 via-[42%] to-transparent"
+        class="pointer-events-none absolute inset-x-0 bottom-0 h-[46%] bg-linear-to-t from-card via-card/70 via-[55%] to-transparent"
       />
 
-      <!-- Floating Torso Overlay -->
-      <div class="relative z-10 p-5 flex flex-col gap-3">
-        <!-- Rank & Level Row -->
-        <div class="flex items-end justify-between gap-3">
-          <div class="flex flex-col gap-0.5 text-left min-w-0">
-            <span class="text-micro text-muted-foreground/80 truncate">{{ t("progress.rank") }}</span>
-            <h2 class="text-xl font-black tracking-tight text-foreground leading-tight truncate">
-              {{ rankTitle }}
-            </h2>
-          </div>
-
-          <UiBadge variant="info" class="uppercase tracking-wider tabular-nums shrink-0">
-            {{ t("progress.lvl") }} {{ progress?.level ?? 1 }}
-          </UiBadge>
+      <!-- Floating Lower-Torso Overlay -->
+      <div class="relative z-10 p-4 flex flex-col gap-3">
+        <!-- Rank Title -->
+        <div class="flex flex-col text-left min-w-0">
+          <span class="text-micro text-foreground/65 truncate">{{ t("progress.rank") }}</span>
+          <h2 class="text-xl font-black tracking-tight text-foreground leading-tight truncate">
+            {{ rankTitle }}
+          </h2>
         </div>
 
         <!-- Thin XP Bar & Next Rank -->
@@ -136,7 +134,7 @@ const formattedXP = computed(() => {
               :style="{ width: `${progressPercent}%` }"
             />
           </div>
-          <div class="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground/80 tabular-nums">
+          <div class="flex items-center justify-between gap-2 text-xs font-medium text-foreground/75 tabular-nums">
             <span class="shrink-0">{{ formattedXpProgress }}</span>
             <span class="truncate text-right">{{ nextRankLabel }}</span>
           </div>
@@ -145,19 +143,19 @@ const formattedXP = computed(() => {
         <!-- Lifetime Telemetry (4-Column Full Width) -->
         <div class="grid grid-cols-4 gap-2 pt-3 border-t border-white/10 text-left">
           <div class="flex flex-col min-w-0">
-            <span class="text-micro text-muted-foreground/75 truncate">{{ t("progress.tonnage") }}</span>
+            <span class="text-micro text-foreground/60 truncate">{{ t("progress.tonnage") }}</span>
             <span class="text-sm font-bold text-foreground tabular-nums truncate">{{ formattedTonnage }}</span>
           </div>
           <div class="flex flex-col min-w-0">
-            <span class="text-micro text-muted-foreground/75 truncate">{{ t("progress.active") }}</span>
+            <span class="text-micro text-foreground/60 truncate">{{ t("progress.active") }}</span>
             <span class="text-sm font-bold text-foreground tabular-nums truncate">{{ formattedJourney }}</span>
           </div>
           <div class="flex flex-col min-w-0">
-            <span class="text-micro text-muted-foreground/75 truncate">{{ t("progress.workouts") }}</span>
+            <span class="text-micro text-foreground/60 truncate">{{ t("progress.workouts") }}</span>
             <span class="text-sm font-bold text-foreground tabular-nums truncate">{{ progress?.totalWorkoutDays ?? 0 }}</span>
           </div>
           <div class="flex flex-col min-w-0">
-            <span class="text-micro text-muted-foreground/75 truncate">{{ t("progress.totalXp") }}</span>
+            <span class="text-micro text-foreground/60 truncate">{{ t("progress.totalXp") }}</span>
             <span class="text-sm font-bold text-foreground tabular-nums truncate">{{ formattedXP }}</span>
           </div>
         </div>

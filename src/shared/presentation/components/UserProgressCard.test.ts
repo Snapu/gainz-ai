@@ -50,6 +50,9 @@ describe("UserProgressCard", () => {
     expect(img?.getAttribute("src")).toBe("/assets/ranks/male/rank-8.webp");
     expect(img?.className).toContain("object-top");
 
+    const hero = img?.parentElement;
+    expect(hero?.className).toContain("aspect-[3/4]");
+
     const progressbar = container.querySelector('[role="progressbar"]');
     expect(progressbar?.getAttribute("aria-valuenow")).toBe("25");
 
@@ -60,7 +63,8 @@ describe("UserProgressCard", () => {
     expect(container.textContent).toContain("52.4 t");
     expect(container.textContent).toContain("3 mos");
     expect(container.textContent).toContain("48");
-    expect(container.textContent).toMatch(/12[.,\s]?500 XP/);
+    expect(container.textContent).toMatch(/12[.,\s]?500/);
+    expect(container.textContent).not.toMatch(/12[.,\s]?500 XP/);
 
     unmount();
   });
