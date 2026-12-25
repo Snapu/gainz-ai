@@ -4,7 +4,7 @@ import type { UserProgress } from "@/modules/sharedKernel/presentation";
 import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
 import { t } from "@/shared/presentation/i18n";
-import { formatNumber } from "@/shared/presentation/i18n/formatters";
+import { formatCompactTonnage, formatNumber } from "@/shared/presentation/i18n/formatters";
 
 const props = defineProps<{
   progress: UserProgress;
@@ -49,21 +49,7 @@ const nextRankLabel = computed(() => {
   return t("progress.maxRank");
 });
 
-const formattedTonnage = computed(() => {
-  const kg = props.progress?.totalVolumeKg ?? 0;
-  if (kg >= 1000) {
-    const tons = kg / 1000;
-    const value =
-      tons >= 100
-        ? formatNumber(Math.round(tons))
-        : formatNumber(Number(tons.toFixed(1)), {
-            minimumFractionDigits: 1,
-            maximumFractionDigits: 1,
-          });
-    return `${value} ${t("common.t")}`;
-  }
-  return `${formatNumber(kg)} ${t("common.kg")}`;
-});
+const formattedTonnage = computed(() => formatCompactTonnage(props.progress?.totalVolumeKg ?? 0));
 
 const formattedJourney = computed(() => {
   const weeks = props.progress?.journeyDurationWeeks ?? 0;

@@ -8,20 +8,22 @@ import { useExerciseMuscleMapStore, useUserProgressStore } from "@/modules/platf
 import { useMetricsStore } from "@/modules/profile/presentation";
 import { getLocalDayIndex, type MuscleGroup } from "@/modules/sharedKernel/domain";
 import {
-  MAX_FATIGUE_RISK_SCORE,
+  type FatigueRiskLevel,
   normalizeExerciseName,
   resolveDeloadRecommendationKind,
+  resolveFatigueRiskLevel,
   useTrainingInsightsStore,
 } from "@/modules/trainingInsights/presentation";
 import { t } from "@/shared/presentation/i18n";
-import { formatNumber } from "@/shared/presentation/i18n/formatters";
 
-type AcwrZoneViewModel = {
-  label: string;
-  range: string;
-  detail: string;
-  toneClass: string;
+const FATIGUE_STATUS_STYLES: Record<FatigueRiskLevel, { toneClass: string; dotClass: string }> = {
+  low: { toneClass: "text-foreground/85", dotClass: "bg-emerald-400" },
+  mild: { toneClass: "text-orange-400/80", dotClass: "bg-orange-400/80" },
+  elevated: { toneClass: "text-orange-400", dotClass: "bg-orange-400" },
+  high: { toneClass: "text-red-400", dotClass: "bg-red-400" },
 };
+
+type DeloadFooterState = "ready" | "active" | "reactive" | "proactive" | "post-deload" | "normal";
 
 type ExerciseMetric = {
   name: string;
@@ -49,23 +51,22 @@ export function useInsightsTabViewModel() {
   const { insights } = storeToRefs(trainingInsightsStore);
 
   const userProgress = computed(() => userProgressStore.userProgress);
-  const isDeloadActive = computed(() => deloadStore.active);
   const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
   const deloadProgressPercent = computed(() => deloadStore.progressPercent ?? 0);
   const deloadCurrentDay = computed(() => deloadStore.currentDay);
-  const isDeloadReadyToComplete = computed(() => deloadStore.isReadyToComplete);
   const canCompleteDeloadEarly = computed(() => deloadStore.canCompleteEarly);
-  const showPostDeloadTransition = computed(
-    () => deloadStore.showPostDeloadTransition && !deloadStore.active,
-  );
   const isCoachLocked = computed(() => !billingStore.canUseCoach);
 
-  const fatigueRecommendationKind = computed(() =>
-    resolveDeloadRecommendationKind(insights.value.fatigue, deloadStore.active),
-  );
-  const showManualDeloadTrigger = computed(
-    () => !deloadStore.active && fatigueRecommendationKind.value === null,
-  );
+  const deloadFooterState = computed<DeloadFooterState>(() => {
+    if (deloadStore.active) {
+      return deloadStore.isReadyToComplete ? "ready" : "active";
+    }
+    const recommendation = resolveDeloadRecommendationKind(insights.value.fatigue, false);
+    if (recommendation === "reactive") return "reactive";
+    if (recommendation === "proactive") return "proactive";
+    if (deloadStore.showPostDeloadTransition) return "post-deload";
+    return "normal";
+  });
   const accumulatedWeeks = computed(
     () => insights.value.fatigue.deloadCheckIn?.accumulatedWeeks ?? 0,
   );
@@ -139,77 +140,12 @@ export function useInsightsTabViewModel() {
     { immediate: true, deep: true },
   );
 
-  const acwrValueLabel = computed(() =>
-    insights.value.acwr === null
-      ? t("insights.buildingBaseline")
-      : formatNumber(insights.value.acwr, {
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 2,
-        }),
-  );
-
-  const acwrZone = computed<AcwrZoneViewModel>(() => {
-    const acwr = insights.value.acwr;
-    if (acwr === null) {
-      return {
-        label: t("insights.acwrZones.noBaseline.label"),
-        range: t("insights.acwrZones.noBaseline.range"),
-        detail: t("insights.acwrZones.noBaseline.detail"),
-        toneClass: "surface",
-      };
-    }
-
-    if (acwr < 0.6) {
-      const todayDayIndex = getLocalDayIndex(new Date());
-      const hasRecentLogs = trainingInsightsStore.allLogs.some(
-        (log) => todayDayIndex - getLocalDayIndex(log.loggedAt) <= 7,
-      );
-
-      return {
-        label: t("insights.acwrZones.low.label"),
-        range: t("insights.acwrZones.low.range"),
-        detail: hasRecentLogs
-          ? t("insights.acwrZones.low.detailRecent")
-          : t("insights.acwrZones.low.detailRest"),
-        toneClass: "neutral",
-      };
-    }
-
-    if (acwr <= 1.3) {
-      return {
-        label: t("insights.acwrZones.optimal.label"),
-        range: t("insights.acwrZones.optimal.range"),
-        detail: t("insights.acwrZones.optimal.detail"),
-        toneClass: "success",
-      };
-    }
-
+  const fatigueStatus = computed(() => {
+    const level = resolveFatigueRiskLevel(insights.value.fatigue.riskScore);
     return {
-      label: t("insights.acwrZones.elevated.label"),
-      range: t("insights.acwrZones.elevated.range"),
-      detail: t("insights.acwrZones.elevated.detail"),
-      toneClass: "warning",
+      label: t(`insights.fatigueLevels.${level}`),
+      ...FATIGUE_STATUS_STYLES[level],
     };
-  });
-
-  const fatigueRiskToneClass = computed(() => {
-    const score = insights.value.fatigue.riskScore;
-    if (score >= 5) return "text-red-400";
-    if (score >= 3) return "text-orange-400";
-    if (score >= 1) return "text-orange-400/80";
-    return "text-foreground/85";
-  });
-
-  const fatigueRiskLabel = computed(() => {
-    const score = insights.value.fatigue.riskScore;
-    if (score >= 5) return t("insights.fatigueLevels.high");
-    if (score >= 3) return t("insights.fatigueLevels.elevated");
-    if (score >= 1) return t("insights.fatigueLevels.mild");
-    return t("insights.fatigueLevels.low");
-  });
-
-  const fatigueRiskPercent = computed(() => {
-    return Math.round((insights.value.fatigue.riskScore / MAX_FATIGUE_RISK_SCORE) * 100);
   });
 
   const fatigueWeekRows = computed(() => {
@@ -240,18 +176,6 @@ export function useInsightsTabViewModel() {
         tonnage: loadWindow.tonnage.current,
       },
     ];
-  });
-
-  const setsDeltaPct = computed(() => {
-    const sets = insights.value.fatigue.loadWindow.sets;
-    if (!sets.prior3WeekAvg) return null;
-    return Math.round(((sets.current - sets.prior3WeekAvg) / sets.prior3WeekAvg) * 100);
-  });
-
-  const tonnageDeltaPct = computed(() => {
-    const tonnage = insights.value.fatigue.loadWindow.tonnage;
-    if (!tonnage.prior3WeekAvg) return null;
-    return Math.round(((tonnage.current - tonnage.prior3WeekAvg) / tonnage.prior3WeekAvg) * 100);
   });
 
   const allExerciseMetrics = computed((): ExerciseMetric[] => {
@@ -363,29 +287,19 @@ export function useInsightsTabViewModel() {
   return {
     userProgress,
     insights,
-    acwrValueLabel,
-    acwrZone,
-    fatigueRiskToneClass,
-    fatigueRiskLabel,
-    fatigueRiskPercent,
+    fatigueStatus,
     fatigueWeekRows,
-    setsDeltaPct,
-    tonnageDeltaPct,
     allExerciseMetrics,
     exerciseStatusNote,
     topImprovingExercises,
     attentionRequiredExercises,
-    isDeloadActive,
+    deloadFooterState,
     deloadDaysRemaining,
     deloadProgressPercent,
     deloadCurrentDay,
-    isDeloadReadyToComplete,
     canCompleteDeloadEarly,
-    fatigueRecommendationKind,
-    showManualDeloadTrigger,
     accumulatedWeeks,
     thresholdWeeks,
-    showPostDeloadTransition,
     isCoachLocked,
     startReactiveDeload,
     startProactiveDeload,

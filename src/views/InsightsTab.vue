@@ -3,42 +3,32 @@ import { ArrowRight, TrendingDown, TrendingUp, X } from "@lucide/vue";
 import { ref } from "vue";
 import { DeloadEndSheet } from "@/modules/deload/presentation";
 import { useInsightsTabViewModel } from "@/modules/trainingInsights/presentation";
+import LoadTrendChart from "@/shared/presentation/components/LoadTrendChart.vue";
 import MuscleActivationMap from "@/shared/presentation/components/MuscleActivationMap.vue";
 import UserProgressCard from "@/shared/presentation/components/UserProgressCard.vue";
 import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiBottomSheet from "@/shared/presentation/components/ui/UiBottomSheet.vue";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
 import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
-import UiSparkline from "@/shared/presentation/components/ui/UiSparkline.vue";
 import { t } from "@/shared/presentation/i18n";
 import { formatMediumDate, formatNumber } from "@/shared/presentation/i18n/formatters";
 
 const {
   userProgress,
   insights,
-  acwrValueLabel,
-  acwrZone,
-  fatigueRiskToneClass,
-  fatigueRiskLabel,
-  fatigueRiskPercent,
+  fatigueStatus,
   fatigueWeekRows,
-  setsDeltaPct,
-  tonnageDeltaPct,
   allExerciseMetrics,
   exerciseStatusNote,
   topImprovingExercises,
   attentionRequiredExercises,
-  isDeloadActive,
+  deloadFooterState,
   deloadDaysRemaining,
   deloadProgressPercent,
   deloadCurrentDay,
-  isDeloadReadyToComplete,
   canCompleteDeloadEarly,
-  fatigueRecommendationKind,
-  showManualDeloadTrigger,
   accumulatedWeeks,
   thresholdWeeks,
-  showPostDeloadTransition,
   startReactiveDeload,
   startProactiveDeload,
   startManualDeload,
@@ -72,8 +62,8 @@ const isEndDeloadSheetOpen = ref(false);
           <!-- Header -->
           <div class="flex items-start justify-between gap-2">
             <div>
-              <h3 class="text-sm font-bold text-foreground">{{ t("insights.readinessTitle") }}</h3>
-              <p class="text-xs text-muted-foreground mt-0.5">{{ t("insights.readinessSubtitle") }}</p>
+              <h3 class="text-sm font-bold text-foreground">{{ t("insights.trainingLoadTitle") }}</h3>
+              <p class="text-xs text-muted-foreground mt-0.5">{{ t("insights.trainingLoadSubtitle") }}</p>
             </div>
             <UiBadge
               class="uppercase tracking-wider"
@@ -83,9 +73,15 @@ const isEndDeloadSheetOpen = ref(false);
             </UiBadge>
           </div>
 
-          <!-- Active Deload Banner / Ready-to-Complete Confirmation -->
+          <!-- 4-Week EWMA Load Trend Chart -->
+          <LoadTrendChart
+            :points="fatigueWeekRows"
+            :has-sufficient-history="insights.fatigue.hasSufficientHistory"
+          />
+
+          <!-- Unified Fatigue & Deload Footer Slot -->
           <div
-            v-if="isDeloadActive && isDeloadReadyToComplete"
+            v-if="deloadFooterState === 'ready'"
             data-testid="insights-deload-ready-banner"
             class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-2"
           >
@@ -119,11 +115,15 @@ const isEndDeloadSheetOpen = ref(false);
             </div>
           </div>
 
-          <div v-else-if="isDeloadActive" class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3">
+          <div
+            v-else-if="deloadFooterState === 'active'"
+            data-testid="insights-active-deload-banner"
+            class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3"
+          >
             <div class="flex justify-between items-center mb-2 gap-2">
               <div class="min-w-0">
                 <p class="text-micro text-orange-400 font-bold uppercase tracking-wider">{{ t("deload.activeTitle") }}</p>
-                <p class="text-xs text-foreground/80 mt-0.5">
+                <p class="text-xs font-medium text-foreground/80 mt-0.5">
                   {{
                     t("deload.daysRemaining", {
                       days: deloadDaysRemaining,
@@ -149,12 +149,15 @@ const isEndDeloadSheetOpen = ref(false);
             </div>
           </div>
 
-          <!-- Reactive Fatigue Alert (high riskScore >= 3) -->
-          <div v-else-if="fatigueRecommendationKind === 'reactive'" class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3 flex flex-col gap-3">
+          <div
+            v-else-if="deloadFooterState === 'reactive'"
+            data-testid="insights-reactive-deload-banner"
+            class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3 flex flex-col gap-3"
+          >
             <div class="flex items-start justify-between gap-3">
               <div class="flex flex-col">
                 <span class="text-micro text-orange-400 font-bold uppercase tracking-wider">{{ t("deload.reactiveAlertTitle") }}</span>
-                <span class="text-xs text-foreground/80 mt-0.5">{{ t("deload.reactiveAlertDesc") }}</span>
+                <span class="text-xs font-medium text-foreground/80 mt-0.5">{{ t("deload.reactiveAlertDesc") }}</span>
               </div>
               <UiBadge variant="warning" class="uppercase tracking-wider shrink-0">
                 {{ t("insights.highLoad") }}
@@ -173,13 +176,16 @@ const isEndDeloadSheetOpen = ref(false);
             </div>
           </div>
 
-          <!-- Proactive Mesocycle Check-In (accumulated active weeks) -->
-          <div v-else-if="fatigueRecommendationKind === 'proactive'" class="rounded-xl border border-primary/20 bg-primary/10 p-3 flex flex-col gap-3">
+          <div
+            v-else-if="deloadFooterState === 'proactive'"
+            data-testid="insights-proactive-deload-banner"
+            class="rounded-xl border border-primary/20 bg-primary/10 p-3 flex flex-col gap-3"
+          >
             <div class="flex flex-col">
               <span class="text-micro text-primary font-bold uppercase tracking-wider">
                 {{ t("deload.proactiveCheckInTitle", { weeks: accumulatedWeeks }) }}
               </span>
-              <span class="text-xs text-foreground/80 mt-0.5">
+              <span class="text-xs font-medium text-foreground/80 mt-0.5">
                 {{ t("deload.proactiveCheckInDesc", { weeks: accumulatedWeeks, threshold: thresholdWeeks }) }}
               </span>
             </div>
@@ -205,9 +211,8 @@ const isEndDeloadSheetOpen = ref(false);
             </div>
           </div>
 
-          <!-- Post-Deload Transition Card -->
           <div
-            v-if="showPostDeloadTransition"
+            v-else-if="deloadFooterState === 'post-deload'"
             data-testid="insights-post-deload-transition"
             class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-3"
           >
@@ -241,123 +246,26 @@ const isEndDeloadSheetOpen = ref(false);
             </div>
           </div>
 
-          <!-- 3-Tile Telemetry Dashboard (keeping separate tiles for distinct KPIs) -->
-          <div class="grid grid-cols-3 gap-2 sm:gap-3 w-full">
-            <!-- Tile 1: Fatigue & ACWR -->
-            <div class="flex flex-col justify-between p-2.5 sm:p-3 rounded-xl bg-white/5 border border-white/5 min-w-0">
-              <span class="text-micro text-muted-foreground/60 truncate">
-                {{ t("insights.fatigueRisk") }}
-              </span>
-              <div class="flex flex-col mt-1.5 min-w-0">
-                <span class="text-lg font-black tabular-nums tracking-tight truncate leading-tight" :class="fatigueRiskToneClass">
-                  {{ fatigueRiskLabel }} <span class="text-xs font-bold text-muted-foreground/50">({{ fatigueRiskPercent }}%)</span>
-                </span>
-                <span class="text-xs font-semibold tabular-nums text-muted-foreground/60 mt-0.5 truncate">
-                  {{
-                    insights.acwr !== null
-                      ? t("insights.acwrLabel", { value: acwrValueLabel, zone: acwrZone.label })
-                      : t("insights.buildingBaseline")
-                  }}
-                </span>
-              </div>
-            </div>
-
-            <!-- Tile 2: Weekly Sets -->
-            <div class="flex flex-col justify-between p-2.5 sm:p-3 rounded-xl bg-white/5 border border-white/5 min-w-0">
-              <span class="text-micro text-muted-foreground/60 truncate">
-                {{ t("insights.setsPerWeek") }}
-              </span>
-              <div class="flex flex-col mt-1.5 min-w-0">
-                <span class="text-lg font-black tabular-nums tracking-tight text-foreground truncate leading-tight">
-                  {{ formatNumber(Math.round(insights.fatigue.loadWindow.sets.current)) }}
-                </span>
-                <span class="text-xs font-semibold tabular-nums mt-0.5 flex items-center gap-0.5 truncate" :class="setsDeltaPct === null ? 'text-muted-foreground/60' : setsDeltaPct >= 30 ? 'text-orange-400' : setsDeltaPct <= -20 ? 'text-muted-foreground/50' : 'text-emerald-400'">
-                  <TrendingUp v-if="setsDeltaPct !== null && setsDeltaPct > 0" class="w-3 h-3 shrink-0" />
-                  <TrendingDown v-else-if="setsDeltaPct !== null && setsDeltaPct < 0" class="w-3 h-3 shrink-0" />
-                  {{ setsDeltaPct === null ? "-" : `${Math.abs(setsDeltaPct)}%` }}
-                </span>
-              </div>
-            </div>
-
-            <!-- Tile 3: Weekly Tonnage -->
-            <div class="flex flex-col justify-between p-2.5 sm:p-3 rounded-xl bg-white/5 border border-white/5 min-w-0">
-              <span class="text-micro text-muted-foreground/60 truncate">
-                {{ t("insights.tonnage") }}
-              </span>
-              <div class="flex flex-col mt-1.5 min-w-0">
-                <div class="flex items-baseline truncate leading-tight">
-                  <span class="text-lg font-black tabular-nums tracking-tight text-foreground truncate">
-                    {{ formatNumber(Math.round(insights.fatigue.loadWindow.tonnage.current)) }}
-                  </span>
-                  <span class="text-xs font-semibold text-muted-foreground/70 ml-1 shrink-0">{{ t("common.kg") }}</span>
-                </div>
-                <span class="text-xs font-semibold tabular-nums mt-0.5 flex items-center gap-0.5 truncate" :class="tonnageDeltaPct === null ? 'text-muted-foreground/60' : tonnageDeltaPct >= 30 ? 'text-orange-400' : tonnageDeltaPct <= -20 ? 'text-muted-foreground/50' : 'text-emerald-400'">
-                  <TrendingUp v-if="tonnageDeltaPct !== null && tonnageDeltaPct > 0" class="w-3 h-3 shrink-0" />
-                  <TrendingDown v-else-if="tonnageDeltaPct !== null && tonnageDeltaPct < 0" class="w-3 h-3 shrink-0" />
-                  {{ tonnageDeltaPct === null ? "-" : `${Math.abs(tonnageDeltaPct)}%` }}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <!-- 4-Week Load Sparkline Trend -->
-          <div class="flex flex-col w-full pt-1">
-            <div class="flex items-center justify-between text-micro text-muted-foreground/60 mb-2">
-              <div class="flex items-center gap-3">
-                <div class="flex items-center gap-2">
-                  <div class="w-1.5 h-1.5 rounded-full bg-primary"></div>
-                  <span>{{ t("insights.setsTrend") }}</span>
-                </div>
-                <div class="flex items-center gap-2">
-                  <div class="w-1.5 h-1.5 rounded-full bg-white/40"></div>
-                  <span>{{ t("insights.tonnageTrend") }}</span>
-                </div>
-              </div>
-              <span class="text-muted-foreground/40">{{ t("insights.last4Weeks") }}</span>
-            </div>
-
-            <div class="relative w-full h-[56px] group">
-              <!-- Sets Line (Primary Athletic Lime) -->
-              <div class="absolute inset-0 w-full h-full">
-                <UiSparkline
-                  :values="fatigueWeekRows.map(r => r.sets)"
-                  :width="300"
-                  :height="56"
-                  color="var(--color-primary, #84cc16)"
-                  fillColor="rgba(132, 204, 22, 0.1)"
-                />
-              </div>
-              <!-- Tonnage Line (Clean Muted White) -->
-              <div class="absolute inset-0 w-full h-full">
-                <UiSparkline
-                  :values="fatigueWeekRows.map(r => r.tonnage)"
-                  :width="300"
-                  :height="56"
-                  color="rgba(255, 255, 255, 0.4)"
-                  fillColor="transparent"
-                />
-              </div>
-            </div>
-
-            <div class="flex items-center justify-between w-full mt-2 px-1">
-              <span v-for="(row, i) in fatigueWeekRows" :key="row.key" 
-                    class="text-micro text-muted-foreground/50 truncate flex-1"
-                    :class="i === 0 ? 'text-left' : i === fatigueWeekRows.length - 1 ? 'text-right' : 'text-center'">
-                {{ row.label }}
+          <div
+            v-else
+            data-testid="insights-fatigue-footer"
+            class="pt-3 border-t border-white/5 flex items-center justify-between gap-3"
+          >
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-2 h-2 rounded-full shrink-0" :class="fatigueStatus.dotClass"></span>
+              <span class="text-xs font-semibold text-muted-foreground truncate">
+                {{ t("insights.fatigueLabel") }}:
+                <span class="font-bold ml-1" :class="fatigueStatus.toneClass">{{ fatigueStatus.label }}</span>
               </span>
             </div>
-          </div>
-
-          <!-- Anytime Manual Deload Trigger -->
-          <div v-if="showManualDeloadTrigger" class="pt-2 border-t border-white/5 flex justify-end">
             <UiButton
               variant="secondary"
               size="xs"
               data-testid="insights-manual-deload-btn"
-              class="active:scale-95"
+              class="active:scale-95 shrink-0"
               @click="startManualDeload"
             >
-              {{ t("deload.manualTrigger") }}
+              {{ t("deload.startDeload") }}
             </UiButton>
           </div>
         </UiCard>

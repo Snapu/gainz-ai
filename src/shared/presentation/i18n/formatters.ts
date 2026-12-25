@@ -7,6 +7,23 @@ export function formatNumber(value: number, options?: Intl.NumberFormatOptions):
   return new Intl.NumberFormat(getCurrentBcp47Locale(), options).format(value);
 }
 
+/** Formats mass in kg compactly: `< 1,000 kg` as rounded `kg`, `1–99.9 t` with 1 decimal, `>= 100 t` rounded. */
+export function formatCompactTonnage(tonnageKg: number): string {
+  const roundedKg = Math.round(tonnageKg);
+  if (roundedKg >= 1000) {
+    const roundedTonnes1 = Math.round(tonnageKg / 100) / 10;
+    const value =
+      roundedTonnes1 >= 100
+        ? formatNumber(Math.round(roundedTonnes1))
+        : formatNumber(roundedTonnes1, {
+            minimumFractionDigits: 1,
+            maximumFractionDigits: 1,
+          });
+    return `${value} ${t("common.t")}`;
+  }
+  return `${formatNumber(roundedKg)} ${t("common.kg")}`;
+}
+
 /** Formats a workout session date (weekday + numeric date) using the active app locale. */
 export function formatSessionDate(date: Date): string {
   return new Intl.DateTimeFormat(getCurrentBcp47Locale(), {

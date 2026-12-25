@@ -2,6 +2,7 @@ export type {
   DeloadExcludeRange,
   DeloadOverlayExerciseShape,
   DeloadRecommendationKind,
+  FatigueRiskLevel,
   MuscleActivation,
   MuscleGroup,
   MuscleGroupInsight,
@@ -11,10 +12,10 @@ export type {
 export {
   getMuscleActivation,
   isBilateralDumbbellExercise,
-  MAX_FATIGUE_RISK_SCORE,
   normalizeExerciseName,
   RECOVERY_HOURS,
   resolveDeloadRecommendationKind,
+  resolveFatigueRiskLevel,
   resolveManualPhasePrefill,
   VOLUME_LANDMARKS,
 } from "@/modules/trainingInsights/domain";

@@ -224,21 +224,52 @@ describe("useInsightsTabViewModel", () => {
     unmount();
   });
 
-  it("derives reactive vs proactive recommendation kind and manual trigger visibility", () => {
+  it("derives unified deloadFooterState in strict lifecycle precedence", () => {
     const { vm, unmount } = mountViewModel();
-    expect(vm.fatigueRecommendationKind.value).toBeNull();
-    expect(vm.showManualDeloadTrigger.value).toBe(true);
+    expect(vm.deloadFooterState.value).toBe("normal");
+
+    mockShowPostDeloadTransition.value = true;
+    expect(vm.deloadFooterState.value).toBe("post-deload");
 
     mockDeloadCheckInDue.value = true;
-    expect(vm.fatigueRecommendationKind.value).toBe("proactive");
-    expect(vm.showManualDeloadTrigger.value).toBe(false);
+    expect(vm.deloadFooterState.value).toBe("proactive");
 
     mockFatigueShouldDeload.value = true;
-    expect(vm.fatigueRecommendationKind.value).toBe("reactive");
+    expect(vm.deloadFooterState.value).toBe("reactive");
 
     mockDeloadActive.value = true;
-    expect(vm.fatigueRecommendationKind.value).toBeNull();
-    expect(vm.showManualDeloadTrigger.value).toBe(false);
+    expect(vm.deloadFooterState.value).toBe("active");
+
+    mockIsReadyToComplete.value = true;
+    expect(vm.deloadFooterState.value).toBe("ready");
+
+    mockDeloadActive.value = false;
+    mockIsReadyToComplete.value = false;
+    mockDeloadCheckInDue.value = false;
+    mockFatigueShouldDeload.value = false;
+    mockShowPostDeloadTransition.value = false;
+    expect(vm.deloadFooterState.value).toBe("normal");
+    unmount();
+  });
+
+  it("maps fatigue risk score to unified label, toneClass, and dotClass", () => {
+    const { vm, unmount } = mountViewModel();
+
+    mockFatigueRiskScore.value = 0;
+    expect(vm.fatigueStatus.value.dotClass).toBe("bg-emerald-400");
+    expect(vm.fatigueStatus.value.toneClass).toBe("text-foreground/85");
+
+    mockFatigueRiskScore.value = 2;
+    expect(vm.fatigueStatus.value.dotClass).toBe("bg-orange-400/80");
+    expect(vm.fatigueStatus.value.toneClass).toBe("text-orange-400/80");
+
+    mockFatigueRiskScore.value = 3;
+    expect(vm.fatigueStatus.value.dotClass).toBe("bg-orange-400");
+    expect(vm.fatigueStatus.value.toneClass).toBe("text-orange-400");
+
+    mockFatigueRiskScore.value = 5;
+    expect(vm.fatigueStatus.value.dotClass).toBe("bg-red-400");
+    expect(vm.fatigueStatus.value.toneClass).toBe("text-red-400");
     unmount();
   });
 

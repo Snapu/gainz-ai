@@ -292,7 +292,6 @@ export const en = {
       "Scheduled deload check-in ({weeks}/{threshold} weeks). Reduce fatigue before performance dips.",
     startDeload: "Start Deload",
     snoozeCheckIn: "Feel great (+1 week)",
-    manualTrigger: "Start Deload Week",
     overlayNote: "Deload targets active (~40–50% fewer sets, ~-10% weight, RPE 6.5).",
     viewModeDeload: "Deload",
     viewModeBase: "Base Plan",
@@ -370,21 +369,13 @@ export const en = {
     },
   },
   insights: {
-    readinessTitle: "Readiness & Load",
-    readinessSubtitle: "Weekly fatigue, volume & recovery",
-    activeDeload: "Deload Week Active",
-    deloadRemaining: "{days}d remaining (Ends {date})",
-    deloadAdvised: "Deload Advised",
-    deloadAdvisedDesc: "High systemic fatigue detected across multiple muscle groups.",
+    trainingLoadTitle: "Training Load",
+    trainingLoadSubtitle: "4-week trend & fatigue",
     highLoad: "High Load",
-    fatigueRisk: "Fatigue Risk",
-    acwrLabel: "Load Ratio (ACWR) {value} · {zone}",
-    buildingBaseline: "Building baseline",
-    setsPerWeek: "Sets / Week",
-    tonnage: "Total Load",
-    setsTrend: "Sets Trend",
-    tonnageTrend: "Load Trend",
-    last4Weeks: "Last 4 Weeks",
+    fatigueLabel: "Fatigue",
+    setsLabel: "Sets",
+    weightLabel: "Weight",
+    loadChartEmpty: "Log more sessions to unlock your 4-week trend.",
     muscleWorkloadTitle: "Muscle Workload",
     muscleWorkloadSubtitle: "Weekly sets & recovery per muscle (tap for details)",
     strengthTrendsTitle: "Strength Trends",
@@ -400,32 +391,6 @@ export const en = {
     inactiveDivider: "Inactive (> 4 Weeks)",
     noMuscleTags: "No muscle tags",
     noExerciseStats: "No exercise stats yet. Add more logs.",
-    acwrZones: {
-      noBaseline: {
-        label: "Building baseline",
-        range: "Needs > 1 week of logs",
-        detail: "Log more sessions to unlock your workload ratio (ACWR) and trend.",
-      },
-      low: {
-        label: "Low",
-        range: "< 0.60",
-        detailRecent:
-          "Low relative load — common when switching training phases or reducing volume.",
-        detailRest:
-          "Training load is low relative to your recent baseline. Normal during deload weeks or rest periods.",
-      },
-      optimal: {
-        label: "Optimal",
-        range: "0.60 - 1.30",
-        detail: "Workload is in the productive range for building or maintaining strength.",
-      },
-      elevated: {
-        label: "Elevated",
-        range: "> 1.30",
-        detail:
-          "Acute load is rising quickly vs your baseline. Normal during planned overreach — monitor recovery if unintentional.",
-      },
-    },
     fatigueLevels: {
       low: "Low",
       mild: "Mild",
@@ -436,7 +401,7 @@ export const en = {
       w3: "3 Wks Ago",
       w2: "2 Wks Ago",
       w1: "1 Wk Ago",
-      current: "Past 7 Days",
+      current: "Current",
     },
     statusNote: {
       deloadPaused: "Plateau & drop detection paused during deload.",

@@ -6,6 +6,7 @@ import {
   isFatigueTriggerId,
   MAX_FATIGUE_RISK_SCORE,
   resolveDeloadRecommendationKind,
+  resolveFatigueRiskLevel,
 } from "./fatigueDetection";
 
 function buildMockLogs(
@@ -435,5 +436,15 @@ describe("calculateFatigueInsight", () => {
         false,
       ),
     ).toBeNull();
+  });
+
+  it("maps additive risk scores to qualitative fatigue levels", () => {
+    expect(resolveFatigueRiskLevel(0)).toBe("low");
+    expect(resolveFatigueRiskLevel(1)).toBe("mild");
+    expect(resolveFatigueRiskLevel(2)).toBe("mild");
+    expect(resolveFatigueRiskLevel(3)).toBe("elevated");
+    expect(resolveFatigueRiskLevel(4)).toBe("elevated");
+    expect(resolveFatigueRiskLevel(5)).toBe("high");
+    expect(resolveFatigueRiskLevel(8)).toBe("high");
   });
 });

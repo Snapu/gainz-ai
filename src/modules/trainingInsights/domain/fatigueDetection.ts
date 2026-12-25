@@ -414,6 +414,17 @@ function detectAboveMrvTrigger(options?: FatigueInsightOptions): boolean {
 /** UI recommendation priority derived from domain fatigue state. */
 export type DeloadRecommendationKind = "reactive" | "proactive" | null;
 
+/** Qualitative systemic fatigue tier derived from additive fatigue risk score. */
+export type FatigueRiskLevel = "low" | "mild" | "elevated" | "high";
+
+/** Maps an additive fatigue risk score to its qualitative severity level. */
+export function resolveFatigueRiskLevel(riskScore: number): FatigueRiskLevel {
+  if (riskScore >= 5) return "high";
+  if (riskScore >= 3) return "elevated";
+  if (riskScore >= 1) return "mild";
+  return "low";
+}
+
 /** Determines whether reactive alert, proactive check-in, or no prompt should be surfaced. */
 export function resolveDeloadRecommendationKind(
   fatigue: Pick<FatigueInsight, "shouldDeload" | "deloadCheckIn">,
