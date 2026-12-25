@@ -4,12 +4,22 @@ import { useStepper } from "@vueuse/core";
 import { storeToRefs } from "pinia";
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { useUserProgressStore } from "@/modules/platform/presentation";
 import type { FitnessGoal, FitnessLevel, WorkoutLocation } from "@/modules/profile/presentation";
 import {
   EquipmentSelector,
   useUserProfileStore,
   WIZARD_STEPS,
 } from "@/modules/profile/presentation";
+import {
+  type AvatarGender,
+  AvatarGenderSchema,
+  type AvatarStartBuild,
+  AvatarStartBuildSchema,
+  DEFAULT_AVATAR_PREFERENCE,
+  isRookieAvatarTier,
+  resolveRankAvatarPath,
+} from "@/modules/sharedKernel/presentation";
 import AppHeader from "@/shared/presentation/components/AppHeader.vue";
 import { uiFieldClass } from "@/shared/presentation/components/ui/styles";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
@@ -24,9 +34,43 @@ import { cn } from "@/shared/presentation/lib/utils";
 const router = useRouter();
 const route = useRoute();
 const profileStore = useUserProfileStore();
+const userProgressStore = useUserProgressStore();
 const { userProfile } = storeToRefs(profileStore);
 
+const AVATAR_GENDERS = AvatarGenderSchema.options;
+const AVATAR_START_BUILDS = AvatarStartBuildSchema.options;
+const BASE_URL = import.meta.env.BASE_URL;
+
+const selectedAvatarGender = computed<AvatarGender>({
+  get: () => userProfile.value.avatarGender ?? DEFAULT_AVATAR_PREFERENCE.gender,
+  set: (val) => {
+    if (!val) return;
+    userProfile.value.avatarGender = val;
+  },
+});
+
+const selectedAvatarStartBuild = computed<AvatarStartBuild>({
+  get: () => userProfile.value.avatarStartBuild ?? DEFAULT_AVATAR_PREFERENCE.startBuild,
+  set: (val) => {
+    if (!val) return;
+    userProfile.value.avatarStartBuild = val;
+  },
+});
+
 const isEditMode = computed(() => route.query.mode === "edit");
+
+const isPastRookie = computed<boolean>(
+  () => !isRookieAvatarTier(userProgressStore.userProgress.level),
+);
+const isAvatarBuildLocked = computed<boolean>(() => isEditMode.value && isPastRookie.value);
+
+function getRookiePreviewSrc(build: AvatarStartBuild): string {
+  return resolveRankAvatarPath(
+    "foundation",
+    { gender: selectedAvatarGender.value, startBuild: build },
+    BASE_URL,
+  );
+}
 
 const fitnessGoalOptions: FitnessGoal[] = [
   "build_muscle",
@@ -311,6 +355,59 @@ function skipWizard() {
             <UiNumberField v-model="userProfile.heightCm" :label="t('wizard.steps.stats.heightCm')" :min="50" :max="300" />
             <UiNumberField v-model="userProfile.weightKg" :label="t('wizard.steps.stats.weightKg')" :min="20" :max="300" :step="0.5" />
           </div>
+        </template>
+
+        <!-- Avatar -->
+        <template v-else-if="stepper.isCurrent('avatar')">
+          <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.avatar.heading") }}</h2>
+          <p class="text-muted-foreground mb-4 text-lg">{{ t("wizard.steps.avatar.subtitle") }}</p>
+
+          <UiToggleGroup type="single" v-model="selectedAvatarGender" class="grid grid-cols-2 mb-4">
+            <UiToggleGroupItem
+              v-for="gender in AVATAR_GENDERS"
+              :key="gender"
+              :value="gender"
+              class="justify-center"
+            >
+              {{ t(`wizard.avatarGender.${gender}`) }}
+            </UiToggleGroupItem>
+          </UiToggleGroup>
+
+          <UiToggleGroup
+            type="single"
+            v-model="selectedAvatarStartBuild"
+            class="grid grid-cols-3 gap-3"
+          >
+            <UiToggleGroupItem
+              v-for="build in AVATAR_START_BUILDS"
+              :key="build"
+              :value="build"
+              :disabled="isAvatarBuildLocked"
+              :aria-label="t(`wizard.avatarBuild.${build}`)"
+              class="relative aspect-[3/4] w-full overflow-hidden p-0 border-2 bg-card border-white/10 hover:bg-white/5 hover:border-white/10 focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[state=on]:bg-card data-[state=on]:border-primary data-[state=on]:shadow-sm"
+            >
+              <img
+                :src="getRookiePreviewSrc(build)"
+                alt=""
+                decoding="async"
+                class="w-full h-full object-cover object-top"
+              />
+              <span
+                v-if="selectedAvatarStartBuild === build"
+                aria-hidden="true"
+                class="absolute top-2 right-2 w-5 h-5 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-sm"
+              >
+                <Check class="w-3 h-3" />
+              </span>
+            </UiToggleGroupItem>
+          </UiToggleGroup>
+
+          <p
+            v-if="isAvatarBuildLocked"
+            class="text-xs font-medium text-muted-foreground mt-4 leading-relaxed"
+          >
+            {{ t("wizard.steps.avatar.mergedEditNote") }}
+          </p>
         </template>
 
         <!-- Free Input -->

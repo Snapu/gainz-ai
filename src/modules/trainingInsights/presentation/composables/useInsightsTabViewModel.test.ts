@@ -102,7 +102,7 @@ vi.mock("@/modules/platform/presentation", () => ({
       level: 1,
       title: "Iron Initiate",
       progressPercent: 0,
-      avatar: "/assets/ranks/rank-1.png",
+      avatar: "/assets/ranks/male/rank-1-standard.webp",
       totalXp: 0,
       currentLevelXp: 0,
       targetLevelXp: 100,

@@ -142,6 +142,15 @@ describe("useUserProfileStore", () => {
     expect(store.hasCompletedSetup).toBe(true);
   });
 
+  it("auto-detects setup completion when only avatar preference fields are present", async () => {
+    vi.mocked(migrateFromLocalStorage).mockResolvedValue(ok("no-data"));
+    vi.mocked(loadUserProfile).mockResolvedValue(ok({ avatarGender: "female" }));
+
+    const store = useUserProfileStore();
+    await vi.waitFor(() => expect(store.isLoading).toBe(false));
+    expect(store.hasCompletedSetup).toBe(true);
+  });
+
   it("does not treat non-positive workoutDurationMinutes as completed profile data", async () => {
     vi.mocked(migrateFromLocalStorage).mockResolvedValue(ok("no-data"));
     vi.mocked(loadUserProfile).mockResolvedValue(ok({ workoutDurationMinutes: 0 }));

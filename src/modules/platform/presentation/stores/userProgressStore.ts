@@ -16,7 +16,10 @@ export const useUserProgressStore = defineStore("userProgress", () => {
   ]);
 
   const userProgress = computed<UserProgress>(() => {
-    return calculateUserProgress(allLogs.value, profileStore.userProfile.workoutDaysPerWeek || 3);
+    return calculateUserProgress(allLogs.value, profileStore.userProfile.workoutDaysPerWeek || 3, {
+      gender: profileStore.userProfile.avatarGender,
+      startBuild: profileStore.userProfile.avatarStartBuild,
+    });
   });
 
   return { allLogs, userProgress };

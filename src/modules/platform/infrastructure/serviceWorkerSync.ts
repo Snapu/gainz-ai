@@ -24,6 +24,20 @@ export function shouldQueueSheetsWrite(url: URL): boolean {
   return !pathname.endsWith(":batchUpdate") && !/\/values\/Logs/i.test(pathname);
 }
 
+export function shouldCacheRankAvatar(method: string, url: URL, appOrigin: string): boolean {
+  return method === "GET" && url.origin === appOrigin && url.pathname.startsWith("/assets/ranks/");
+}
+
+export async function evictCacheFifo(
+  cache: { keys(): Promise<readonly Request[]>; delete(request: Request): Promise<boolean> },
+  maxEntries: number,
+): Promise<void> {
+  const keys = await cache.keys();
+  if (keys.length <= maxEntries) return;
+  const staleKeys = keys.slice(0, keys.length - maxEntries);
+  await Promise.all(staleKeys.map((key) => cache.delete(key)));
+}
+
 export async function replaySyncQueue(
   queue: SyncQueueLike,
   options: ReplaySyncQueueOptions = {},

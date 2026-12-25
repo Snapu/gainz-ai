@@ -12,6 +12,7 @@ const replaceMock = vi.fn();
 const backMock = vi.fn();
 const userProfileRef = ref<UserProfile>({});
 const hasCompletedSetupRef = ref(false);
+const userLevelRef = ref(1);
 
 const useTestUserProfileStore = defineStore("userProfile", () => ({
   userProfile: userProfileRef,
@@ -24,6 +25,14 @@ vi.mock("vue-router", () => ({
     push: pushMock,
     replace: replaceMock,
     back: backMock,
+  }),
+}));
+
+vi.mock("@/modules/platform/presentation", () => ({
+  useUserProgressStore: () => ({
+    userProgress: {
+      level: userLevelRef.value,
+    },
   }),
 }));
 
@@ -73,6 +82,7 @@ describe("WizardFlow.vue", () => {
     route.query = {};
     userProfileRef.value = {};
     hasCompletedSetupRef.value = false;
+    userLevelRef.value = 1;
   });
 
   afterEach(() => {
@@ -541,6 +551,109 @@ describe("WizardFlow.vue", () => {
           (btn) => btn.textContent?.trim() === "Done",
         ),
       ).toBeUndefined();
+    });
+  });
+
+  describe("avatar step", () => {
+    it("renders image-only Rookie I build cards without body-type adjectives and preserves lazy defaults", async () => {
+      route.params = { step: "avatar" };
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      // Mounting avatar step must not eagerly mutate userProfile
+      expect(userProfileRef.value.avatarGender).toBeUndefined();
+      expect(userProfileRef.value.avatarStartBuild).toBeUndefined();
+
+      const slimCard = mounted.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Slim"]',
+      );
+      const standardCard = mounted.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Standard"]',
+      );
+      const fullCard = mounted.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Full"]',
+      );
+
+      expect(slimCard).not.toBeNull();
+      expect(standardCard).not.toBeNull();
+      expect(fullCard).not.toBeNull();
+
+      // Visual-only cards must not display visible body-type labels underneath or via img alt fallback
+      expect(slimCard?.textContent?.trim()).toBe("");
+      expect(fullCard?.textContent?.trim()).toBe("");
+      expect(fullCard?.querySelector("img")?.getAttribute("alt")).toBe("");
+
+      // Clicking build card alone sets avatarStartBuild without eagerly mutating avatarGender
+      fullCard?.click();
+      await nextTick();
+      expect(userProfileRef.value.avatarStartBuild).toBe("full");
+      expect(userProfileRef.value.avatarGender).toBeUndefined();
+
+      // Switch gender to Female and verify Rookie I card preview updates
+      findButtonByText(mounted.container, "Female").click();
+      await nextTick();
+      expect(userProfileRef.value.avatarGender).toBe("female");
+      expect(fullCard?.querySelector("img")?.getAttribute("src")).toBe(
+        "/assets/ranks/female/rank-1-full.webp",
+      );
+
+      // Clicking already-selected Female toggle must not deselect to undefined
+      findButtonByText(mounted.container, "Female").click();
+      await nextTick();
+      expect(userProfileRef.value.avatarGender).toBe("female");
+
+      // Clicking already-selected build card must not deselect it
+      fullCard?.click();
+      await nextTick();
+      expect(userProfileRef.value.avatarStartBuild).toBe("full");
+
+      // Continue advances cleanly to 'extra' without skipping it
+      findButtonByText(mounted.container, "Continue").click();
+      await nextTick();
+      expect(replaceMock).toHaveBeenCalledWith(
+        expect.objectContaining({ params: { step: "extra" } }),
+      );
+    });
+
+    it("hides merge note and keeps builds enabled at level 14, then locks builds and shows note at level 15", async () => {
+      route.params = { step: "avatar" };
+      route.query = { mode: "edit" };
+      userLevelRef.value = 14;
+
+      const mountedBelow = mountWizard();
+      unmountWizard = mountedBelow.unmount;
+      await nextTick();
+      expect(mountedBelow.container.textContent).not.toContain(
+        "Starting physique applies during Rookie I–III; Male/Female stays editable.",
+      );
+      expect(
+        mountedBelow.container.querySelector<HTMLButtonElement>('button[aria-label="Full"]')
+          ?.disabled,
+      ).toBe(false);
+      mountedBelow.unmount();
+      unmountWizard = undefined;
+
+      userLevelRef.value = 15;
+      const mountedAt = mountWizard();
+      unmountWizard = mountedAt.unmount;
+      await nextTick();
+
+      expect(mountedAt.container.textContent).toContain(
+        "Starting physique applies during Rookie I–III; Male/Female stays editable.",
+      );
+      expect(
+        mountedAt.container.querySelector<HTMLButtonElement>('button[aria-label="Slim"]')?.disabled,
+      ).toBe(true);
+      expect(
+        mountedAt.container.querySelector<HTMLButtonElement>('button[aria-label="Standard"]')
+          ?.disabled,
+      ).toBe(true);
+      expect(
+        mountedAt.container.querySelector<HTMLButtonElement>('button[aria-label="Full"]')?.disabled,
+      ).toBe(true);
+      expect(findButtonByText(mountedAt.container, "Male").disabled).toBe(false);
+      expect(findButtonByText(mountedAt.container, "Female").disabled).toBe(false);
     });
   });
 });

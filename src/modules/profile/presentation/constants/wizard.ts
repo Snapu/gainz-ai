@@ -6,5 +6,6 @@ export const WIZARD_STEPS = [
   { id: "location", title: "Workout Location" },
   { id: "equipment", title: "Equipment" },
   { id: "stats", title: "Body Stats" },
+  { id: "avatar", title: "Avatar" },
   { id: "extra", title: "Additional Info" },
 ] as const;

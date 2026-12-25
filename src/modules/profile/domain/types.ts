@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-import { parseOptionalNumber } from "@/modules/sharedKernel/domain";
+import {
+  AvatarGenderSchema,
+  AvatarStartBuildSchema,
+  parseOptionalNumber,
+} from "@/modules/sharedKernel/domain";
 import { EquipmentAccessSchema } from "./equipment";
 
 const FitnessGoalSchema = z.enum([
@@ -56,6 +60,16 @@ const optionalEnumSchema = <T extends z.ZodTypeAny>(enumSchema: T) =>
     return val;
   }, enumSchema.optional());
 
+/**
+ * Normalizes whitespace/case and safely degrades unrecognized cells to undefined
+ * so manual spreadsheet edits never fail profile hydration.
+ */
+const tolerantOptionalEnumSchema = <T extends z.ZodTypeAny>(enumSchema: T) =>
+  z.preprocess(
+    (val) => (typeof val === "string" ? val.trim().toLowerCase() : val),
+    enumSchema.optional().catch(undefined),
+  );
+
 export const UserProfileSchema = z.object({
   age: optionalNumberSchema,
   heightCm: optionalNumberSchema,
@@ -66,6 +80,8 @@ export const UserProfileSchema = z.object({
   workoutDurationMinutes: optionalPositiveNumberSchema,
   workoutLocation: optionalEnumSchema(WorkoutLocationSchema),
   equipmentAccess: EquipmentAccessSchema,
+  avatarGender: tolerantOptionalEnumSchema(AvatarGenderSchema),
+  avatarStartBuild: tolerantOptionalEnumSchema(AvatarStartBuildSchema),
   freeUserInput: z.preprocess((val) => (val === "" ? undefined : val), z.string().optional()),
 });
 
