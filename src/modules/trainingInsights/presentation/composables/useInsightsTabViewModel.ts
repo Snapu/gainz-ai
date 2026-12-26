@@ -12,7 +12,9 @@ import {
   normalizeExerciseName,
   resolveDeloadRecommendationKind,
   resolveFatigueRiskLevel,
+  resolveVolumeLandmarks,
   useTrainingInsightsStore,
+  type VolumeLandmarks,
 } from "@/modules/trainingInsights/presentation";
 import { t } from "@/shared/presentation/i18n";
 
@@ -284,9 +286,21 @@ export function useInsightsTabViewModel() {
       .slice(0, 3);
   });
 
+  const resolvedMuscleLandmarks = computed<Partial<Record<MuscleGroup, VolumeLandmarks>>>(() => {
+    const map: Partial<Record<MuscleGroup, VolumeLandmarks>> = {};
+    for (const [group, metric] of Object.entries(metricsStore.metrics)) {
+      if (!metric) continue;
+      const muscle = group as MuscleGroup;
+      if (insights.value.muscleGroups[muscle]) continue;
+      map[muscle] = resolveVolumeLandmarks(muscle, metric);
+    }
+    return map;
+  });
+
   return {
     userProgress,
     insights,
+    resolvedMuscleLandmarks,
     fatigueStatus,
     fatigueWeekRows,
     allExerciseMetrics,

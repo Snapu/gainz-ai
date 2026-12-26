@@ -14,7 +14,7 @@ This glossary establishes the **Ubiquitous Language** for Gainz AI across all Bo
 | **`trainingSummary`**  | Aggregated session stats, weekly training tonnage, and volume rollups.                                                      | `TrainingSummary`, `WeeklySummary`                                                                                                                                                  |
 | **`deload`**           | Fatigue-driven deload lifecycles, volume reduction recommendations, and append-only deload history.                         | `DeloadPhase`, `DeloadStatus`, `DeloadPhaseContext`                                                                                                                                 |
 | **`events`**           | Real-world life and health events affecting training (sickness, travel, injury).                                            | `HealthEvent`, `ScheduleEvent`                                                                                                                                                      |
-| **`profile`**          | Athlete biometrics, lifting experience, equipment access, and API keys.                                                     | `AthleteProfile`, `EquipmentAccess`                                                                                                                                                 |
+| **`profile`**          | Athlete biometrics, lifting experience, equipment access, and API keys.                                                     | `AthleteProfile`, `EquipmentAccess`, `PhysiologicalMetric`                                                                                                                          |
 | **`sharedKernel`**     | Cross-domain domain primitives, muscle group definitions, fatigue triggers, date/time utils, and athlete progression ranks. | `MuscleGroup`, `FatigueTriggerId`, `DateIsoString`, `UserProgress`, `RankTier`, `RankBracket`, `RankAvatar`, `AvatarPreference`                                                     |
 | **`platform`**         | Technical infrastructure adapters: Google Sheets sync, LocalStorage, rest timer, network status.                            | `SheetsClient`, `OfflineQueue`, `RestTimer`                                                                                                                                         |
 | **`auth`**             | Google OAuth authentication, session tokens, and identity state.                                                            | `AuthSession`, `UserIdentity`                                                                                                                                                       |
@@ -43,12 +43,17 @@ Scientific set thresholds per muscle group: landmark tiers (`MEV`/`MAV`/`MRV`) a
 - **`MAV` (Maximum Adaptive Volume)**: The optimal volume range (`mavLow` to `mavHigh`) yielding the greatest hypertrophic gains.
 - **`MRV` (Maximum Recoverable Volume)**: The upper limit of volume from which an athlete can recover. Exceeding MRV results in accumulated systemic fatigue and performance regression.
 - **Landmark States**:
-  - `detraining`: Weekly volume is zero or near zero.
-  - `below_MEV`: Insufficient volume for muscle growth.
-  - `at_MEV`: Maintenance to minimal growth threshold.
-  - `at_MAV`: Optimal hypertrophy corridor.
-  - `approaching_MRV`: High fatigue accumulation; deload approaching.
-  - `above_MRV`: Overreaching / overtraining state requiring immediate deload.
+  - `detraining`: Weekly volume is below maintenance (`< MEV / 2`), risking muscle loss.
+  - `below_MEV`: Maintenance zone (`>= MEV / 2` to `< MEV`): preserves existing muscle without sufficient stimulus for growth.
+  - `at_MEV`: Minimum effective growth threshold (`MEV` to `< mavLow`).
+  - `at_MAV`: Optimal hypertrophy corridor (`mavLow` to `< mavHigh`).
+  - `approaching_MRV`: High fatigue accumulation (`mavHigh` to `< MRV`); deload approaching.
+  - `above_MRV`: Overreaching / overtraining state (`>= MRV`) requiring immediate deload.
+
+### `PhysiologicalMetric`
+
+- **Definition**: Empirically discovered per-muscle personal volume bounds (`personalMAV`, `personalMRV`) stored in `profile` and merged via `resolveVolumeLandmarks` to override population `VolumeLandmarks` defaults.
+- _Avoid_: custom targets, landmark flags, adaptive overrides.
 
 ### `SystemicPhase`
 

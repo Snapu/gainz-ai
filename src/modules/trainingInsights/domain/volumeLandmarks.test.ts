@@ -9,9 +9,11 @@ import {
   calculateMuscleGroupInsights,
   calculateWeeklyVolume,
   classifyLandmark,
+  classifyStaticLandmark,
   getIsoWeekStart,
   isRecovered,
   resolveVolumeLandmarks,
+  VOLUME_LANDMARKS,
 } from "./volumeLandmarks";
 
 describe("Volume Landmarks", () => {
@@ -523,6 +525,46 @@ describe("Volume Landmarks", () => {
 
       expect(withoutOverride.Chest?.landmark).toBe("at_MAV");
       expect(withPersonalMRV.Chest?.landmark).toBe("above_MRV");
+      expect(withPersonalMRV.Chest?.resolvedLandmarks).toEqual({
+        mev: 8,
+        mavLow: 12,
+        mavHigh: 12,
+        mrv: 12,
+      });
+      expect(withPersonalMRV.Chest?.isTrendOverridden).toBe(false);
+    });
+
+    it("classifies static landmarks and flags e1RM trend overrides on MuscleGroupInsight", () => {
+      expect(classifyStaticLandmark(0, VOLUME_LANDMARKS.Quads)).toBe("detraining");
+      expect(classifyStaticLandmark(4, VOLUME_LANDMARKS.Quads)).toBe("below_MEV");
+      expect(classifyStaticLandmark(6, VOLUME_LANDMARKS.Quads)).toBe("at_MEV");
+      expect(classifyStaticLandmark(12, VOLUME_LANDMARKS.Quads)).toBe("at_MAV");
+      expect(classifyStaticLandmark(18, VOLUME_LANDMARKS.Quads)).toBe("approaching_MRV");
+      expect(classifyStaticLandmark(20, VOLUME_LANDMARKS.Quads)).toBe("above_MRV");
+
+      // ~10.5 EWMA sets for Chest is statically at_MEV (mev=8, mavLow=12),
+      // but an improving e1RM trend overrides it to at_MAV.
+      const logs = Array(8)
+        .fill(null)
+        .map(() => createLog("Bench Press", 1));
+      const improvingE1RM = {
+        "Bench Press": {
+          e1rm: 110,
+          trend: [100, 110],
+          trendDates: [baseDate, baseDate],
+          plateau: false,
+          rpeOverloadReady: false,
+          unit: "kg" as const,
+          targetWeightHyp: null,
+          targetWeightStr: null,
+          swapRecommended: false,
+        },
+      };
+
+      const insights = calculateMuscleGroupInsights(logs, baseDate, undefined, improvingE1RM);
+      expect(insights.Chest?.landmark).toBe("at_MAV");
+      expect(insights.Chest?.isTrendOverridden).toBe(true);
+      expect(insights.Chest?.resolvedLandmarks).toEqual(VOLUME_LANDMARKS.Chest);
     });
 
     it("requires 2-session >=4% e1RM drop for dropping and isolates EWMA excludeRanges from isoWeek/frequency/recovery", () => {

@@ -65,6 +65,10 @@ export interface MuscleGroupInsight {
    */
   isoWeekDirectSets: number;
   landmark: VolumeLandmark;
+  /** Resolved effective volume landmarks (with personal MAV/MRV overrides applied). */
+  resolvedLandmarks: VolumeLandmarks;
+  /** True when empirical e1RM trend overrode the static volume landmark zone. */
+  isTrendOverridden: boolean;
   frequencyPerWeek: number;
   hoursSinceLastTrained: number | null;
   recoveryHours: number;
@@ -166,21 +170,24 @@ export function resolveVolumeLandmarks(
 }
 
 /**
- * Classifies weekly set volume into a Volume Landmark tier.
- *
- * Implements the Empirical Override Model:
- * Static tables (Israetel) have low individual predictive validity (Baz-Valle et al., 2022).
- * If empirical performance trend data is available, it completely overrides the static table:
- * - Improving: The athlete is adapting, therefore they are at MAV regardless of set count.
- * - Dropping: The athlete is failing to recover. If volume is high, they are >MRV. If low, they are <MEV.
+ * Classifies weekly set count strictly against resolved static volume landmarks
+ * (without empirical e1RM trend overrides).
  */
-export function classifyLandmark(
+export function classifyStaticLandmark(sets: number, landmarks: VolumeLandmarks): VolumeLandmark {
+  if (sets < landmarks.mev / 2) return "detraining";
+  if (sets >= landmarks.mrv) return "above_MRV";
+  if (sets >= landmarks.mavHigh) return "approaching_MRV";
+  if (sets >= landmarks.mavLow) return "at_MAV";
+  if (sets >= landmarks.mev) return "at_MEV";
+  return "below_MEV";
+}
+
+function classifyLandmarkWithResolved(
   sets: number,
-  muscleGroup: MuscleGroup,
+  landmarks: VolumeLandmarks,
   trendStatus?: "improving" | "plateau" | "dropping" | "stable",
-  personalOverride?: PersonalLandmarkOverride,
 ): VolumeLandmark {
-  const { mev, mavLow, mavHigh, mrv } = resolveVolumeLandmarks(muscleGroup, personalOverride);
+  const { mev, mavLow, mavHigh } = landmarks;
 
   // Absolute floor: If you are doing basically zero volume, you are detraining,
   // regardless of what a lagging 1RM trend says.
@@ -205,12 +212,29 @@ export function classifyLandmark(
     return "at_MAV"; // Adapted, but holding steady
   }
 
-  // Fallback to static population averages
-  if (sets >= mrv) return "above_MRV";
-  if (sets >= mavHigh) return "approaching_MRV";
-  if (sets >= mavLow) return "at_MAV";
-  if (sets >= mev) return "at_MEV";
-  return "below_MEV";
+  return classifyStaticLandmark(sets, landmarks);
+}
+
+/**
+ * Classifies weekly set volume into a Volume Landmark tier.
+ *
+ * Implements the Empirical Override Model:
+ * Static tables (Israetel) have low individual predictive validity (Baz-Valle et al., 2022).
+ * If empirical performance trend data is available, it completely overrides the static table:
+ * - Improving: The athlete is adapting, therefore they are at MAV regardless of set count.
+ * - Dropping: The athlete is failing to recover. If volume is high, they are >MRV. If low, they are <MEV.
+ */
+export function classifyLandmark(
+  sets: number,
+  muscleGroup: MuscleGroup,
+  trendStatus?: "improving" | "plateau" | "dropping" | "stable",
+  personalOverride?: PersonalLandmarkOverride,
+): VolumeLandmark {
+  return classifyLandmarkWithResolved(
+    sets,
+    resolveVolumeLandmarks(muscleGroup, personalOverride),
+    trendStatus,
+  );
 }
 
 /**
@@ -705,12 +729,12 @@ export function calculateMuscleGroupInsights(
     }
 
     // Landmark classification uses the EWMA-smoothed value — stable against jitter.
-    const landmark = classifyLandmark(
-      volume.sets,
+    const resolvedLandmarks = resolveVolumeLandmarks(
       volume.muscleGroup,
-      trendStatus,
       personalMetrics?.[volume.muscleGroup],
     );
+    const staticLandmark = classifyStaticLandmark(volume.sets, resolvedLandmarks);
+    const landmark = classifyLandmarkWithResolved(volume.sets, resolvedLandmarks, trendStatus);
     const recovered = isRecovered(volume.hoursSinceLastTrained, volume.recoveryHours);
 
     result[volume.muscleGroup] = {
@@ -719,6 +743,8 @@ export function calculateMuscleGroupInsights(
       isoWeekSets: Math.round(volume.isoWeekSets * 10) / 10,
       isoWeekDirectSets: Math.round(volume.isoWeekDirectSets * 10) / 10,
       landmark,
+      resolvedLandmarks,
+      isTrendOverridden: landmark !== staticLandmark,
       frequencyPerWeek: volume.frequencyPerWeek,
       hoursSinceLastTrained: volume.hoursSinceLastTrained,
       recoveryHours: volume.recoveryHours,

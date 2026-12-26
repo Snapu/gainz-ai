@@ -34,6 +34,8 @@ const mockMuscleGroups = ref<Record<string, MuscleGroupInsight | undefined>>({
     isoWeekSets: 12,
     isoWeekDirectSets: 12,
     landmark: "at_MAV",
+    resolvedLandmarks: { mev: 8, mavLow: 12, mavHigh: 18, mrv: 22 },
+    isTrendOverridden: false,
     trendStatus: "improving",
     volumeTrend: "up",
     frequencyPerWeek: 2,

@@ -4,22 +4,21 @@ import {
   BarChart2,
   CalendarDays,
   CheckCircle2,
-  Flame,
   Hourglass,
-  Sparkles,
   Timer,
   TrendingDown,
   TrendingUp,
 } from "@lucide/vue";
 import { useScroll, useSwipe } from "@vueuse/core";
 import { computed, onMounted, ref, watch } from "vue";
-import { useMetricsStore } from "@/modules/profile/presentation";
 import {
+  classifyStaticLandmark,
   type MuscleGroup,
   type MuscleGroupInsight,
   RECOVERY_HOURS,
   VOLUME_LANDMARKS,
   type VolumeLandmark,
+  type VolumeLandmarks,
 } from "@/modules/trainingInsights/presentation";
 import { t } from "@/shared/presentation/i18n";
 import UiBadge from "./ui/UiBadge.vue";
@@ -28,53 +27,93 @@ import UiSegmentedControl from "./ui/UiSegmentedControl.vue";
 
 const props = defineProps<{
   muscleGroups: Partial<Record<MuscleGroup, MuscleGroupInsight>>;
+  resolvedLandmarks?: Partial<Record<MuscleGroup, VolumeLandmarks>>;
 }>();
-
-const metricsStore = useMetricsStore();
 
 const BASE = import.meta.env.BASE_URL.endsWith("/")
   ? import.meta.env.BASE_URL.slice(0, -1)
   : import.meta.env.BASE_URL;
 const MUSCLE_MAP_IMAGE_SRC = `${BASE}/assets/muscle/muscle-map-anime.png`;
 
-function getDotColor(landmark?: VolumeLandmark): string {
-  if (!landmark) return "bg-white/30 border-white/50";
-  switch (landmark) {
-    case "detraining":
-      return "bg-zinc-400 border-zinc-200 shadow-[0_0_10px_rgba(161,161,170,1)]";
-    case "below_MEV":
-      return "bg-yellow-500 border-yellow-300 shadow-[0_0_10px_rgba(234,179,8,1)]";
-    case "at_MEV":
-      return "bg-emerald-500 border-emerald-300 shadow-[0_0_10px_rgba(16,185,129,1)]";
-    case "at_MAV":
-      return "bg-cyan-400 border-cyan-200 shadow-[0_0_15px_rgba(34,211,238,1)]";
-    case "approaching_MRV":
-      return "bg-orange-500 border-orange-300 shadow-[0_0_15px_rgba(249,115,22,1)]";
-    case "above_MRV":
-      return "bg-red-500 border-red-300 shadow-[0_0_20px_rgba(239,68,68,1)] animate-pulse";
-    default:
-      return "bg-white/30 border-white/50";
-  }
+interface LandmarkStyle {
+  dot: string;
+  dotPing: string;
+  line: string;
+  badge: "info" | "success" | "warning" | "danger" | "outline" | "surface";
+  barFill: string;
+  barText: string;
 }
 
-function getLineColor(landmark?: VolumeLandmark): string {
-  if (!landmark) return "rgba(255,255,255,0.25)";
-  switch (landmark) {
-    case "detraining":
-      return "#a1a1aa";
-    case "below_MEV":
-      return "#eab308";
-    case "at_MEV":
-      return "#10b981";
-    case "at_MAV":
-      return "#22d3ee";
-    case "approaching_MRV":
-      return "#f97316";
-    case "above_MRV":
-      return "#ef4444";
-    default:
-      return "rgba(255,255,255,0.25)";
+const DEFAULT_LANDMARK_STYLE: LandmarkStyle = {
+  dot: "bg-white/30 border-white/50",
+  dotPing: "bg-white/30",
+  line: "rgba(255,255,255,0.25)",
+  badge: "surface",
+  barFill: "bg-white/40",
+  barText: "text-muted-foreground",
+};
+
+const LANDMARK_STYLES: Record<VolumeLandmark, LandmarkStyle> = {
+  detraining: {
+    dot: "bg-zinc-500 border-zinc-300",
+    dotPing: "bg-zinc-500",
+    line: "rgba(255,255,255,0.45)",
+    badge: "surface",
+    barFill: "bg-white/40",
+    barText: "text-muted-foreground",
+  },
+  below_MEV: {
+    dot: "bg-zinc-300 border-white/70",
+    dotPing: "bg-zinc-300",
+    line: "rgba(255,255,255,0.75)",
+    badge: "outline",
+    barFill: "bg-white/55",
+    barText: "text-foreground",
+  },
+  at_MEV: {
+    dot: "bg-emerald-500 border-emerald-300",
+    dotPing: "bg-emerald-500",
+    line: "#10b981",
+    badge: "success",
+    barFill: "bg-emerald-500",
+    barText: "text-emerald-400",
+  },
+  at_MAV: {
+    dot: "bg-primary border-primary/80",
+    dotPing: "bg-primary",
+    line: "var(--color-primary)",
+    badge: "info",
+    barFill: "bg-primary",
+    barText: "text-primary",
+  },
+  approaching_MRV: {
+    dot: "bg-orange-500 border-orange-300",
+    dotPing: "bg-orange-500",
+    line: "#f97316",
+    badge: "warning",
+    barFill: "bg-orange-500",
+    barText: "text-orange-400",
+  },
+  above_MRV: {
+    dot: "bg-red-500 border-red-300 animate-pulse",
+    dotPing: "bg-red-500",
+    line: "#ef4444",
+    badge: "danger",
+    barFill: "bg-red-500",
+    barText: "text-red-400",
+  },
+};
+
+function getLandmarkStyle(landmark?: VolumeLandmark): LandmarkStyle {
+  return landmark ? LANDMARK_STYLES[landmark] : DEFAULT_LANDMARK_STYLE;
+}
+
+function formatRecoveryElapsed(hours: number): string {
+  const roundedHours = Math.round(hours);
+  if (roundedHours >= 48) {
+    return t("relativeTime.daysAgo", { count: Math.round(hours / 24) });
   }
+  return t("muscles.hoursElapsed", { hours: roundedHours });
 }
 
 function getLandmarkLabel(landmark?: VolumeLandmark): string {
@@ -186,41 +225,60 @@ const selectedDetail = computed(() => {
   if (!selectedMuscle.value) return null;
   const name = selectedMuscle.value;
   const status = props.muscleGroups[name];
-  const targets = VOLUME_LANDMARKS[name];
-  const metric = metricsStore.metrics[name];
+  const rawTargets =
+    status?.resolvedLandmarks ?? props.resolvedLandmarks?.[name] ?? VOLUME_LANDMARKS[name];
   const recoveryHours = status?.recoveryHours ?? RECOVERY_HOURS[name];
-  const maxDisplay = targets.mrv * 1.15;
   const sets = status?.sets ?? 0;
+  const isoWeekSets = status?.isoWeekSets ?? 0;
+  const roundedIsoWeekSets = Math.round(isoWeekSets);
+  const roundedRollingSets = Math.round(sets);
+  const isTrendOverridden = status?.isTrendOverridden ?? false;
 
-  const personalMAVPct = metric?.personalMAV
-    ? Math.min((metric.personalMAV / maxDisplay) * 100, 100)
-    : null;
-  const personalMRVPct = metric?.personalMRV
-    ? Math.min((metric.personalMRV / maxDisplay) * 100, 100)
-    : null;
+  const targets: VolumeLandmarks = {
+    mev: Math.round(rawTargets.mev),
+    mavLow: Math.round(rawTargets.mavLow),
+    mavHigh: Math.round(rawTargets.mavHigh),
+    mrv: Math.round(rawTargets.mrv),
+  };
+  const maxDisplay = targets.mrv * 1.15;
+  const staticBarLandmark = classifyStaticLandmark(roundedIsoWeekSets, targets);
+
+  const mavLabel =
+    targets.mavLow === targets.mavHigh
+      ? t("muscles.mavSingle", { value: targets.mavLow })
+      : t("muscles.mav", { low: targets.mavLow, high: targets.mavHigh });
+
+  let volumeContextNote: string | null = null;
+  if (roundedRollingSets !== roundedIsoWeekSets) {
+    volumeContextNote = isTrendOverridden
+      ? t("muscles.rollingTrendWithStrength", { sets: roundedRollingSets })
+      : t("muscles.rollingTrend", { sets: roundedRollingSets });
+  } else if (isTrendOverridden) {
+    volumeContextNote = t("muscles.strengthTrendBasis");
+  }
 
   return {
     name,
     landmark: status?.landmark,
     sets,
-    isoWeekSets: status?.isoWeekSets ?? 0,
+    isoWeekSets,
+    roundedIsoWeekSets,
+    staticBarLandmark,
+    volumeContextNote,
+    mavLabel,
     frequencyPerWeek: status?.frequencyPerWeek ?? 0,
     hoursSinceLastTrained: status?.hoursSinceLastTrained ?? null,
     recoveryReady: status?.recoveryReady ?? true,
     targets,
     recoveryHours,
-    flags: {
-      personalMAV: metric?.personalMAV ?? null,
-      personalMRV: metric?.personalMRV ?? null,
-      personalMAVPct,
-      personalMRVPct,
-    },
     bar: {
       mevPct: (targets.mev / maxDisplay) * 100,
       mavLowPct: (targets.mavLow / maxDisplay) * 100,
       mavHighPct: (targets.mavHigh / maxDisplay) * 100,
       mrvPct: (targets.mrv / maxDisplay) * 100,
-      currentPct: Math.min(((status?.isoWeekSets ?? 0) / maxDisplay) * 100, 100),
+      currentPct: Math.min((roundedIsoWeekSets / maxDisplay) * 100, 100),
+      crossedMev: roundedIsoWeekSets >= targets.mev,
+      crossedMrv: roundedIsoWeekSets >= targets.mrv,
     },
   };
 });
@@ -338,7 +396,7 @@ useSwipe(mapContainerRef, {
              :y1="muscle.node.dot.y" 
              :x2="muscle.node.dot.x >= 50 ? 100 : 0" 
              :y2="muscle.node.anchorY" 
-             :stroke="getLineColor(muscle.status?.landmark)" 
+             :stroke="getLandmarkStyle(muscle.status?.landmark).line" 
              stroke-width="0.15" 
              stroke-dasharray="1.5, 2.5"
              class="opacity-60"
@@ -358,13 +416,13 @@ useSwipe(mapContainerRef, {
              <div
                class="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full border transition-all duration-300"
                :class="[
-                 getDotColor(muscle.status?.landmark),
+                 getLandmarkStyle(muscle.status?.landmark).dot,
                  selectedMuscle === muscle.name ? 'scale-[2.2]' : ''
                ]"
              >
                <span
                  class="absolute inset-0 rounded-full animate-ping opacity-60"
-                 :class="getDotColor(muscle.status?.landmark).split(' ')[0]"
+                 :class="getLandmarkStyle(muscle.status?.landmark).dotPing"
                ></span>
              </div>
            </div>
@@ -389,7 +447,7 @@ useSwipe(mapContainerRef, {
                 <Hourglass v-if="muscle.status && !muscle.status.recoveryReady" class="w-3 h-3 text-orange-400 drop-shadow-md" />
               </div>
 
-              <div class="flex items-center gap-1 mt-[2px]" :style="{ color: getLineColor(muscle.status?.landmark) }">
+              <div class="flex items-center gap-1 mt-[2px]" :style="{ color: getLandmarkStyle(muscle.status?.landmark).line }">
                 <span class="text-xs sm:text-sm tabular-nums font-bold whitespace-nowrap opacity-90">
                   {{ muscle.status?.isoWeekSets != null ? muscle.status.isoWeekSets.toFixed(0) : '0' }}<span class="text-xs font-semibold opacity-60 ml-1">{{ t("common.setsPerWeek") }}</span>
                 </span>
@@ -415,10 +473,7 @@ useSwipe(mapContainerRef, {
         :contentStyle="sheetStyle"
       >
         <template #header-actions>
-          <UiBadge 
-            v-if="selectedDetail"
-            :variant="selectedDetail.landmark === 'at_MAV' ? 'info' : selectedDetail.landmark === 'approaching_MRV' ? 'warning' : selectedDetail.landmark === 'above_MRV' ? 'danger' : 'surface'"
-          >
+          <UiBadge v-if="selectedDetail" :variant="getLandmarkStyle(selectedDetail.landmark).badge">
             {{ getLandmarkLabel(selectedDetail.landmark) }}
           </UiBadge>
         </template>
@@ -431,50 +486,75 @@ useSwipe(mapContainerRef, {
                 <BarChart2 class="w-4 h-4 text-muted-foreground/70" />
                 <span>{{ t("muscles.volume") }}</span>
               </div>
-              <span class="text-xs font-bold tabular-nums" :style="{ color: getLineColor(selectedDetail.landmark) }">
-                {{ selectedDetail.isoWeekSets.toFixed(0) }} {{ t("common.setsPerWeek") }}
+              <span
+                class="text-xs font-bold tabular-nums"
+                :class="getLandmarkStyle(selectedDetail.staticBarLandmark).barText"
+              >
+                {{
+                  t(
+                    "muscles.setsThisWeek",
+                    { count: selectedDetail.roundedIsoWeekSets },
+                    selectedDetail.roundedIsoWeekSets,
+                  )
+                }}
               </span>
             </div>
 
-            <!-- Segmented Volume Bar -->
-            <div class="relative h-2 rounded-full overflow-hidden flex bg-white/5 border border-white/5">
-              <!-- Zone: below MEV -->
-              <div class="h-full bg-white/10" :style="{ width: selectedDetail.bar.mevPct + '%' }"></div>
-              <!-- Zone: MEV → mavLow (Maintenance/Minimum) -->
-              <div class="h-full bg-emerald-500/30 shadow-[inset_0_0_8px_rgba(16,185,129,0.4)] border-r border-emerald-500/20" :style="{ width: (selectedDetail.bar.mavLowPct - selectedDetail.bar.mevPct) + '%' }"></div>
-              <!-- Zone: MAV range (optimal/build) -->
-              <div class="h-full bg-cyan-400/30 shadow-[inset_0_0_8px_rgba(34,211,238,0.4)] border-r border-cyan-400/20" :style="{ width: (selectedDetail.bar.mavHighPct - selectedDetail.bar.mavLowPct) + '%' }"></div>
-              <!-- Zone: approaching MRV -->
-              <div class="h-full bg-orange-400/30 shadow-[inset_0_0_8px_rgba(251,146,60,0.4)] border-r border-orange-400/20" :style="{ width: (selectedDetail.bar.mrvPct - selectedDetail.bar.mavHighPct) + '%' }"></div>
-              <!-- Zone: above MRV -->
-              <div class="h-full bg-red-500/30 shadow-[inset_0_0_8px_rgba(239,68,68,0.4)]" :style="{ width: (100 - selectedDetail.bar.mrvPct) + '%' }"></div>
-              
-              <!-- Personal Growth Zone Illumination -->
-              <div v-if="selectedDetail.flags.personalMAVPct !== null" class="absolute top-0 bottom-0 bg-cyan-400/20 shadow-[inset_0_0_10px_rgba(34,211,238,0.6)] z-[5]" :style="{ left: selectedDetail.flags.personalMAVPct + '%', right: (100 - (selectedDetail.flags.personalMRVPct ?? 100)) + '%' }"></div>
-              
-              <!-- Current position needle -->
+            <!-- Weekly Volume Progress Bar -->
+            <div class="relative h-2.5 rounded-full overflow-hidden bg-white/5 border border-white/5">
+              <!-- Highlighted optimal corridor (MAV low -> high) -->
               <div
-                class="absolute top-0 h-full w-0.5 bg-white shadow-[0_0_5px_rgba(255,255,255,1)] transition-all duration-300 z-30"
-                :style="{ left: selectedDetail.bar.currentPct + '%' }"
+                class="absolute inset-y-0 bg-primary/15 border-x border-primary/30"
+                :style="{
+                  left: selectedDetail.bar.mavLowPct + '%',
+                  width: Math.max(selectedDetail.bar.mavHighPct - selectedDetail.bar.mavLowPct, 1) + '%',
+                }"
               ></div>
-              
-              <!-- Personal MAV Flag -->
-              <div v-if="selectedDetail.flags.personalMAVPct !== null" class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-20 pointer-events-none" :style="{ left: selectedDetail.flags.personalMAVPct + '%' }">
-                <Sparkles class="w-3.5 h-3.5 text-cyan-400 drop-shadow-[0_0_4px_rgba(34,211,238,0.8)] fill-cyan-400/20" />
-              </div>
-              
-              <!-- Personal MRV Flag -->
-              <div v-if="selectedDetail.flags.personalMRVPct !== null" class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-20 pointer-events-none" :style="{ left: selectedDetail.flags.personalMRVPct + '%' }">
-                <Flame class="w-3.5 h-3.5 text-red-500 drop-shadow-[0_0_4px_rgba(239,68,68,0.8)] animate-pulse fill-red-500/20" />
-              </div>
+
+              <!-- Filled weekly sets progress -->
+              <div
+                v-if="selectedDetail.roundedIsoWeekSets > 0"
+                data-testid="muscle-volume-fill"
+                class="absolute inset-y-0 left-0 rounded-full transition-all duration-300 z-10"
+                :class="getLandmarkStyle(selectedDetail.staticBarLandmark).barFill"
+                :style="{ width: Math.max(selectedDetail.bar.currentPct, 3) + '%' }"
+              ></div>
+
+              <!-- Proportion tick: Min (kept above fill so threshold stays readable) -->
+              <div
+                class="absolute inset-y-0 w-px z-20"
+                :class="selectedDetail.bar.crossedMev ? 'bg-background/70' : 'bg-white/25'"
+                :style="{ left: selectedDetail.bar.mevPct + '%' }"
+              ></div>
+
+              <!-- Proportion tick: Limit (kept above fill so MRV overshoot stays readable) -->
+              <div
+                class="absolute inset-y-0 w-px z-20"
+                :class="selectedDetail.bar.crossedMrv ? 'bg-background/80' : 'bg-red-400/60'"
+                :style="{ left: selectedDetail.bar.mrvPct + '%' }"
+              ></div>
             </div>
 
-            <!-- Bar axis labels -->
-            <div class="relative h-4 text-micro tabular-nums select-none mt-2">
-              <span class="absolute -translate-x-1/2 text-emerald-400/60 whitespace-nowrap" :style="{ left: selectedDetail.bar.mevPct + '%' }">{{ t("muscles.mev", { value: selectedDetail.targets.mev }) }}</span>
-              <span class="absolute -translate-x-1/2 text-cyan-400/60 whitespace-nowrap" :style="{ left: ((selectedDetail.bar.mavLowPct + selectedDetail.bar.mavHighPct) / 2) + '%' }">{{ t("muscles.mav", { low: selectedDetail.targets.mavLow, high: selectedDetail.targets.mavHigh }) }}</span>
-              <span class="absolute -translate-x-1/2 text-red-400/60 whitespace-nowrap" :style="{ left: selectedDetail.bar.mrvPct + '%' }">{{ t("muscles.mrv", { value: selectedDetail.targets.mrv }) }}</span>
+            <!-- Non-overlapping 3-column axis labels -->
+            <div class="grid grid-cols-3 gap-2 text-micro tabular-nums select-none">
+              <span class="text-left text-muted-foreground">
+                {{ t("muscles.mev", { value: selectedDetail.targets.mev }) }}
+              </span>
+              <span class="text-center text-primary/80">
+                {{ selectedDetail.mavLabel }}
+              </span>
+              <span class="text-right text-red-400/80">
+                {{ t("muscles.mrv", { value: selectedDetail.targets.mrv }) }}
+              </span>
             </div>
+
+            <!-- Quiet rolling-trend / strength-trend context note -->
+            <p
+              v-if="selectedDetail.volumeContextNote"
+              class="text-xs font-medium text-muted-foreground"
+            >
+              {{ selectedDetail.volumeContextNote }}
+            </p>
           </div>
 
           <!-- Recovery Section -->
@@ -498,18 +578,18 @@ useSwipe(mapContainerRef, {
                   :style="{ width: Math.min(100, (selectedDetail.hoursSinceLastTrained / selectedDetail.recoveryHours) * 100) + '%' }"
                 ></div>
               </div>
-              <div class="flex justify-between text-xs text-muted-foreground/60 tabular-nums mt-1">
+              <div class="flex justify-between text-xs font-medium text-muted-foreground/60 tabular-nums mt-1">
                 <template v-if="!selectedDetail.recoveryReady">
                   <span class="text-orange-400/80">{{ t("muscles.hoursRemaining", { hours: Math.max(0, Math.round(selectedDetail.recoveryHours - selectedDetail.hoursSinceLastTrained)) }) }}</span>
                   <span>{{ t("muscles.hoursTarget", { hours: Math.round(selectedDetail.recoveryHours) }) }}</span>
                 </template>
                 <template v-else>
                   <span class="text-emerald-400/80">{{ t("muscles.recovered") }}</span>
-                  <span>{{ t("muscles.hoursElapsed", { hours: Math.round(selectedDetail.hoursSinceLastTrained) }) }}</span>
+                  <span>{{ formatRecoveryElapsed(selectedDetail.hoursSinceLastTrained) }}</span>
                 </template>
               </div>
             </template>
-            <p v-else class="text-xs text-muted-foreground/40 italic">{{ t("muscles.notTrainedRecently") }}</p>
+            <p v-else class="text-xs font-medium text-muted-foreground/40 italic">{{ t("muscles.notTrainedRecently") }}</p>
           </div>
 
           <!-- Frequency Row -->

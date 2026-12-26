@@ -8,6 +8,7 @@ import {
   resolveDeloadRecommendationKind,
   resolveFatigueRiskLevel,
 } from "./fatigueDetection";
+import { VOLUME_LANDMARKS } from "./volumeLandmarks";
 
 function buildMockLogs(
   weeklySets: number[],
@@ -282,6 +283,8 @@ describe("calculateFatigueInsight", () => {
         isoWeekSets: 16,
         isoWeekDirectSets: 16,
         landmark: "above_MRV" as const,
+        resolvedLandmarks: VOLUME_LANDMARKS.Chest,
+        isTrendOverridden: false,
         volumeTrend: "up" as const,
         frequencyPerWeek: 3,
         hoursSinceLastTrained: 48,
@@ -294,6 +297,8 @@ describe("calculateFatigueInsight", () => {
         isoWeekSets: 15,
         isoWeekDirectSets: 15,
         landmark: "above_MRV" as const,
+        resolvedLandmarks: VOLUME_LANDMARKS.Quads,
+        isTrendOverridden: false,
         volumeTrend: "up" as const,
         frequencyPerWeek: 2,
         hoursSinceLastTrained: 72,

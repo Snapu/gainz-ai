@@ -17,6 +17,7 @@ import { formatMediumDate, formatNumber } from "@/shared/presentation/i18n/forma
 const {
   userProgress,
   insights,
+  resolvedMuscleLandmarks,
   fatigueStatus,
   fatigueWeekRows,
   allExerciseMetrics,
@@ -275,7 +276,10 @@ const isEndDeloadSheetOpen = ref(false);
       <!-- ── Section: Muscle Groups ── -->
       <section class="w-full">
         <UiCard class="p-4 overflow-visible">
-          <MuscleActivationMap :muscle-groups="insights.muscleGroups" />
+          <MuscleActivationMap
+            :muscle-groups="insights.muscleGroups"
+            :resolved-landmarks="resolvedMuscleLandmarks"
+          />
         </UiCard>
       </section>
 

@@ -8,8 +8,10 @@ export type {
   MuscleGroupInsight,
   ProjectDeloadWorkoutOptions,
   VolumeLandmark,
+  VolumeLandmarks,
 } from "@/modules/trainingInsights/domain";
 export {
+  classifyStaticLandmark,
   getMuscleActivation,
   isBilateralDumbbellExercise,
   normalizeExerciseName,
@@ -17,5 +19,6 @@ export {
   resolveDeloadRecommendationKind,
   resolveFatigueRiskLevel,
   resolveManualPhasePrefill,
+  resolveVolumeLandmarks,
   VOLUME_LANDMARKS,
 } from "@/modules/trainingInsights/domain";

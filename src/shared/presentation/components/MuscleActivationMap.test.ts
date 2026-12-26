@@ -1,7 +1,11 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp, defineComponent, h, nextTick } from "vue";
-import type { MuscleGroup, MuscleGroupInsight } from "@/modules/trainingInsights/presentation";
+import type {
+  MuscleGroup,
+  MuscleGroupInsight,
+  VolumeLandmarks,
+} from "@/modules/trainingInsights/presentation";
 import MuscleActivationMap from "./MuscleActivationMap.vue";
 
 function createTouch(target: Element, identifier: number, x: number, y: number): Touch {
@@ -70,7 +74,20 @@ function getMapContainer(container: HTMLElement): HTMLElement {
   return el;
 }
 
-function mountMap(muscleGroups: Partial<Record<MuscleGroup, MuscleGroupInsight>> = {}) {
+function clickMuscle(container: HTMLElement, label: string): void {
+  const muscleSpan = Array.from(container.querySelectorAll("span")).find(
+    (el) => el.textContent?.trim() === label,
+  );
+  if (!muscleSpan) {
+    throw new Error(`${label} label not found`);
+  }
+  muscleSpan.click();
+}
+
+function mountMap(
+  muscleGroups: Partial<Record<MuscleGroup, MuscleGroupInsight>> = {},
+  resolvedLandmarks?: Partial<Record<MuscleGroup, VolumeLandmarks>>,
+) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const container = document.createElement("div");
@@ -78,7 +95,7 @@ function mountMap(muscleGroups: Partial<Record<MuscleGroup, MuscleGroupInsight>>
 
   const Host = defineComponent({
     setup() {
-      return () => h(MuscleActivationMap, { muscleGroups });
+      return () => h(MuscleActivationMap, { muscleGroups, resolvedLandmarks });
     },
   });
 
@@ -176,11 +193,7 @@ describe("MuscleActivationMap.vue", () => {
     const mapContainer = getMapContainer(mounted.container);
 
     // Click the Chest callout label to select it
-    const chestLabel = Array.from(mounted.container.querySelectorAll("span")).find(
-      (el) => el.textContent?.trim() === "Chest",
-    );
-    if (!chestLabel) throw new Error("Chest label not found");
-    chestLabel.click();
+    clickMuscle(mounted.container, "Chest");
     await nextTick();
 
     // Selected muscle dims unselected callouts (opacity-40)
@@ -194,11 +207,7 @@ describe("MuscleActivationMap.vue", () => {
     expect(mounted.container.querySelector(".opacity-40")).toBeNull();
 
     // Select Lats, then switch back via segmented control button
-    const latsLabel = Array.from(mounted.container.querySelectorAll("span")).find(
-      (el) => el.textContent?.trim() === "Lats",
-    );
-    if (!latsLabel) throw new Error("Lats label not found");
-    latsLabel.click();
+    clickMuscle(mounted.container, "Lats");
     await nextTick();
     expect(mounted.container.querySelector(".opacity-40")).not.toBeNull();
 
@@ -211,5 +220,132 @@ describe("MuscleActivationMap.vue", () => {
 
     expect(mounted.container.textContent).toContain("Chest");
     expect(mounted.container.querySelector(".opacity-40")).toBeNull();
+  });
+
+  it("renders simplified volume labels, weekly set count, rolling trend context, and day-formatted recovery in the detail sheet", async () => {
+    const mounted = mountMap({
+      Quads: {
+        sets: 11.4,
+        directSets: 11.4,
+        isoWeekSets: 2,
+        isoWeekDirectSets: 2,
+        landmark: "at_MAV",
+        resolvedLandmarks: { mev: 6, mavLow: 12, mavHigh: 16, mrv: 18 },
+        isTrendOverridden: true,
+        frequencyPerWeek: 1,
+        hoursSinceLastTrained: 228,
+        recoveryHours: 72,
+        recoveryReady: true,
+        volumeTrend: "flat",
+      },
+    });
+    unmountMap = mounted.unmount;
+    await nextTick();
+
+    clickMuscle(mounted.container, "Quads");
+    await nextTick();
+
+    // UiBottomSheet teleports content into document.body
+    const bodyText = document.body.textContent ?? "";
+    expect(bodyText).toContain("2 sets");
+    expect(bodyText).not.toContain("MEV");
+    expect(bodyText).not.toContain("MAV");
+    expect(bodyText).not.toContain("MRV");
+    expect(bodyText).toContain("Min 6");
+    expect(bodyText).toContain("Optimal 12–16");
+    expect(bodyText).toContain("Limit 18");
+    expect(bodyText).toContain("Rolling trend: ~11 sets/wk · incl. strength trend");
+    expect(bodyText).toContain("10d ago");
+    expect(bodyText).not.toContain("228h ago");
+  });
+
+  it("hides the rolling trend context note when weekly sets match smoothed sets without a trend override", async () => {
+    const mounted = mountMap({
+      Chest: {
+        sets: 12.2,
+        directSets: 12.2,
+        isoWeekSets: 12,
+        isoWeekDirectSets: 12,
+        landmark: "at_MAV",
+        resolvedLandmarks: { mev: 8, mavLow: 12, mavHigh: 18, mrv: 22 },
+        isTrendOverridden: false,
+        frequencyPerWeek: 2,
+        hoursSinceLastTrained: 30,
+        recoveryHours: 48,
+        recoveryReady: false,
+        volumeTrend: "up",
+      },
+    });
+    unmountMap = mounted.unmount;
+    await nextTick();
+
+    clickMuscle(mounted.container, "Chest");
+    await nextTick();
+
+    const bodyText = document.body.textContent ?? "";
+    expect(bodyText).toContain("12 sets");
+    expect(bodyText).not.toContain("Rolling trend");
+    expect(bodyText).not.toContain("strength trend");
+    expect(bodyText).toContain("18h remaining");
+  });
+
+  it("keeps displayed rounding, fill visibility, and bar color consistent at fractional boundaries and preserves resolved landmarks for untrained muscles", async () => {
+    const mounted = mountMap(
+      {
+        Biceps: {
+          sets: 0.3,
+          directSets: 0,
+          isoWeekSets: 0.3,
+          isoWeekDirectSets: 0,
+          landmark: "detraining",
+          resolvedLandmarks: { mev: 4, mavLow: 8, mavHigh: 18, mrv: 24 },
+          isTrendOverridden: false,
+          frequencyPerWeek: 1,
+          hoursSinceLastTrained: 12,
+          recoveryHours: 48,
+          recoveryReady: false,
+          volumeTrend: "flat",
+        },
+        Chest: {
+          sets: 11.5,
+          directSets: 11.5,
+          isoWeekSets: 11.5,
+          isoWeekDirectSets: 11.5,
+          landmark: "at_MEV",
+          resolvedLandmarks: { mev: 8, mavLow: 12, mavHigh: 18, mrv: 22 },
+          isTrendOverridden: false,
+          frequencyPerWeek: 2,
+          hoursSinceLastTrained: 24,
+          recoveryHours: 48,
+          recoveryReady: false,
+          volumeTrend: "up",
+        },
+      },
+      {
+        Quads: { mev: 6, mavLow: 12, mavHigh: 15, mrv: 17 },
+      },
+    );
+    unmountMap = mounted.unmount;
+    await nextTick();
+
+    // 0.3 rounds to 0 sets -> no volume progress fill bar
+    clickMuscle(mounted.container, "Biceps");
+    await nextTick();
+    expect(document.body.textContent).toContain("0 sets");
+    expect(document.body.querySelector("[data-testid='muscle-volume-fill']")).toBeNull();
+
+    // 11.5 rounds to 12 sets (Chest mavLow=12) -> fill uses primary (at_MAV) matching displayed 12
+    clickMuscle(mounted.container, "Chest");
+    await nextTick();
+    expect(document.body.textContent).toContain("12 sets");
+    expect(document.body.querySelector("[data-testid='muscle-volume-fill']")?.className).toContain(
+      "bg-primary",
+    );
+
+    // Untrained Quads still show resolved personal landmarks from prop
+    clickMuscle(mounted.container, "Quads");
+    await nextTick();
+    expect(document.body.textContent).toContain("Optimal 12–15");
+    expect(document.body.textContent).toContain("Limit 17");
   });
 });
