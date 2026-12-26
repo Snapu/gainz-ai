@@ -107,11 +107,15 @@ describe("MuscleActivationMap.vue", () => {
     unmountMap = undefined;
   });
 
-  it("renders anterior view by default with anterior muscles", async () => {
+  it("renders section header, compact front/back toggle, and anterior muscles by default", async () => {
     const mounted = mountMap();
     unmountMap = mounted.unmount;
     await nextTick();
 
+    expect(mounted.container.textContent).toContain("Muscle Groups");
+    expect(mounted.container.textContent).toContain("This week · tap for details");
+    expect(mounted.container.textContent).toContain("Front");
+    expect(mounted.container.textContent).toContain("Back");
     expect(mounted.container.textContent).toContain("Chest");
     expect(mounted.container.textContent).toContain("Abs");
     expect(mounted.container.textContent).not.toContain("Lats");

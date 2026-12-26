@@ -286,11 +286,17 @@ useSwipe(mapContainerRef, {
 </script>
 
 <template>
-  <div class="flex flex-col w-full max-w-[400px] mx-auto select-none overflow-visible">
-    
-    <!-- Toggle -->
-    <div class="flex justify-center mb-2 z-40 relative px-4">
-      <div class="w-full max-w-[240px]">
+  <div class="flex flex-col w-full select-none overflow-visible">
+
+    <!-- Header & Compact Front/Back Toggle -->
+    <div class="flex items-start justify-between gap-3 mb-3 z-40 relative">
+      <div class="min-w-0">
+        <h3 class="text-sm font-bold text-foreground">{{ t("insights.muscleGroupsTitle") }}</h3>
+        <p class="text-xs font-medium text-muted-foreground mt-0.5">
+          {{ t("insights.muscleGroupsSubtitle") }}
+        </p>
+      </div>
+      <div class="shrink-0">
         <UiSegmentedControl
           :options="viewOptions"
           v-model="currentViewIndex"
@@ -299,7 +305,7 @@ useSwipe(mapContainerRef, {
       </div>
     </div>
 
-    <div ref="mapContainerRef" class="relative w-full aspect-[1/1.85] min-h-[480px] overflow-hidden rounded-xl touch-pan-y">
+    <div ref="mapContainerRef" class="relative w-full max-w-[400px] mx-auto aspect-[1/1.85] min-h-[480px] overflow-hidden rounded-xl touch-pan-y">
       <div class="absolute inset-0 w-full h-full">
 
           <!-- IMAGE LAYER (Screen blended on the stacking context root to drop the black background) -->

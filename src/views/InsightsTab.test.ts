@@ -95,7 +95,7 @@ function mountInsightsTab() {
   return { container, unmount: () => app.unmount() };
 }
 
-describe("InsightsTab training load card", () => {
+describe("InsightsTab training load section", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setLocale("de");

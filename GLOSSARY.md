@@ -37,7 +37,7 @@ This glossary establishes the **Ubiquitous Language** for Gainz AI across all Bo
 
 ### `VolumeLandmarks` (Dr. Mike Israetel Hypertrophy Model)
 
-Scientific set thresholds per muscle group over a rolling weekly window:
+Scientific set thresholds per muscle group: landmark tiers (`MEV`/`MAV`/`MRV`) are classified against **EWMA-smoothed effective weekly sets** (`sets`, stable against schedule shifts) with empirical `e1RM` trend overrides, while the muscle activation map displays current Mon–Sun calendar-week effective sets (`isoWeekSets`).
 
 - **`MEV` (Minimum Effective Volume)**: The minimum weekly direct/effective sets required to stimulate muscle hypertrophy.
 - **`MAV` (Maximum Adaptive Volume)**: The optimal volume range (`mavLow` to `mavHigh`) yielding the greatest hypertrophic gains.
