@@ -1,4 +1,8 @@
-import { getLocalDayIndex, VALID_MUSCLE_GROUPS } from "@/modules/sharedKernel/domain";
+import {
+  computePersonalLandmarkBounds,
+  getLocalDayIndex,
+  VALID_MUSCLE_GROUPS,
+} from "@/modules/sharedKernel/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import type { DeloadExcludeRange } from "./deloadPhase";
 import type { ExerciseE1RM } from "./e1rm";
@@ -23,6 +27,7 @@ export interface VolumeLandmarks {
 export interface PersonalLandmarkOverride {
   personalMAV?: number;
   personalMRV?: number;
+  lastUpdated?: string;
 }
 
 export type MuscleActivationResolver = (exerciseName: string) => MuscleActivation | null;
@@ -132,41 +137,78 @@ export const RECOVERY_HOURS: Record<MuscleGroup, number> = {
   Glutes: 72,
 };
 
+const MS_PER_DAY = 86_400_000;
+const PERSONAL_STALENESS_DECAY_START_DAYS = 90;
+const PERSONAL_STALENESS_EXPIRE_DAYS = 180;
+
+function parsePositiveFinite(value?: number): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function resolveFreshnessWeight(lastUpdated?: string, referenceDate?: Date): number {
+  if (!lastUpdated || !referenceDate) return 1;
+  const refMs = referenceDate.getTime();
+  const updatedMs = Date.parse(lastUpdated);
+  if (!Number.isFinite(refMs) || !Number.isFinite(updatedMs)) return 1;
+  const ageDays = (refMs - updatedMs) / MS_PER_DAY;
+  if (ageDays < 0) return 0;
+  if (ageDays <= PERSONAL_STALENESS_DECAY_START_DAYS) return 1;
+  if (ageDays >= PERSONAL_STALENESS_EXPIRE_DAYS) return 0;
+  return (
+    (PERSONAL_STALENESS_EXPIRE_DAYS - ageDays) /
+    (PERSONAL_STALENESS_EXPIRE_DAYS - PERSONAL_STALENESS_DECAY_START_DAYS)
+  );
+}
+
 /**
- * Resolves effective volume landmarks for a muscle group, applying any
- * empirically discovered personal MAV/MRV overrides on top of population defaults
- * while preserving the ordering `mev <= mavLow <= mavHigh <= mrv`.
+ * Resolves effective volume landmarks for a muscle group, applying empirically
+ * discovered personal MAV/MRV overrides with physiological guardrails:
+ * - Asymmetry: `personalMAV` only expands `mavHigh` above population baseline
+ *   (improving at low volume never collapses the optimal corridor).
+ * - Clamping: overrides stay within `-25%` (MRV floor >= `mavLow + 2`) to `+30%`
+ *   of population defaults, while corrupt `personalMRV < base.mavLow` is ignored.
+ * - Staleness: when `lastUpdated` and `referenceDate` are given, overrides decay
+ *   linearly back to population baseline between 90 and 180 days (future dates ignored).
  */
 export function resolveVolumeLandmarks(
   muscleGroup: MuscleGroup,
   override?: PersonalLandmarkOverride,
+  referenceDate?: Date,
 ): VolumeLandmarks {
   const base = VOLUME_LANDMARKS[muscleGroup];
   if (!override) return base;
 
-  const personalMRV =
-    override.personalMRV !== undefined && override.personalMRV > 0
-      ? override.personalMRV
-      : undefined;
-  const personalMAV =
-    override.personalMAV !== undefined && override.personalMAV > 0
-      ? override.personalMAV
-      : undefined;
-  if (personalMRV === undefined && personalMAV === undefined) return base;
+  const freshness = resolveFreshnessWeight(override.lastUpdated, referenceDate);
+  if (freshness <= 0) return base;
 
-  const mev = base.mev;
-  const mavHighCandidate = personalMAV !== undefined ? Math.max(mev, personalMAV) : base.mavHigh;
-  const mrv =
-    personalMRV !== undefined
-      ? Math.max(mev, personalMRV)
-      : Math.max(
-          base.mrv,
-          personalMAV !== undefined && personalMAV >= base.mrv ? personalMAV + 2 : base.mrv,
-        );
-  const mavHigh = Math.min(mavHighCandidate, mrv);
+  const rawPersonalMRV = parsePositiveFinite(override.personalMRV);
+  const rawPersonalMAV = parsePositiveFinite(override.personalMAV);
+  if (rawPersonalMRV === undefined && rawPersonalMAV === undefined) return base;
+
+  const bounds = computePersonalLandmarkBounds(base);
+
+  // Asymmetry: personalMAV only expands upward beyond population mavHigh.
+  const targetMavHigh =
+    rawPersonalMAV !== undefined && rawPersonalMAV > base.mavHigh
+      ? Math.min(rawPersonalMAV, bounds.mavHighCap)
+      : base.mavHigh;
+
+  // Reject corruptly low personalMRV below base.mavLow; clamp valid values into corridor.
+  // When personalMAV expands close to or past base.mrv, lift targetMrv to preserve the 2-set gap monotonically.
+  const targetMrv =
+    rawPersonalMRV !== undefined && rawPersonalMRV >= base.mavLow
+      ? Math.min(Math.max(rawPersonalMRV, bounds.mrvFloor), bounds.mrvCap)
+      : targetMavHigh + bounds.minMavMrvGap > base.mrv
+        ? Math.min(targetMavHigh + bounds.minMavMrvGap, bounds.mrvCap)
+        : base.mrv;
+
+  const mrv = Math.round((base.mrv + (targetMrv - base.mrv) * freshness) * 10) / 10;
+  const blendedMavHigh = base.mavHigh + (targetMavHigh - base.mavHigh) * freshness;
+  const maxAllowedMavHigh = Math.max(base.mavLow, mrv - bounds.minMavMrvGap);
+  const mavHigh = Math.round(Math.min(blendedMavHigh, maxAllowedMavHigh) * 10) / 10;
   const mavLow = Math.min(base.mavLow, mavHigh);
 
-  return { mev, mavLow, mavHigh, mrv };
+  return { mev: base.mev, mavLow, mavHigh, mrv };
 }
 
 /**
@@ -229,10 +271,11 @@ export function classifyLandmark(
   muscleGroup: MuscleGroup,
   trendStatus?: "improving" | "plateau" | "dropping" | "stable",
   personalOverride?: PersonalLandmarkOverride,
+  referenceDate?: Date,
 ): VolumeLandmark {
   return classifyLandmarkWithResolved(
     sets,
-    resolveVolumeLandmarks(muscleGroup, personalOverride),
+    resolveVolumeLandmarks(muscleGroup, personalOverride, referenceDate),
     trendStatus,
   );
 }
@@ -254,7 +297,6 @@ export function getIsoWeekStart(date: Date): Date {
 
 const EWMA_LAMBDA = 0.25;
 const EWMA_LOOKBACK_DAYS = 28;
-const MS_PER_DAY = 86_400_000;
 
 interface DayVolumeBucket {
   muscleVolume: Map<MuscleGroup, number>;
@@ -453,7 +495,7 @@ function buildEwmaImputationMap(
 
     const perDayImputed = new Map<MuscleGroup, ImputedDailySets>();
     for (const mg of VALID_MUSCLE_GROUPS) {
-      const capPerDay = resolveVolumeLandmarks(mg, personalMetrics?.[mg]).mavHigh / 7;
+      const capPerDay = resolveVolumeLandmarks(mg, personalMetrics?.[mg], targetDate).mavHigh / 7;
       const avgSets = Math.min((preSets.get(mg) ?? 0) / 21, capPerDay);
       const avgDirectSets = Math.min((preDirect.get(mg) ?? 0) / 21, capPerDay);
       if (avgSets > 0 || avgDirectSets > 0) {
@@ -732,6 +774,7 @@ export function calculateMuscleGroupInsights(
     const resolvedLandmarks = resolveVolumeLandmarks(
       volume.muscleGroup,
       personalMetrics?.[volume.muscleGroup],
+      targetDate,
     );
     const staticLandmark = classifyStaticLandmark(volume.sets, resolvedLandmarks);
     const landmark = classifyLandmarkWithResolved(volume.sets, resolvedLandmarks, trendStatus);

@@ -146,7 +146,6 @@ export function calculateTrainingInsights(
   const fatigue = calculateFatigueInsight(logs, e1rm, deloadActive, targetDate, excludeRanges, {
     muscleGroups,
     overrideMap,
-    personalMetrics,
     deloadHistory: history,
     fitnessLevel: options?.fitnessLevel,
     snoozedUntil: options?.snoozedUntil,

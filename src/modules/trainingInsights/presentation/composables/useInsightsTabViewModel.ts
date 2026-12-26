@@ -14,6 +14,7 @@ import {
   resolveFatigueRiskLevel,
   resolveVolumeLandmarks,
   useTrainingInsightsStore,
+  VOLUME_LANDMARKS,
   type VolumeLandmarks,
 } from "@/modules/trainingInsights/presentation";
 import { t } from "@/shared/presentation/i18n";
@@ -50,7 +51,7 @@ export function useInsightsTabViewModel() {
   const billingStore = useBillingStore();
   const trainingInsightsStore = useTrainingInsightsStore();
   const metricsStore = useMetricsStore();
-  const { insights } = storeToRefs(trainingInsightsStore);
+  const { insights, effectiveNow } = storeToRefs(trainingInsightsStore);
 
   const userProgress = computed(() => userProgressStore.userProgress);
   const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
@@ -130,13 +131,23 @@ export function useInsightsTabViewModel() {
         if (!insight) continue;
         const muscle = group as MuscleGroup;
 
-        // Pass the insight data to the Application layer (Store) to orchestrate
-        // the domain policy evaluation and persistence.
-        metricsStore.evaluateInsight(muscle, {
-          sets: insight.sets, // Use EWMA sets for discovery
-          landmark: insight.landmark,
-          trendStatus: insight.trendStatus,
-        });
+        // Pass the insight data + static population baseline to the Application layer (Store)
+        // to orchestrate the domain policy evaluation and persistence without feedback loops.
+        const baseline = VOLUME_LANDMARKS[muscle];
+        metricsStore.evaluateInsight(
+          muscle,
+          {
+            sets: insight.sets, // Use EWMA sets for discovery
+            landmark: insight.landmark,
+            trendStatus: insight.trendStatus,
+            baseline: {
+              mavLow: baseline.mavLow,
+              mavHigh: baseline.mavHigh,
+              mrv: baseline.mrv,
+            },
+          },
+          effectiveNow.value,
+        );
       }
     },
     { immediate: true, deep: true },
@@ -292,7 +303,7 @@ export function useInsightsTabViewModel() {
       if (!metric) continue;
       const muscle = group as MuscleGroup;
       if (insights.value.muscleGroups[muscle]) continue;
-      map[muscle] = resolveVolumeLandmarks(muscle, metric);
+      map[muscle] = resolveVolumeLandmarks(muscle, metric, effectiveNow.value);
     }
     return map;
   });

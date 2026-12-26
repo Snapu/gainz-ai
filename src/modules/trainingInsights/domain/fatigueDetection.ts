@@ -20,12 +20,7 @@ import {
   type MuscleActivation,
   normalizeExerciseName,
 } from "./exerciseMuscleMap";
-import {
-  getIsoWeekStart,
-  type MuscleGroupInsight,
-  type PersonalLandmarkOverride,
-  resolveVolumeLandmarks,
-} from "./volumeLandmarks";
+import { getIsoWeekStart, type MuscleGroupInsight } from "./volumeLandmarks";
 
 export { type FatigueTriggerId, isFatigueTriggerId } from "@/modules/sharedKernel/domain";
 
@@ -39,7 +34,6 @@ export interface DeloadCheckIn {
 export interface FatigueInsightOptions {
   muscleGroups?: Partial<Record<MuscleGroup, MuscleGroupInsight>>;
   overrideMap?: Record<string, MuscleActivation>;
-  personalMetrics?: Partial<Record<MuscleGroup, PersonalLandmarkOverride>>;
   deloadHistory?: readonly DeloadPhase[];
   fitnessLevel?: FitnessLevel;
   snoozedUntil?: string | null;
@@ -398,13 +392,9 @@ function detectSustainedHighRpeOrRepCollapse(logs: ExerciseLog[], targetDate: Da
 function detectAboveMrvTrigger(options?: FatigueInsightOptions): boolean {
   if (options?.isInPostDeloadReentry || !options?.muscleGroups) return false;
   let aboveMrvCount = 0;
-  for (const [muscle, insight] of Object.entries(options.muscleGroups)) {
-    if (!insight || insight.landmark !== "above_MRV") continue;
-    const { mavHigh } = resolveVolumeLandmarks(
-      muscle as MuscleGroup,
-      options.personalMetrics?.[muscle as MuscleGroup],
-    );
-    if (insight.sets >= mavHigh) {
+  for (const insight of Object.values(options.muscleGroups)) {
+    if (insight?.landmark !== "above_MRV") continue;
+    if (insight.sets >= insight.resolvedLandmarks.mavHigh) {
       aboveMrvCount++;
     }
   }

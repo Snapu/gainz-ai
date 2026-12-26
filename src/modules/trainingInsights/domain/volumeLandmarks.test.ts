@@ -495,32 +495,69 @@ describe("Volume Landmarks", () => {
       expect(Number.isInteger(insights.Chest!.sets * 10)).toBe(true);
     });
 
-    it("applies personal MAV/MRV overrides to muscle landmark classification", () => {
-      // Establish improving e1RM trend -> static without override at 22 sets is still at_MAV;
-      // Without trend (stable/undefined), static Chest MRV is 22 and mavHigh is 18.
-      // Lower personalMRV to 15 should classify ~15.4 sets as above_MRV even below static 22.
+    it("applies personal MAV/MRV overrides with asymmetry, reference clamping, and 90-180d staleness decay", () => {
       const defaultLandmarks = resolveVolumeLandmarks("Chest");
       expect(defaultLandmarks.mrv).toBe(22);
 
+      // Low personalMAV (e.g. polluted Sheet value 6 on Quads or 14 on Chest) NEVER shrinks mavHigh below base.
+      expect(resolveVolumeLandmarks("Quads", { personalMAV: 6 })).toEqual(VOLUME_LANDMARKS.Quads);
+      expect(resolveVolumeLandmarks("Chest", { personalMAV: 14 })).toEqual(VOLUME_LANDMARKS.Chest);
+
+      // High personalMAV expands mavHigh monotonically (including values between mrv - 2 and mrv),
+      // clamped at +30% above base.mavHigh (Chest: 18 * 1.3 = 23).
+      expect(resolveVolumeLandmarks("Quads", { personalMAV: 19 })).toEqual({
+        mev: 6,
+        mavLow: 12,
+        mavHigh: 19,
+        mrv: 21,
+      });
+      const raisedMAV = resolveVolumeLandmarks("Chest", { personalMAV: 40 });
+      expect(raisedMAV).toEqual({ mev: 8, mavLow: 12, mavHigh: 23, mrv: 25 });
+      expect(classifyLandmark(22, "Chest", undefined, { personalMAV: 40 })).toBe("at_MAV");
+
+      // Lower personalMRV is clamped at max(mavLow + 2, round(mrv * 0.75)) = 17 for Chest, preserving a 2-set gap.
       const loweredMRV = resolveVolumeLandmarks("Chest", { personalMRV: 15 });
-      expect(loweredMRV).toEqual({ mev: 8, mavLow: 12, mavHigh: 15, mrv: 15 });
-      expect(classifyLandmark(15, "Chest", undefined, { personalMRV: 15 })).toBe("above_MRV");
+      expect(loweredMRV).toEqual({ mev: 8, mavLow: 12, mavHigh: 15, mrv: 17 });
+      expect(classifyLandmark(17, "Chest", undefined, { personalMRV: 15 })).toBe("above_MRV");
       expect(classifyLandmark(14, "Chest", undefined, { personalMRV: 15 })).toBe("at_MAV");
 
-      const raisedMAV = resolveVolumeLandmarks("Chest", { personalMAV: 24 });
-      expect(raisedMAV).toEqual({ mev: 8, mavLow: 12, mavHigh: 24, mrv: 26 });
-      expect(classifyLandmark(22, "Chest", undefined, { personalMAV: 24 })).toBe("at_MAV");
+      // Corrupt personalMRV below base.mavLow is ignored completely.
+      expect(resolveVolumeLandmarks("Quads", { personalMRV: 6 })).toEqual(VOLUME_LANDMARKS.Quads);
 
-      const loweredMAV = resolveVolumeLandmarks("Chest", { personalMAV: 14 });
-      expect(loweredMAV).toEqual({ mev: 8, mavLow: 12, mavHigh: 14, mrv: 22 });
-      expect(classifyLandmark(14, "Chest", undefined, { personalMAV: 14 })).toBe("approaching_MRV");
+      // Staleness decay: full weight <= 90d, 50% at 135d, full fallback to base >= 180d,
+      // future timestamps are ignored (no retroactive override), and Invalid Date never yields NaN.
+      const refDate = new Date("2026-07-01T12:00:00Z");
+      const fresh90 = new Date(refDate.getTime() - 90 * 86_400_000).toISOString();
+      const mid135 = new Date(refDate.getTime() - 135 * 86_400_000).toISOString();
+      const expired180 = new Date(refDate.getTime() - 180 * 86_400_000).toISOString();
+      const futureDay = new Date(refDate.getTime() + 86_400_000).toISOString();
 
-      const logs = Array(10)
+      expect(
+        resolveVolumeLandmarks("Quads", { personalMRV: 15, lastUpdated: fresh90 }, refDate),
+      ).toEqual({ mev: 6, mavLow: 12, mavHigh: 13, mrv: 15 });
+      expect(
+        resolveVolumeLandmarks("Quads", { personalMRV: 15, lastUpdated: mid135 }, refDate),
+      ).toEqual({ mev: 6, mavLow: 12, mavHigh: 15.5, mrv: 17.5 });
+      expect(
+        resolveVolumeLandmarks("Quads", { personalMRV: 15, lastUpdated: expired180 }, refDate),
+      ).toEqual(VOLUME_LANDMARKS.Quads);
+      expect(
+        resolveVolumeLandmarks("Quads", { personalMRV: 15, lastUpdated: futureDay }, refDate),
+      ).toEqual(VOLUME_LANDMARKS.Quads);
+      expect(
+        resolveVolumeLandmarks(
+          "Quads",
+          { personalMRV: 15, lastUpdated: fresh90 },
+          new Date("invalid"),
+        ),
+      ).toEqual({ mev: 6, mavLow: 12, mavHigh: 13, mrv: 15 });
+
+      const logs = Array(13)
         .fill(null)
         .map(() => createLog("Bench Press", 1));
       const withoutOverride = calculateMuscleGroupInsights(logs, baseDate);
       const withPersonalMRV = calculateMuscleGroupInsights(logs, baseDate, undefined, undefined, {
-        Chest: { personalMRV: 12 },
+        Chest: { personalMRV: 17 },
       });
 
       expect(withoutOverride.Chest?.landmark).toBe("at_MAV");
@@ -528,8 +565,8 @@ describe("Volume Landmarks", () => {
       expect(withPersonalMRV.Chest?.resolvedLandmarks).toEqual({
         mev: 8,
         mavLow: 12,
-        mavHigh: 12,
-        mrv: 12,
+        mavHigh: 15,
+        mrv: 17,
       });
       expect(withPersonalMRV.Chest?.isTrendOverridden).toBe(false);
     });

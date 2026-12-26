@@ -49,5 +49,5 @@ export const useTrainingInsightsStore = defineStore("trainingInsights", () => {
     ),
   );
 
-  return { insights, allLogs };
+  return { insights, allLogs, effectiveNow };
 });

@@ -52,7 +52,7 @@ Scientific set thresholds per muscle group: landmark tiers (`MEV`/`MAV`/`MRV`) a
 
 ### `PhysiologicalMetric`
 
-- **Definition**: Empirically discovered per-muscle personal volume bounds (`personalMAV`, `personalMRV`) stored in `profile` and merged via `resolveVolumeLandmarks` to override population `VolumeLandmarks` defaults.
+- **Definition**: Empirically discovered per-muscle personal volume bounds (`personalMAV`, `personalMRV`) stored in `profile` and merged via `resolveVolumeLandmarks` — expanding `mavHigh` only upward (`<= +30%`), clamping smoothed `MRV` within `[-25%, +30%]` of population defaults, and decaying linearly back to baseline between 90 and 180 days.
 - _Avoid_: custom targets, landmark flags, adaptive overrides.
 
 ### `SystemicPhase`

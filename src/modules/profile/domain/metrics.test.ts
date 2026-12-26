@@ -63,6 +63,37 @@ describe("calculateMetricUpdates", () => {
       expect(updates).toEqual({ personalMAV: 20 });
     });
 
+    it("ignores personal MAV discovery at or below population baseline mavHigh and caps extreme spikes", () => {
+      const quadsBaseline = { mavLow: 12, mavHigh: 18, mrv: 20 };
+
+      expect(
+        calculateMetricUpdates({
+          sets: 6,
+          landmark: "at_MAV",
+          trendStatus: "improving",
+          baseline: quadsBaseline,
+        }),
+      ).toBeNull();
+
+      expect(
+        calculateMetricUpdates({
+          sets: 18,
+          landmark: "at_MAV",
+          trendStatus: "improving",
+          baseline: quadsBaseline,
+        }),
+      ).toBeNull();
+
+      expect(
+        calculateMetricUpdates({
+          sets: 40,
+          landmark: "at_MAV",
+          trendStatus: "improving",
+          baseline: quadsBaseline,
+        }),
+      ).toEqual({ personalMAV: 23 });
+    });
+
     it("does not discover personal MAV if not at_MAV (e.g. approaching_MRV)", () => {
       const insight: EmpiricalDiscoveryInput = {
         sets: 25,
@@ -96,20 +127,111 @@ describe("calculateMetricUpdates", () => {
       expect(updates).toBeNull();
     });
 
-    it("overwrites existing personal MRV with the new drop point", () => {
-      const insight: EmpiricalDiscoveryInput = {
-        sets: 22,
-        landmark: "above_MRV",
-        trendStatus: "dropping",
-      };
+    it("blends personal MRV smoothly via EMA instead of hard-overwriting and ignores drops below baseline mavLow", () => {
+      const chestBaseline = { mavLow: 12, mavHigh: 18, mrv: 22 };
+
+      // Ignore drops below baseline mavLow
+      expect(
+        calculateMetricUpdates({
+          sets: 10,
+          landmark: "above_MRV",
+          trendStatus: "dropping",
+          baseline: chestBaseline,
+        }),
+      ).toBeNull();
+
+      // Blend against existing personalMRV (0.7 * 26 + 0.3 * 22 = 24.8)
       const existing: PhysiologicalMetric = {
         muscleGroup: "Chest",
         personalMRV: 26,
         lastUpdated: "2024-01-01",
       };
-      // If they drop at 22, their MRV has lowered (maybe due to stress). We should capture it.
-      const updates = calculateMetricUpdates(insight, existing);
-      expect(updates).toEqual({ personalMRV: 22 });
+      expect(
+        calculateMetricUpdates(
+          {
+            sets: 22,
+            landmark: "above_MRV",
+            trendStatus: "dropping",
+            baseline: chestBaseline,
+          },
+          existing,
+        ),
+      ).toEqual({ personalMRV: 24.8 });
+
+      // Clamp blended MRV against floor max(mavLow + 2, round(mrv * 0.75)) = 17
+      const lowExisting: PhysiologicalMetric = {
+        muscleGroup: "Chest",
+        personalMRV: 17,
+        lastUpdated: "2024-01-01",
+      };
+      expect(
+        calculateMetricUpdates(
+          {
+            sets: 12,
+            landmark: "above_MRV",
+            trendStatus: "dropping",
+            baseline: chestBaseline,
+          },
+          lowExisting,
+        ),
+      ).toBeNull();
+
+      // Corrupt existing personalMRV (< baseline.mavLow) does not poison EMA anchor -> anchors on baseline.mrv (22)
+      const corruptExisting: PhysiologicalMetric = {
+        muscleGroup: "Chest",
+        personalMRV: 6,
+        lastUpdated: "2024-01-01",
+      };
+      expect(
+        calculateMetricUpdates(
+          {
+            sets: 19,
+            landmark: "above_MRV",
+            trendStatus: "dropping",
+            baseline: chestBaseline,
+          },
+          corruptExisting,
+        ),
+      ).toEqual({ personalMRV: 21.1 });
+
+      // 7-day cooldown prevents watcher / repeat-login EMA collapse
+      const now = new Date("2026-07-01T12:00:00Z");
+      const recentExisting: PhysiologicalMetric = {
+        muscleGroup: "Chest",
+        personalMRV: 21.1,
+        lastUpdated: new Date(now.getTime() - 2 * 86_400_000).toISOString(),
+      };
+      expect(
+        calculateMetricUpdates(
+          {
+            sets: 19,
+            landmark: "above_MRV",
+            trendStatus: "dropping",
+            baseline: chestBaseline,
+          },
+          recentExisting,
+          now,
+        ),
+      ).toBeNull();
+
+      // After 7+ days, EMA updates cleanly once more
+      const agedExisting: PhysiologicalMetric = {
+        muscleGroup: "Chest",
+        personalMRV: 21.1,
+        lastUpdated: new Date(now.getTime() - 7 * 86_400_000).toISOString(),
+      };
+      expect(
+        calculateMetricUpdates(
+          {
+            sets: 19,
+            landmark: "above_MRV",
+            trendStatus: "dropping",
+            baseline: chestBaseline,
+          },
+          agedExisting,
+          now,
+        ),
+      ).toEqual({ personalMRV: 20.5 });
     });
   });
 });

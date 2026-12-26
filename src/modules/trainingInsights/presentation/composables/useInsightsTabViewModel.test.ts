@@ -117,12 +117,15 @@ vi.mock("@/modules/profile/presentation", () => ({
   }),
 }));
 
+const mockEffectiveNow = ref(new Date("2026-06-01T12:00:00Z"));
+
 vi.mock("@/modules/trainingInsights/presentation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/trainingInsights/presentation")>();
   return {
     ...actual,
     useTrainingInsightsStore: () => ({
       allLogs: [],
+      effectiveNow: mockEffectiveNow,
       insights: ref({
         get muscleGroups() {
           return mockMuscleGroups.value;
@@ -218,11 +221,16 @@ describe("useInsightsTabViewModel", () => {
     mockMetricsLoading.value = false;
     await nextTick();
 
-    expect(evaluateInsightMock).toHaveBeenCalledWith("Chest", {
-      sets: 12,
-      landmark: "at_MAV",
-      trendStatus: "improving",
-    });
+    expect(evaluateInsightMock).toHaveBeenCalledWith(
+      "Chest",
+      {
+        sets: 12,
+        landmark: "at_MAV",
+        trendStatus: "improving",
+        baseline: { mavLow: 12, mavHigh: 18, mrv: 22 },
+      },
+      mockEffectiveNow.value,
+    );
     unmount();
   });
 
