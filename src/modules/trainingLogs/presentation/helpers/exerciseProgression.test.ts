@@ -91,6 +91,62 @@ describe("exerciseProgression helper", () => {
       const sessions = buildExerciseProgression(logs as ExerciseLog[]);
       expect(sessions).toHaveLength(2);
     });
+
+    it("marks deload sessions strictly from explicit isDeload flag", () => {
+      const logs: ExerciseLog[] = [
+        {
+          id: "1",
+          exerciseName: "Bench Press",
+          weight: 64,
+          reps: 9,
+          loggedAt: new Date("2026-12-10T10:00:00Z"),
+          isDeload: false,
+        },
+        {
+          id: "2",
+          exerciseName: "Bench Press",
+          weight: 58,
+          reps: 10,
+          loggedAt: new Date("2026-12-13T10:00:00Z"),
+          isDeload: true,
+        },
+      ];
+      const sessions = buildExerciseProgression(logs, 24);
+      expect(sessions).toHaveLength(2);
+      expect(sessions[0]?.isDeload).toBeUndefined();
+      expect(sessions[1]?.isDeload).toBe(true);
+    });
+
+    it("separates same-day normal sets from deload sets so working sets stay untainted", () => {
+      const morningPreDeload = new Date("2026-12-18T09:00:00");
+      const noonInDeload = new Date("2026-12-18T11:00:00");
+
+      const logs: ExerciseLog[] = [
+        {
+          id: "pre-1",
+          exerciseName: "Bench Press",
+          weight: 110,
+          reps: 8,
+          loggedAt: morningPreDeload,
+          isDeload: false,
+        },
+        {
+          id: "deload-1",
+          exerciseName: "Bench Press",
+          weight: 100,
+          reps: 8,
+          loggedAt: noonInDeload,
+          isDeload: true,
+        },
+      ];
+
+      const sessions = buildExerciseProgression(logs, 24);
+      expect(sessions).toHaveLength(2);
+      expect(sessions[0]?.isDeload).toBeUndefined();
+      expect(sessions[0]?.sets).toEqual([{ weight: 110, reps: 8, duration: undefined }]);
+      expect(sessions[1]?.isDeload).toBe(true);
+      expect(sessions[1]?.sets).toEqual([{ weight: 100, reps: 8, duration: undefined }]);
+    });
   });
 
   describe("computeExercisePr", () => {

@@ -17,16 +17,10 @@ import {
   createMuscleActivationResolver,
   filterWorkingWeightedLogs,
   getImputableDeloadDays,
-  isInExcludeRanges,
   type MuscleActivation,
   normalizeExerciseName,
 } from "./exerciseMuscleMap";
-import {
-  getIsoWeekStart,
-  type MuscleGroupInsight,
-  type PersonalLandmarkOverride,
-  resolveVolumeLandmarks,
-} from "./volumeLandmarks";
+import { getIsoWeekStart, type MuscleGroupInsight } from "./volumeLandmarks";
 
 export { type FatigueTriggerId, isFatigueTriggerId } from "@/modules/sharedKernel/domain";
 
@@ -40,7 +34,6 @@ export interface DeloadCheckIn {
 export interface FatigueInsightOptions {
   muscleGroups?: Partial<Record<MuscleGroup, MuscleGroupInsight>>;
   overrideMap?: Record<string, MuscleActivation>;
-  personalMetrics?: Partial<Record<MuscleGroup, PersonalLandmarkOverride>>;
   deloadHistory?: readonly DeloadPhase[];
   fitnessLevel?: FitnessLevel;
   snoozedUntil?: string | null;
@@ -171,7 +164,7 @@ function computeDeloadCheckIn(
   let minWeekStartMs = Number.POSITIVE_INFINITY;
 
   for (const log of logs) {
-    if (log.synthetic) continue;
+    if (log.synthetic || log.isDeload) continue;
     if (log.loggedAt.getTime() <= cutoffMs) continue;
     const dayIdx = getLocalDayIndex(log.loggedAt);
     if (dayIdx > targetDay) continue;
@@ -296,11 +289,7 @@ function getWorkingRepsAtTopWeight(logs: readonly ExerciseLog[]): {
   return { maxWeight, meanReps };
 }
 
-function detectSustainedHighRpeOrRepCollapse(
-  logs: ExerciseLog[],
-  targetDate: Date,
-  excludeRanges?: readonly DeloadExcludeRange[],
-): boolean {
+function detectSustainedHighRpeOrRepCollapse(logs: ExerciseLog[], targetDate: Date): boolean {
   const targetMs = targetDate.getTime();
   const targetDay = getLocalDayIndex(targetDate);
   const sevenDaysAgoMs = targetMs - 7 * MS_PER_DAY;
@@ -314,7 +303,7 @@ function detectSustainedHighRpeOrRepCollapse(
     const logMs = log.loggedAt.getTime();
     const dayIdx = getLocalDayIndex(log.loggedAt);
     if (dayIdx > targetDay || logMs > targetMs) continue;
-    if (isInExcludeRanges(log.loggedAt, excludeRanges)) continue;
+    if (log.isDeload) continue;
 
     const canonical = normalizeExerciseName(log.exerciseName);
     if (!canonical) continue;
@@ -403,13 +392,9 @@ function detectSustainedHighRpeOrRepCollapse(
 function detectAboveMrvTrigger(options?: FatigueInsightOptions): boolean {
   if (options?.isInPostDeloadReentry || !options?.muscleGroups) return false;
   let aboveMrvCount = 0;
-  for (const [muscle, insight] of Object.entries(options.muscleGroups)) {
-    if (!insight || insight.landmark !== "above_MRV") continue;
-    const { mavHigh } = resolveVolumeLandmarks(
-      muscle as MuscleGroup,
-      options.personalMetrics?.[muscle as MuscleGroup],
-    );
-    if (insight.sets >= mavHigh) {
+  for (const insight of Object.values(options.muscleGroups)) {
+    if (insight?.landmark !== "above_MRV") continue;
+    if (insight.sets >= insight.resolvedLandmarks.mavHigh) {
       aboveMrvCount++;
     }
   }
@@ -418,6 +403,17 @@ function detectAboveMrvTrigger(options?: FatigueInsightOptions): boolean {
 
 /** UI recommendation priority derived from domain fatigue state. */
 export type DeloadRecommendationKind = "reactive" | "proactive" | null;
+
+/** Qualitative systemic fatigue tier derived from additive fatigue risk score. */
+export type FatigueRiskLevel = "low" | "mild" | "elevated" | "high";
+
+/** Maps an additive fatigue risk score to its qualitative severity level. */
+export function resolveFatigueRiskLevel(riskScore: number): FatigueRiskLevel {
+  if (riskScore >= 5) return "high";
+  if (riskScore >= 3) return "elevated";
+  if (riskScore >= 1) return "mild";
+  return "low";
+}
 
 /** Determines whether reactive alert, proactive check-in, or no prompt should be surfaced. */
 export function resolveDeloadRecommendationKind(
@@ -450,7 +446,7 @@ export function calculateFatigueInsight(
   const dailyTonnage = new Map<number, number>();
 
   for (const log of logs) {
-    if (log.synthetic) continue;
+    if (log.synthetic || log.isDeload) continue;
     const dayKey = getLocalDayIndex(log.loggedAt);
     if (dayKey > targetDay) continue;
 
@@ -545,7 +541,7 @@ export function calculateFatigueInsight(
     declineStats.distinctMuscles >= MIN_DECLINING_MUSCLE_GROUPS;
 
   const sustainedHighRpe =
-    !isCurrentWeekDeload && detectSustainedHighRpeOrRepCollapse(logs, targetDate, excludeRanges);
+    !isCurrentWeekDeload && detectSustainedHighRpeOrRepCollapse(logs, targetDate);
 
   const aboveMrv = !isCurrentWeekDeload && detectAboveMrvTrigger(options);
 

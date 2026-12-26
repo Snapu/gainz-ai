@@ -14,7 +14,9 @@ function makeMockProgress(overrides: Partial<UserProgress> = {}): UserProgress {
     rankId: "methodical",
     title: "Pro II",
     description: "Measured overload and sharp execution block after block.",
-    avatar: "/assets/ranks/rank-8.png",
+    avatar: "/assets/ranks/male/rank-8.webp",
+    nextRankId: "seasoned",
+    levelsToNextRank: 8,
     totalWorkoutDays: 48,
     totalVolumeKg: 52400,
     totalSets: 320,
@@ -39,16 +41,62 @@ function mountComponent(progress: UserProgress) {
 }
 
 describe("UserProgressCard", () => {
-  it("renders rank title, level, and formatted 2x2 lifetime telemetry", async () => {
+  it("renders full-width hero avatar, level badge, XP bar, next rank, and 4 KPIs", async () => {
     const { container, unmount } = mountComponent(makeMockProgress());
     await nextTick();
 
+    const img = container.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).toBe("/assets/ranks/male/rank-8.webp");
+    expect(img?.className).toContain("object-top");
+
+    const hero = img?.parentElement;
+    expect(hero?.className).toContain("aspect-[3/4]");
+
+    const progressbar = container.querySelector('[role="progressbar"]');
+    expect(progressbar?.getAttribute("aria-valuenow")).toBe("25");
+
     expect(container.textContent).toContain("Pro II");
-    expect(container.textContent).toContain("42");
+    expect(container.textContent).toContain("Lvl 42");
+    expect(container.textContent).toContain("25% · 250 / 1,000 XP");
+    expect(container.textContent).toContain("8 lvls to Pro III");
     expect(container.textContent).toContain("52.4 t");
     expect(container.textContent).toContain("3 mos");
     expect(container.textContent).toContain("48");
-    expect(container.textContent).toMatch(/12[.,\s]?500 XP/);
+    expect(container.textContent).toMatch(/12[.,\s]?500/);
+    expect(container.textContent).not.toMatch(/12[.,\s]?500 XP/);
+
+    unmount();
+  });
+
+  it("hides broken image safely when avatar fails to load", async () => {
+    const { container, unmount } = mountComponent(makeMockProgress());
+    await nextTick();
+
+    const img = container.querySelector("img");
+    expect(img).not.toBeNull();
+    img?.dispatchEvent(new Event("error"));
+    await nextTick();
+
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("Pro II");
+
+    unmount();
+  });
+
+  it("renders peak rank caption when already at maximum rank", async () => {
+    const { container, unmount } = mountComponent(
+      makeMockProgress({
+        level: 300,
+        rankId: "pinnacle",
+        title: "G.O.A.T.",
+        nextRankId: undefined,
+        levelsToNextRank: undefined,
+      }),
+    );
+    await nextTick();
+
+    expect(container.textContent).toContain("Peak Rank");
 
     unmount();
   });

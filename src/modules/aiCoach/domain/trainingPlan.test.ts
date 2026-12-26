@@ -339,5 +339,96 @@ describe("TrainingPlan", () => {
       expect(restarted.isExpired(now)).toBe(false);
       expect(restarted.getCurrentWeekNumber(now)).toBe(1);
     });
+
+    it("subtracts pausedRanges from isInCurrentCycle, isExpired, and getCurrentWeekNumber without double-counting overlaps", () => {
+      const plan = TrainingPlan.create(new Date(2026, 11, 1, 12, 0, 0).toISOString(), 2, [
+        dummySession,
+      ]);
+      const preDeloadLog = new Date(2026, 11, 4, 12, 0, 0);
+      const day18 = new Date(2026, 11, 18, 12, 0, 0); // 17 calendar days -> Cycle 1 without pause
+      const day25 = new Date(2026, 11, 25, 12, 0, 0); // 24 calendar days -> expired without pause
+
+      const pausedRanges = [
+        { start: new Date(2026, 11, 11, 9, 0, 0), end: new Date(2026, 11, 18, 9, 0, 0) }, // 7 days
+        { start: new Date(2026, 11, 13, 9, 0, 0), end: new Date(2026, 11, 16, 9, 0, 0) }, // overlapping
+      ];
+
+      expect(plan.isInCurrentCycle(preDeloadLog, day18)).toBe(false);
+      expect(plan.isInCurrentCycle(preDeloadLog, day18, pausedRanges)).toBe(true);
+      expect(plan.getCurrentWeekNumber(day18, pausedRanges)).toBe(2);
+
+      expect(plan.isExpired(day25)).toBe(true);
+      expect(plan.isExpired(day25, pausedRanges)).toBe(false);
+    });
+
+    it("needsRestartAfter checks whether a completed deload ended after plan.createdAt", () => {
+      const plan = TrainingPlan.create("2026-12-01T10:00:00.000Z", 2, [dummySession]);
+      expect(plan.needsRestartAfter("2026-12-18T08:00:00.000Z")).toBe(true);
+      expect(plan.needsRestartAfter("2026-11-28T08:00:00.000Z")).toBe(false);
+      expect(plan.needsRestartAfter("2026-12-01T10:00:00.000Z")).toBe(false);
+    });
+
+    it("getNextSession optionally wraps to sessions[0] when all sessions are completed", () => {
+      const plan = TrainingPlan.create("2026-12-01T10:00:00.000Z", 1, [dummySession]);
+      const allDone = new Set([TrainingPlan.sessionKey(1, 1)]);
+      expect(plan.getNextSession(allDone)).toBeUndefined();
+      expect(plan.getNextSession(allDone, { wrapWhenCompleted: true })).toEqual(plan.sessions[0]);
+      expect(
+        plan.getTodayTargetSession(allDone, [], undefined, undefined, { wrapWhenCompleted: true }),
+      ).toEqual(plan.sessions[0]);
+    });
+
+    it("findSatisfiedSession forwards pausedRanges so pause-adjusted week matches out-of-order weekday logs", () => {
+      const createdAt = new Date(2026, 11, 1, 10, 0, 0);
+      const day18Friday = new Date(2026, 11, 18, 12, 0, 0);
+      const uncompletedFirst: PlannedSession = {
+        weekNumber: 1,
+        dayOfWeek: 1,
+        sessionLabel: "W1 Squat",
+        focusDescription: "Legs",
+        exercises: [{ exerciseName: "Squat", targetSets: 3 }],
+      };
+      const w1FridayBench: PlannedSession = {
+        weekNumber: 1,
+        dayOfWeek: day18Friday.getDay(),
+        sessionLabel: "W1 Push",
+        focusDescription: "Chest",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+      };
+      const w2FridayBench: PlannedSession = {
+        weekNumber: 2,
+        dayOfWeek: day18Friday.getDay(),
+        sessionLabel: "W2 Push",
+        focusDescription: "Chest",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+      };
+      const plan = TrainingPlan.create(createdAt.toISOString(), 2, [
+        uncompletedFirst,
+        w1FridayBench,
+        w2FridayBench,
+      ]);
+      const benchLogs = [
+        { exerciseName: "Bench Press" },
+        { exerciseName: "Bench Press" },
+        { exerciseName: "Bench Press" },
+      ];
+      const pausedRanges = [
+        { start: new Date(2026, 11, 4, 9, 0, 0), end: new Date(2026, 11, 11, 9, 0, 0) },
+      ];
+
+      expect(plan.findSatisfiedSession(day18Friday, benchLogs, new Set())?.sessionLabel).toBe(
+        "W1 Push",
+      );
+      expect(
+        plan.findSatisfiedSession(
+          day18Friday,
+          benchLogs,
+          new Set(),
+          undefined,
+          undefined,
+          pausedRanges,
+        )?.sessionLabel,
+      ).toBe("W2 Push");
+    });
   });
 });

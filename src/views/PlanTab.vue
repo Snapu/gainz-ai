@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { Calendar as CalendarIcon, CheckCircle2, Copy, RotateCw, X } from "@lucide/vue";
-import { computed, ref } from "vue";
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  ref,
+  useTemplateRef,
+  watch,
+} from "vue";
 import {
   shouldShowWeekBadge,
   usePlanTabViewModel,
@@ -13,25 +23,32 @@ import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
 import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
 import UiTelemetryLoader from "@/shared/presentation/components/ui/UiTelemetryLoader.vue";
+import UiToggleGroup from "@/shared/presentation/components/ui/UiToggleGroup.vue";
+import UiToggleGroupItem from "@/shared/presentation/components/ui/UiToggleGroupItem.vue";
 import { t } from "@/shared/presentation/i18n";
 import { formatMediumDate } from "@/shared/presentation/i18n/formatters";
+import {
+  applyScrollTop,
+  scrollContainerToChildElement,
+} from "@/shared/presentation/lib/scrollContainer";
 
 const {
   isLoading,
   isRegenerating,
   activePlan,
-  displayedSessions,
   activeSessionIndex,
+  displayedSessions,
   showStarterBadge,
   starterRemainingCount,
   starterLimitCount,
   isCoachLocked,
   isInPastDueGrace,
   isPollingCheckout,
-  isPlanSessionCompleted,
   regeneratePlan,
   copyPlan,
   isDeloadActive,
+  planViewMode,
+  isShowingDeloadOverlay,
   deloadDaysRemaining,
   deloadEndsAt,
   deloadProgressPercent,
@@ -41,10 +58,15 @@ const {
   showPostDeloadTransition,
   completeDeloadEarly,
   cancelDeload,
-  continueCurrentPlan,
   buildNewMesocycle,
   dismissPostDeloadTransition,
 } = usePlanTabViewModel();
+
+function handlePlanViewModeChange(value: unknown): void {
+  if (value === "deload" || value === "base") {
+    planViewMode.value = value;
+  }
+}
 
 const isEndDeloadSheetOpen = ref(false);
 
@@ -62,11 +84,98 @@ const showContentContainer = computed(
     isInPastDueGrace.value ||
     (isCoachLocked.value && !isPollingCheckout.value),
 );
+
+const SCROLL_TOP_OFFSET_PX = 16;
+const mainScrollRef = useTemplateRef<HTMLElement>("mainScroll");
+
+let isViewActive = false;
+let lastScrolledTargetKey: string | null = null;
+let pendingScrollToken = 0;
+
+function scrollToNextWorkout(): void {
+  const mainEl = mainScrollRef.value;
+  const plan = activePlan.value;
+  const targetIndex = activeSessionIndex.value;
+  if (!plan || isPlanLoading.value || targetIndex < 0) {
+    lastScrolledTargetKey = null;
+    return;
+  }
+  if (!mainEl) return;
+
+  const targetKey = `${plan.createdAt}:${targetIndex}`;
+  if (targetKey === lastScrolledTargetKey) {
+    return;
+  }
+
+  if (targetIndex === 0) {
+    if (mainEl.scrollTop > 0) {
+      applyScrollTop(mainEl, 0, "auto");
+    }
+    lastScrolledTargetKey = targetKey;
+    return;
+  }
+
+  const cardEl = mainEl.querySelector<HTMLElement>(`[data-session-index="${targetIndex}"]`);
+  if (!cardEl) return;
+
+  scrollContainerToChildElement(mainEl, cardEl, {
+    topOffsetPx: SCROLL_TOP_OFFSET_PX,
+    behavior: "auto",
+    fallbackBlock: "start",
+  });
+  lastScrolledTargetKey = targetKey;
+}
+
+function scheduleScrollToNextWorkout(): void {
+  const token = ++pendingScrollToken;
+  void nextTick().then(() => {
+    if (token !== pendingScrollToken || !isViewActive) return;
+    scrollToNextWorkout();
+  });
+}
+
+function handleTabEntry(): void {
+  isViewActive = true;
+  lastScrolledTargetKey = null;
+  scheduleScrollToNextWorkout();
+}
+
+function handleTabExit(): void {
+  isViewActive = false;
+  pendingScrollToken++;
+}
+
+onMounted(handleTabEntry);
+onActivated(handleTabEntry);
+onDeactivated(handleTabExit);
+onUnmounted(handleTabExit);
+
+watch(
+  () =>
+    [
+      isPlanLoading.value,
+      activePlan.value?.createdAt,
+      activeSessionIndex.value,
+      displayedSessions.value.length,
+    ] as const,
+  ([loading]) => {
+    if (loading) {
+      lastScrolledTargetKey = null;
+      return;
+    }
+    if (!isViewActive) return;
+    scrollToNextWorkout();
+  },
+  { flush: "post" },
+);
 </script>
 
 <template>
   <div class="h-full bg-background flex flex-col relative overflow-hidden">
-    <main class="flex-1 w-full overflow-y-auto overscroll-y-contain no-scrollbar flex flex-col">
+    <main
+      ref="mainScroll"
+      class="flex-1 w-full overflow-y-auto overscroll-y-contain no-scrollbar flex flex-col"
+    >
       <UiTelemetryLoader v-if="topLoaderText" :text="topLoaderText" />
 
       <div
@@ -120,7 +229,9 @@ const showContentContainer = computed(
                   {{ t("deload.discardDeload") }}
                 </UiButton>
               </div>
-              <p class="text-xs font-medium text-muted-foreground">{{ t("deload.overlayNote") }}</p>
+              <p class="text-xs font-medium text-muted-foreground">
+                {{ isShowingDeloadOverlay ? t("deload.overlayNote") : t("deload.basePlanHint") }}
+              </p>
             </div>
 
             <div
@@ -160,12 +271,40 @@ const showContentContainer = computed(
                   :style="{ width: `${deloadProgressPercent}%` }"
                 ></div>
               </div>
-              <p class="text-xs font-medium text-muted-foreground">{{ t("deload.overlayNote") }}</p>
+              <p class="text-xs font-medium text-muted-foreground">
+                {{ isShowingDeloadOverlay ? t("deload.overlayNote") : t("deload.basePlanHint") }}
+              </p>
             </div>
+
+            <UiToggleGroup
+              v-if="isDeloadActive"
+              type="single"
+              data-testid="plan-view-mode-toggle"
+              class="grid grid-cols-2 gap-2 w-full"
+              :model-value="planViewMode"
+              @update:model-value="handlePlanViewModeChange"
+            >
+              <UiToggleGroupItem
+                value="deload"
+                size="sm"
+                data-testid="plan-view-mode-deload"
+                class="h-9 justify-center px-3 text-sm font-semibold"
+              >
+                {{ t("deload.viewModeDeload") }}
+              </UiToggleGroupItem>
+              <UiToggleGroupItem
+                value="base"
+                size="sm"
+                data-testid="plan-view-mode-base"
+                class="h-9 justify-center px-3 text-sm font-semibold"
+              >
+                {{ t("deload.viewModeBase") }}
+              </UiToggleGroupItem>
+            </UiToggleGroup>
 
             <!-- Post-Deload Transition Card -->
             <div
-              v-else-if="showPostDeloadTransition"
+              v-if="!isDeloadActive && showPostDeloadTransition"
               data-testid="plan-post-deload-transition"
               class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-3"
             >
@@ -188,15 +327,6 @@ const showContentContainer = computed(
                 </button>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                <UiButton
-                  variant="default"
-                  size="xs"
-                  data-testid="plan-continue-plan-btn"
-                  class="active:scale-95"
-                  @click="continueCurrentPlan"
-                >
-                  {{ t("deload.continueCurrentPlan") }}
-                </UiButton>
                 <UiButton
                   variant="secondary"
                   size="xs"
@@ -229,12 +359,18 @@ const showContentContainer = computed(
             
             <div class="flex flex-col gap-4 w-full">
               <UiCard
-                v-for="(session, sIdx) in displayedSessions"
-                :key="`${session.weekNumber}-${session.dayOfWeek}-${sIdx}`" 
-                class="p-0 transition-all overflow-hidden" 
-                :class="[ 
-                  sIdx === activeSessionIndex && 'border-primary/30 ring-1 ring-primary/20', 
-                  isPlanSessionCompleted(session.weekNumber, session.dayOfWeek) && 'opacity-60 grayscale-[0.3]'
+                v-for="({ session, displayState }, sIdx) in displayedSessions"
+                :key="`${session.weekNumber}-${session.dayOfWeek}-${sIdx}`"
+                :data-session-index="sIdx"
+                data-testid="plan-session-card"
+                class="p-0 transition-all overflow-hidden"
+                :class="[
+                  displayState === 'up_next' &&
+                    (isShowingDeloadOverlay
+                      ? 'border-orange-500/30 ring-1 ring-orange-500/20'
+                      : 'border-primary/30 ring-1 ring-primary/20'),
+                  (displayState === 'deload_done' || displayState === 'base_done') &&
+                    'opacity-60 grayscale-[0.3]',
                 ]"
               >
                 <div class="p-4">
@@ -248,13 +384,41 @@ const showContentContainer = computed(
                         {{ t("plan.weekLabel", { week: session.weekNumber }) }}
                       </span>
                     </div>
-                    
-                    <UiBadge v-if="isPlanSessionCompleted(session.weekNumber, session.dayOfWeek)" variant="success">
-                      <CheckCircle2 class="w-3 h-3 mr-1" /> {{ t("plan.done") }}
-                    </UiBadge>
-                    <UiBadge v-else-if="sIdx === activeSessionIndex" variant="info">
-                      {{ t("plan.upNext") }}
-                    </UiBadge>
+
+                    <div class="flex items-center gap-2 shrink-0">
+                      <UiBadge
+                        v-if="displayState === 'deload_done'"
+                        variant="warning"
+                        data-testid="plan-session-deload-done-badge"
+                      >
+                        <CheckCircle2 class="w-3 h-3 mr-1" /> {{ t("deload.sessionDone") }}
+                      </UiBadge>
+                      <UiBadge
+                        v-else-if="displayState === 'base_done'"
+                        variant="success"
+                      >
+                        <CheckCircle2 class="w-3 h-3 mr-1" /> {{ t("plan.done") }}
+                      </UiBadge>
+                      <template v-else-if="displayState === 'up_next'">
+                        <UiBadge
+                          v-if="isShowingDeloadOverlay"
+                          variant="warning"
+                          data-testid="plan-session-deload-badge"
+                        >
+                          {{ t("deload.badge") }}
+                        </UiBadge>
+                        <UiBadge variant="info">
+                          {{ t("plan.upNext") }}
+                        </UiBadge>
+                      </template>
+                      <UiBadge
+                        v-else-if="displayState === 'deload_upcoming'"
+                        variant="warning"
+                        data-testid="plan-session-deload-badge"
+                      >
+                        {{ t("deload.badge") }}
+                      </UiBadge>
+                    </div>
                   </div>
                   <p v-if="session.focusDescription" class="text-xs font-medium text-muted-foreground mt-0.5 mb-3 pb-3 border-b border-white/5">
                     {{ session.focusDescription }}

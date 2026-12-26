@@ -216,4 +216,37 @@ describe("PastSessions.vue", () => {
 
     app.unmount();
   });
+
+  it("renders Deload badge only on sessions logged with isDeload: true", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const logsStore = useExerciseLogsStore();
+    logsStore.exerciseLogs = [
+      {
+        id: "pre",
+        exerciseName: "Squat",
+        loggedAt: new Date("2026-11-01T10:00:00Z"),
+        weight: 100,
+        reps: 5,
+      },
+      {
+        id: "deload",
+        exerciseName: "Squat",
+        loggedAt: new Date("2026-11-06T10:00:00Z"),
+        weight: 90,
+        reps: 5,
+        isDeload: true,
+      },
+    ];
+
+    const container = document.createElement("div");
+    const app = createApp(PastSessions);
+    app.use(pinia);
+    app.mount(container);
+    await nextTick();
+
+    const badges = container.querySelectorAll('[data-testid="past-session-deload-badge"]');
+    expect(badges).toHaveLength(1);
+    app.unmount();
+  });
 });

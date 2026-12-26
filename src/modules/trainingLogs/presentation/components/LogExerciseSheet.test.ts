@@ -61,9 +61,25 @@ vi.mock("ios-haptics", () => ({
   hapticTrigger: vi.fn(),
 }));
 
+const mockDeloadActive = ref(false);
+const mockDeloadExcludeRanges = ref<Array<{ start: Date; end: Date }>>([]);
+
 vi.mock("@/modules/deload/presentation", () => ({
   useDeloadStore: () => ({
-    active: false,
+    get active() {
+      return mockDeloadActive.value;
+    },
+    get excludeRanges() {
+      return mockDeloadExcludeRanges.value;
+    },
+    get phaseContext() {
+      return {
+        isActive: mockDeloadActive.value,
+        isInPostDeloadReentry: false,
+        excludeRanges: mockDeloadExcludeRanges.value,
+        defaultRpe: mockDeloadActive.value ? 6.5 : 8.5,
+      };
+    },
   }),
 }));
 
@@ -71,6 +87,9 @@ vi.mock("@/modules/platform/presentation", () => ({
   useRestTimerStore: () => ({
     start: startRestTimerMock,
     reset: resetRestTimerMock,
+  }),
+  useExerciseMuscleMapStore: () => ({
+    learnedMap: {},
   }),
 }));
 
@@ -89,7 +108,12 @@ vi.mock("@/modules/trainingLogs/presentation", async (importOriginal) => {
       addExerciseLog: addExerciseLogMock,
       updateExerciseLog: updateExerciseLogMock,
       removeExerciseLog: removeExerciseLogMock,
-      lastLogForExercise: (name: string) => mockLogs.find((l) => l.exerciseName === name),
+      lastLogForExercise: (name: string) => {
+        const sorted = mockLogs
+          .filter((l) => !l.isDeload && l.exerciseName.toLowerCase() === name.toLowerCase())
+          .sort((a, b) => b.loggedAt.getTime() - a.loggedAt.getTime());
+        return sorted[0];
+      },
     }),
   };
 });
@@ -1306,5 +1330,131 @@ describe("LogExerciseSheet", () => {
 
     expect(startRestTimerMock).toHaveBeenCalledWith(120);
     app.unmount();
+  });
+
+  it("prefills -10% deload load and RPE 6.5 during active deload and skips deload logs on post-deload re-entry", async () => {
+    const initialLen = mockLogs.length;
+    mockLogs.push({
+      id: "deload-bench",
+      exerciseName: "Bench Press",
+      weight: 77.5,
+      reps: 8,
+      rpe: 6.5,
+      loggedAt: new Date("2026-10-25T10:00:00Z"),
+      isDeload: true,
+    });
+    mockDeloadActive.value = true;
+    mockDeloadExcludeRanges.value = [
+      {
+        start: new Date("2026-10-24T08:00:00Z"),
+        end: new Date("2026-10-31T08:00:00Z"),
+      },
+    ];
+
+    try {
+      const container = document.createElement("div");
+      const app = createApp(LogExerciseSheet, {
+        open: true,
+        prefillData: null,
+      });
+      app.mount(container);
+      await nextTick();
+
+      selectedExerciseUpdater?.("Bench Press");
+      await nextTick();
+
+      const saveButton = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Save Set"),
+      );
+      saveButton?.click();
+      await nextTick();
+
+      expect(addExerciseLogMock).toHaveBeenCalledTimes(1);
+      const deloadSaved = addExerciseLogMock.mock.calls[0]?.[0] as ExerciseLog;
+      // 85kg pre-deload top set with [80, 85] observed 5kg step -> -10% quantized (10kg drop) = 75kg, RPE 6.5
+      expect(deloadSaved.weight).toBe(75);
+      expect(deloadSaved.rpe).toBe(6.5);
+      app.unmount();
+
+      // Post-deload: manually selecting Bench Press ignores the deload log (77.5kg) and restores pre-deload 85kg!
+      addExerciseLogMock.mockClear();
+      mockDeloadActive.value = false;
+      const postContainer = document.createElement("div");
+      const postApp = createApp(LogExerciseSheet, {
+        open: true,
+        prefillData: null,
+      });
+      postApp.mount(postContainer);
+      await nextTick();
+
+      selectedExerciseUpdater?.("Bench Press");
+      await nextTick();
+
+      const postSave = Array.from(postContainer.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Save Set"),
+      );
+      postSave?.click();
+      await nextTick();
+
+      expect(addExerciseLogMock).toHaveBeenCalledTimes(1);
+      const postSaved = addExerciseLogMock.mock.calls[0]?.[0] as ExerciseLog;
+      expect(postSaved.weight).toBe(85);
+      postApp.unmount();
+
+      // Pure timed exercise (Plank) during active deload keeps RPE disabled/undefined instead of forcing RPE 6.5
+      addExerciseLogMock.mockClear();
+      mockDeloadActive.value = true;
+      const timedContainer = document.createElement("div");
+      const timedApp = createApp(LogExerciseSheet, {
+        open: true,
+        prefillData: null,
+      });
+      timedApp.mount(timedContainer);
+      await nextTick();
+
+      selectedExerciseUpdater?.("Plank");
+      await nextTick();
+
+      const timedSave = Array.from(timedContainer.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Save Set"),
+      );
+      timedSave?.click();
+      await nextTick();
+
+      expect(addExerciseLogMock).toHaveBeenCalledTimes(1);
+      const timedSaved = addExerciseLogMock.mock.calls[0]?.[0] as ExerciseLog;
+      expect(timedSaved.duration).toBe(2);
+      expect(timedSaved.rpe).toBeUndefined();
+      timedApp.unmount();
+
+      // Unlogged new exercise (Running) during active deload leaves RPE disabled/undefined instead of forcing RPE 6.5
+      addExerciseLogMock.mockClear();
+      const unloggedContainer = document.createElement("div");
+      const unloggedApp = createApp(LogExerciseSheet, {
+        open: true,
+        prefillData: null,
+      });
+      unloggedApp.mount(unloggedContainer);
+      await nextTick();
+
+      selectedExerciseUpdater?.("Running");
+      await nextTick();
+
+      const unloggedSave = Array.from(unloggedContainer.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Save Set"),
+      );
+      unloggedSave?.click();
+      await nextTick();
+
+      expect(addExerciseLogMock).toHaveBeenCalledTimes(1);
+      const unloggedSaved = addExerciseLogMock.mock.calls[0]?.[0] as ExerciseLog;
+      expect(unloggedSaved.exerciseName).toBe("Running");
+      expect(unloggedSaved.rpe).toBeUndefined();
+      unloggedApp.unmount();
+    } finally {
+      mockDeloadActive.value = false;
+      mockDeloadExcludeRanges.value = [];
+      mockLogs.splice(initialLen);
+    }
   });
 });

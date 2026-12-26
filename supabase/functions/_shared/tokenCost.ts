@@ -10,12 +10,7 @@ export interface GeminiModelPricing {
 }
 
 export type TokenRequestKind =
-  | "initial_plan"
-  | "plan_regeneration"
-  | "plan_update"
-  | "session_briefing"
-  | "chat"
-  | "classify";
+  "initial_plan" | "plan_regeneration" | "plan_update" | "session_briefing" | "chat" | "classify";
 
 export interface TokenCountBreakdown {
   promptTokens: number;

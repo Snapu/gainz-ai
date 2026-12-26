@@ -34,9 +34,7 @@ export type SpreadsheetChoiceError =
   | GooglePickerError;
 
 type SpreadsheetInitError =
-  | SpreadsheetChoiceError
-  | "get-spreadsheet-id-failed"
-  | "parse-data-failed";
+  SpreadsheetChoiceError | "get-spreadsheet-id-failed" | "parse-data-failed";
 
 export const useSpreadsheetStore = defineStore("spreadsheet", () => {
   const doc = shallowRef<GoogleSpreadsheet | null>(null) as Ref<GoogleSpreadsheet | null>;

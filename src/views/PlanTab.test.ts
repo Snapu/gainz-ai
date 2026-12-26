@@ -1,6 +1,6 @@
 import { createPinia } from "pinia";
 import { describe, expect, it, vi } from "vitest";
-import { computed, createApp, defineComponent, ref } from "vue";
+import { computed, createApp, defineComponent, h, KeepAlive, nextTick, onMounted, ref } from "vue";
 import { TrainingPlan } from "@/modules/aiCoach/domain";
 import { setLocale } from "@/shared/presentation/i18n";
 
@@ -16,6 +16,8 @@ const samplePlan = TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
 
 const activePlanRef = ref<TrainingPlan | null>(samplePlan);
 const isDeloadActiveRef = ref(false);
+const hasWrappedMock = ref(false);
+const planViewModeRef = ref<"deload" | "base">("deload");
 const deloadDaysRemainingRef = ref(0);
 const deloadProgressPercentRef = ref(0);
 const deloadCurrentDayRef = ref(1);
@@ -23,22 +25,54 @@ const isDeloadReadyToCompleteRef = ref(false);
 const canCompleteDeloadEarlyRef = ref(false);
 const showPostDeloadTransitionRef = ref(false);
 
+const isPlanSessionCompletedMock = vi.fn((_w: number, _d: number) => false);
+const isDeloadSessionCompletedMock = vi.fn((_w: number, _d: number) => false);
+const isShowingDeloadOverlayMock = computed(
+  () => isDeloadActiveRef.value && planViewModeRef.value === "deload",
+);
+
+const activeSessionIndexRef = ref(0);
+const getSessionDisplayStateMock = (
+  session: { weekNumber: number; dayOfWeek: number },
+  index: number,
+) => {
+  const baseDone = isPlanSessionCompletedMock(session.weekNumber, session.dayOfWeek);
+  const deloadDone = isDeloadSessionCompletedMock(session.weekNumber, session.dayOfWeek);
+  if (!isShowingDeloadOverlayMock.value) {
+    if (baseDone) return "base_done" as const;
+    if (index === activeSessionIndexRef.value) return "up_next" as const;
+    return "normal" as const;
+  }
+  if (index === activeSessionIndexRef.value) return "up_next" as const;
+  if (deloadDone) return "deload_done" as const;
+  if (!hasWrappedMock.value && baseDone) return "base_done" as const;
+  return "deload_upcoming" as const;
+};
+
 const mockPlanVm = {
   isLoading: ref(false),
   isRegenerating: ref(false),
   activePlan: activePlanRef,
-  displayedSessions: computed(() => activePlanRef.value?.sessions ?? []),
-  activeSessionIndex: ref(0),
+  displayedSessions: computed(() =>
+    (activePlanRef.value?.sessions ?? []).map((session, index) => ({
+      session,
+      displayState: getSessionDisplayStateMock(session, index),
+    })),
+  ),
+  activeSessionIndex: activeSessionIndexRef,
   showStarterBadge: ref(false),
   starterRemainingCount: ref(30),
   starterLimitCount: ref(30),
   isCoachLocked: ref(false),
   isInPastDueGrace: ref(false),
   isPollingCheckout: ref(false),
-  isPlanSessionCompleted: vi.fn(() => false),
+  isPlanSessionCompleted: isPlanSessionCompletedMock,
+  isDeloadSessionCompleted: isDeloadSessionCompletedMock,
   regeneratePlan: vi.fn(),
   copyPlan: vi.fn(),
   isDeloadActive: isDeloadActiveRef,
+  planViewMode: planViewModeRef,
+  isShowingDeloadOverlay: isShowingDeloadOverlayMock,
   deloadDaysRemaining: deloadDaysRemainingRef,
   deloadEndsAt: ref<Date | null>(null),
   deloadProgressPercent: deloadProgressPercentRef,
@@ -48,13 +82,19 @@ const mockPlanVm = {
   showPostDeloadTransition: showPostDeloadTransitionRef,
   completeDeloadEarly: vi.fn(),
   cancelDeload: vi.fn(),
-  continueCurrentPlan: vi.fn(),
   buildNewMesocycle: vi.fn(),
   dismissPostDeloadTransition: vi.fn(),
 };
 
+let onMountedPlanInit: (() => void) | null = null;
+
 vi.mock("@/modules/aiCoach/presentation", () => ({
-  usePlanTabViewModel: () => mockPlanVm,
+  usePlanTabViewModel: () => {
+    onMounted(() => {
+      onMountedPlanInit?.();
+    });
+    return mockPlanVm;
+  },
   shouldShowWeekBadge: () => true,
   WorkoutExerciseList: defineComponent({ template: '<div data-testid="exercise-list" />' }),
 }));
@@ -77,6 +117,11 @@ function mountPlanTab() {
   app.component("UiBadge", defineComponent({ template: "<span><slot /></span>" }));
   app.component("UiButton", defineComponent({ template: "<button><slot /></button>" }));
   app.component("UiCard", defineComponent({ template: "<div><slot /></div>" }));
+  app.component("UiToggleGroup", defineComponent({ template: "<div><slot /></div>" }));
+  app.component(
+    "UiToggleGroupItem",
+    defineComponent({ props: ["value"], template: "<button><slot /></button>" }),
+  );
   app.mount(host);
   return {
     host,
@@ -244,6 +289,635 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
       isDeloadActiveRef.value = false;
       isDeloadReadyToCompleteRef.value = false;
       deloadCurrentDayRef.value = 1;
+      mounted.unmount();
+    }
+  });
+
+  it("renders per-session Deload and Deload-done badges on session cards when deload is active", () => {
+    setLocale("de");
+    const initialPlan = activePlanRef.value;
+    activePlanRef.value = TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
+      {
+        weekNumber: 1,
+        dayOfWeek: 1,
+        sessionLabel: "Einheit 3",
+        focusDescription: "Pre-deload",
+        exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "8" }],
+      },
+      {
+        weekNumber: 2,
+        dayOfWeek: 1,
+        sessionLabel: "Einheit 4",
+        focusDescription: "Deload done",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+      },
+      {
+        weekNumber: 2,
+        dayOfWeek: 3,
+        sessionLabel: "Einheit 5",
+        focusDescription: "Up next",
+        exercises: [{ exerciseName: "RDL", targetSets: 2, targetReps: "8" }],
+      },
+    ]);
+    mockPlanVm.activeSessionIndex.value = 2;
+    mockPlanVm.isPlanSessionCompleted.mockImplementation(
+      (w: number, d: number) => w === 1 && d === 1,
+    );
+    mockPlanVm.isDeloadSessionCompleted.mockImplementation(
+      (w: number, d: number) => w === 2 && d === 1,
+    );
+    isDeloadActiveRef.value = true;
+
+    const mounted = mountPlanTab();
+    try {
+      const deloadDoneBadge = mounted.host.querySelector(
+        '[data-testid="plan-session-deload-done-badge"]',
+      );
+      expect(deloadDoneBadge?.textContent).toContain("Deload erledigt");
+
+      const deloadBadges = mounted.host.querySelectorAll(
+        '[data-testid="plan-session-deload-badge"]',
+      );
+      expect(deloadBadges).toHaveLength(1);
+      expect(deloadBadges[0]?.textContent).toContain("Deload");
+
+      expect(mounted.host.querySelector('[data-testid="plan-view-mode-toggle"]')).not.toBeNull();
+    } finally {
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = 0;
+      mockPlanVm.isPlanSessionCompleted.mockReturnValue(false);
+      mockPlanVm.isDeloadSessionCompleted.mockReturnValue(false);
+      planViewModeRef.value = "deload";
+      isDeloadActiveRef.value = false;
+      mounted.unmount();
+    }
+  });
+
+  it("renders wrapped session 0 with Deload and Up Next badges instead of Done when plan wraps during active deload", () => {
+    setLocale("de");
+    const initialPlan = activePlanRef.value;
+    activePlanRef.value = TrainingPlan.create("2026-11-15T00:00:00.000Z", 1, [
+      {
+        weekNumber: 1,
+        dayOfWeek: 1,
+        sessionLabel: "Einheit 1",
+        focusDescription: "Push",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+      },
+    ]);
+    mockPlanVm.activeSessionIndex.value = 0;
+    mockPlanVm.isPlanSessionCompleted.mockReturnValue(true);
+    mockPlanVm.isDeloadSessionCompleted.mockReturnValue(true);
+    isDeloadActiveRef.value = true;
+    hasWrappedMock.value = true;
+
+    const mounted = mountPlanTab();
+    try {
+      expect(
+        mounted.host.querySelector('[data-testid="plan-session-deload-done-badge"]'),
+      ).toBeNull();
+      expect(
+        mounted.host.querySelector('[data-testid="plan-session-deload-badge"]'),
+      ).not.toBeNull();
+      expect(mounted.text).toContain("Als Nächstes");
+      expect(mounted.text).not.toContain("Erledigt");
+    } finally {
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = 0;
+      mockPlanVm.isPlanSessionCompleted.mockReturnValue(false);
+      mockPlanVm.isDeloadSessionCompleted.mockReturnValue(false);
+      hasWrappedMock.value = false;
+      planViewModeRef.value = "deload";
+      isDeloadActiveRef.value = false;
+      mounted.unmount();
+    }
+  });
+
+  it("renders second-pass wrapped deload progression with session 0 as Deload erledigt and session 1 as Als Nächstes", () => {
+    setLocale("de");
+    const initialPlan = activePlanRef.value;
+    activePlanRef.value = TrainingPlan.create("2026-11-15T00:00:00.000Z", 1, [
+      {
+        weekNumber: 1,
+        dayOfWeek: 1,
+        sessionLabel: "Einheit 1",
+        focusDescription: "Push",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+      },
+      {
+        weekNumber: 1,
+        dayOfWeek: 3,
+        sessionLabel: "Einheit 2",
+        focusDescription: "Pull",
+        exercises: [{ exerciseName: "Row", targetSets: 2, targetReps: "8" }],
+      },
+    ]);
+    mockPlanVm.activeSessionIndex.value = 1;
+    mockPlanVm.isPlanSessionCompleted.mockReturnValue(true);
+    mockPlanVm.isDeloadSessionCompleted.mockImplementation(
+      (w: number, d: number) => w === 1 && d === 1,
+    );
+    isDeloadActiveRef.value = true;
+    hasWrappedMock.value = true;
+
+    const mounted = mountPlanTab();
+    try {
+      const doneBadges = mounted.host.querySelectorAll(
+        '[data-testid="plan-session-deload-done-badge"]',
+      );
+      expect(doneBadges).toHaveLength(1);
+      expect(doneBadges[0]?.textContent).toContain("Deload erledigt");
+      expect(mounted.text).toContain("Als Nächstes");
+      expect(mounted.text).not.toContain("Erledigt\n");
+    } finally {
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = 0;
+      mockPlanVm.isPlanSessionCompleted.mockReturnValue(false);
+      mockPlanVm.isDeloadSessionCompleted.mockReturnValue(false);
+      hasWrappedMock.value = false;
+      planViewModeRef.value = "deload";
+      isDeloadActiveRef.value = false;
+      mounted.unmount();
+    }
+  });
+
+  it("does not highlight wrapped base_done card with active border in Basisplan mode", () => {
+    setLocale("de");
+    const initialPlan = activePlanRef.value;
+    activePlanRef.value = TrainingPlan.create("2026-11-15T00:00:00.000Z", 1, [
+      {
+        weekNumber: 1,
+        dayOfWeek: 1,
+        sessionLabel: "Einheit 1",
+        focusDescription: "Push",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+      },
+    ]);
+    mockPlanVm.activeSessionIndex.value = 0;
+    mockPlanVm.isPlanSessionCompleted.mockReturnValue(true);
+    mockPlanVm.isDeloadSessionCompleted.mockReturnValue(true);
+    isDeloadActiveRef.value = true;
+    hasWrappedMock.value = true;
+    planViewModeRef.value = "base";
+
+    const mounted = mountPlanTab();
+    try {
+      const card = mounted.host.querySelector('[data-testid="plan-session-card"]');
+      expect(card?.className).toContain("opacity-60");
+      expect(card?.className).not.toContain("border-primary/30");
+      expect(mounted.text).toContain("Erledigt");
+      expect(mounted.text).not.toContain("Als Nächstes");
+    } finally {
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = 0;
+      mockPlanVm.isPlanSessionCompleted.mockReturnValue(false);
+      mockPlanVm.isDeloadSessionCompleted.mockReturnValue(false);
+      hasWrappedMock.value = false;
+      planViewModeRef.value = "deload";
+      isDeloadActiveRef.value = false;
+      mounted.unmount();
+    }
+  });
+});
+
+describe("auto-scroll to next workout", () => {
+  const multiSessionPlan = TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
+    {
+      weekNumber: 1,
+      dayOfWeek: 1,
+      sessionLabel: "Upper A",
+      focusDescription: "Push & Pull",
+      exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
+    },
+    {
+      weekNumber: 1,
+      dayOfWeek: 3,
+      sessionLabel: "Lower A",
+      focusDescription: "Squat & Hinge",
+      exercises: [{ exerciseName: "Back Squat", targetSets: 3, targetReps: "6-8" }],
+    },
+    {
+      weekNumber: 1,
+      dayOfWeek: 5,
+      sessionLabel: "Upper B",
+      focusDescription: "Overhead & Row",
+      exercises: [{ exerciseName: "Overhead Press", targetSets: 3, targetReps: "8-10" }],
+    },
+  ]);
+
+  function mountWithKeepAlive(initialShowPlan = true) {
+    const host = document.createElement("div");
+    const showPlan = ref(initialShowPlan);
+    const DummyTab = defineComponent({ template: '<div data-testid="dummy-tab" />' });
+    const Wrapper = defineComponent({
+      setup() {
+        return () => h(KeepAlive, null, { default: () => h(showPlan.value ? PlanTab : DummyTab) });
+      },
+    });
+    const app = createApp(Wrapper);
+    app.use(createPinia());
+    app.component("EmptyState", defineComponent({ template: "<div><slot /></div>" }));
+    app.component("UiBadge", defineComponent({ template: "<span><slot /></span>" }));
+    app.component("UiButton", defineComponent({ template: "<button><slot /></button>" }));
+    app.component("UiCard", defineComponent({ template: "<div><slot /></div>" }));
+    app.mount(host);
+    return {
+      host,
+      showPlan,
+      unmount: () => app.unmount(),
+    };
+  }
+
+  it("scrolls directly to the active session card on mount when layout metrics are present", async () => {
+    const initialPlan = activePlanRef.value;
+    const initialActiveIdx = mockPlanVm.activeSessionIndex.value;
+    activePlanRef.value = multiSessionPlan;
+    mockPlanVm.activeSessionIndex.value = 2;
+
+    const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    const scrollToSpy = vi.fn();
+    const originalScrollTo = HTMLElement.prototype.scrollTo;
+    HTMLElement.prototype.scrollTo = scrollToSpy;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.tagName === "MAIN") {
+        return { top: 50, height: 600, bottom: 650, left: 0, right: 400, width: 400 } as DOMRect;
+      }
+      if (this.dataset?.sessionIndex === "2") {
+        return { top: 750, height: 220, bottom: 970, left: 0, right: 400, width: 400 } as DOMRect;
+      }
+      return { top: 0, height: 0, bottom: 0, left: 0, right: 0, width: 0 } as DOMRect;
+    };
+
+    const mounted = mountPlanTab();
+    try {
+      await nextTick();
+      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 684, behavior: "auto" });
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+      HTMLElement.prototype.scrollTo = originalScrollTo;
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = initialActiveIdx;
+      mounted.unmount();
+    }
+  });
+
+  it("falls back to scrollIntoView when layout metrics are zero", async () => {
+    const initialPlan = activePlanRef.value;
+    const initialActiveIdx = mockPlanVm.activeSessionIndex.value;
+    activePlanRef.value = multiSessionPlan;
+    mockPlanVm.activeSessionIndex.value = 1;
+
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const scrollIntoViewCalls: Array<{ sessionIndex: string | undefined; options: unknown }> = [];
+    HTMLElement.prototype.scrollIntoView = function (options?: boolean | ScrollIntoViewOptions) {
+      scrollIntoViewCalls.push({ sessionIndex: this.dataset?.sessionIndex, options });
+    };
+
+    const mounted = mountPlanTab();
+    try {
+      await nextTick();
+      expect(scrollIntoViewCalls).toEqual([
+        { sessionIndex: "1", options: { behavior: "auto", block: "start" } },
+      ]);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = initialActiveIdx;
+      mounted.unmount();
+    }
+  });
+
+  it("scrolls back to top: 0 when activeSessionIndex is 0 and container was scrolled down, without redundant scroll at top: 0", async () => {
+    const initialPlan = activePlanRef.value;
+    const initialActiveIdx = mockPlanVm.activeSessionIndex.value;
+    activePlanRef.value = multiSessionPlan;
+    mockPlanVm.activeSessionIndex.value = 0;
+
+    const originalScrollTo = HTMLElement.prototype.scrollTo;
+    const scrollToSpy = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollToSpy;
+
+    const mounted = mountWithKeepAlive(true);
+    try {
+      await nextTick();
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      const main = mounted.host.querySelector("main") as HTMLElement;
+      main.scrollTop = 320;
+
+      mounted.showPlan.value = false;
+      await nextTick();
+      mounted.showPlan.value = true;
+      await nextTick();
+      await nextTick();
+
+      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: "auto" });
+    } finally {
+      HTMLElement.prototype.scrollTo = originalScrollTo;
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = initialActiveIdx;
+      mounted.unmount();
+    }
+  });
+
+  it("scrolls only once on initial KeepAlive mount and re-scrolls on tab re-entry", async () => {
+    const initialPlan = activePlanRef.value;
+    const initialActiveIdx = mockPlanVm.activeSessionIndex.value;
+    activePlanRef.value = multiSessionPlan;
+    mockPlanVm.activeSessionIndex.value = 1;
+
+    const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalScrollTo = HTMLElement.prototype.scrollTo;
+    const scrollToSpy = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollToSpy;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.tagName === "MAIN") {
+        return { top: 50, height: 600, bottom: 650, left: 0, right: 400, width: 400 } as DOMRect;
+      }
+      if (this.dataset?.sessionIndex === "1") {
+        return { top: 400, height: 200, bottom: 600, left: 0, right: 400, width: 400 } as DOMRect;
+      }
+      if (this.dataset?.sessionIndex === "2") {
+        return { top: 750, height: 220, bottom: 970, left: 0, right: 400, width: 400 } as DOMRect;
+      }
+      return { top: 0, height: 0, bottom: 0, left: 0, right: 0, width: 0 } as DOMRect;
+    };
+
+    const mounted = mountWithKeepAlive(true);
+    try {
+      await nextTick();
+      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+      expect(scrollToSpy).toHaveBeenLastCalledWith({ top: 334, behavior: "auto" });
+
+      scrollToSpy.mockClear();
+      mounted.showPlan.value = false;
+      await nextTick();
+
+      mockPlanVm.activeSessionIndex.value = 2;
+      mounted.showPlan.value = true;
+      await nextTick();
+      await nextTick();
+
+      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+      expect(scrollToSpy).toHaveBeenLastCalledWith({ top: 684, behavior: "auto" });
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+      HTMLElement.prototype.scrollTo = originalScrollTo;
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = initialActiveIdx;
+      mounted.unmount();
+    }
+  });
+
+  it("scrolls once plan finishes loading asynchronously without hijacking later reactive updates with same target", async () => {
+    const initialPlan = activePlanRef.value;
+    const initialActiveIdx = mockPlanVm.activeSessionIndex.value;
+    const initialLoading = mockPlanVm.isLoading.value;
+
+    activePlanRef.value = null;
+    mockPlanVm.isLoading.value = true;
+    mockPlanVm.activeSessionIndex.value = -1;
+
+    const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalScrollTo = HTMLElement.prototype.scrollTo;
+    const scrollToSpy = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollToSpy;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.tagName === "MAIN") {
+        return { top: 50, height: 600, bottom: 650, left: 0, right: 400, width: 400 } as DOMRect;
+      }
+      if (this.dataset?.sessionIndex === "2") {
+        return { top: 750, height: 220, bottom: 970, left: 0, right: 400, width: 400 } as DOMRect;
+      }
+      return { top: 0, height: 0, bottom: 0, left: 0, right: 0, width: 0 } as DOMRect;
+    };
+
+    const mounted = mountPlanTab();
+    try {
+      await nextTick();
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      activePlanRef.value = multiSessionPlan;
+      mockPlanVm.isLoading.value = false;
+      mockPlanVm.activeSessionIndex.value = 2;
+      await nextTick();
+
+      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 684, behavior: "auto" });
+
+      // Trigger the watcher again via displayedSessions.length while keeping the same createdAt + activeSessionIndex
+      scrollToSpy.mockClear();
+      activePlanRef.value = TrainingPlan.create(multiSessionPlan.createdAt, 2, [
+        ...multiSessionPlan.sessions,
+        {
+          weekNumber: 2,
+          dayOfWeek: 1,
+          sessionLabel: "Lower B",
+          focusDescription: "Deadlift & Lunge",
+          exercises: [{ exerciseName: "Romanian Deadlift", targetSets: 3, targetReps: "8" }],
+        },
+      ]);
+      await nextTick();
+      expect(scrollToSpy).not.toHaveBeenCalled();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+      HTMLElement.prototype.scrollTo = originalScrollTo;
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = initialActiveIdx;
+      mockPlanVm.isLoading.value = initialLoading;
+      mounted.unmount();
+    }
+  });
+
+  it("scrolls to updated activeSessionIndex when remote logs finish syncing while PlanTab is active", async () => {
+    const initialPlan = activePlanRef.value;
+    const initialActiveIdx = mockPlanVm.activeSessionIndex.value;
+    activePlanRef.value = multiSessionPlan;
+    mockPlanVm.activeSessionIndex.value = 0;
+
+    const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalScrollTo = HTMLElement.prototype.scrollTo;
+    const scrollToSpy = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollToSpy;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.tagName === "MAIN") {
+        return { top: 50, height: 600, bottom: 650, left: 0, right: 400, width: 400 } as DOMRect;
+      }
+      if (this.dataset?.sessionIndex === "2") {
+        return { top: 750, height: 220, bottom: 970, left: 0, right: 400, width: 400 } as DOMRect;
+      }
+      return { top: 0, height: 0, bottom: 0, left: 0, right: 0, width: 0 } as DOMRect;
+    };
+
+    const mounted = mountPlanTab();
+    try {
+      await nextTick();
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      mockPlanVm.activeSessionIndex.value = 2;
+      await nextTick();
+
+      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 684, behavior: "auto" });
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+      HTMLElement.prototype.scrollTo = originalScrollTo;
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = initialActiveIdx;
+      mounted.unmount();
+    }
+  });
+
+  it("re-scrolls when activePlan is replaced in-place without isLoading toggling (e.g. restartCycle)", async () => {
+    const initialPlan = activePlanRef.value;
+    const initialActiveIdx = mockPlanVm.activeSessionIndex.value;
+    activePlanRef.value = multiSessionPlan;
+    mockPlanVm.activeSessionIndex.value = 0;
+
+    const originalScrollTo = HTMLElement.prototype.scrollTo;
+    const scrollToSpy = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollToSpy;
+
+    const mounted = mountPlanTab();
+    try {
+      await nextTick();
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      const main = mounted.host.querySelector("main") as HTMLElement;
+      main.scrollTop = 320;
+
+      activePlanRef.value = multiSessionPlan.restartCycle(new Date("2026-12-01T00:00:00.000Z"));
+      await nextTick();
+
+      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: "auto" });
+    } finally {
+      HTMLElement.prototype.scrollTo = originalScrollTo;
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = initialActiveIdx;
+      mounted.unmount();
+    }
+  });
+
+  it("accounts for existing mainEl.scrollTop and respects the 2px threshold", async () => {
+    const initialPlan = activePlanRef.value;
+    const initialActiveIdx = mockPlanVm.activeSessionIndex.value;
+    activePlanRef.value = multiSessionPlan;
+    mockPlanVm.activeSessionIndex.value = 1;
+
+    const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalScrollTo = HTMLElement.prototype.scrollTo;
+    const scrollToSpy = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollToSpy;
+
+    let cardTop = 450;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.tagName === "MAIN") {
+        return { top: 50, height: 600, bottom: 650, left: 0, right: 400, width: 400 } as DOMRect;
+      }
+      if (this.dataset?.sessionIndex === "1") {
+        return {
+          top: cardTop,
+          height: 200,
+          bottom: cardTop + 200,
+          left: 0,
+          right: 400,
+          width: 400,
+        } as DOMRect;
+      }
+      return { top: 0, height: 0, bottom: 0, left: 0, right: 0, width: 0 } as DOMRect;
+    };
+
+    const mounted = mountWithKeepAlive(true);
+    try {
+      await nextTick();
+      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+      expect(scrollToSpy).toHaveBeenLastCalledWith({ top: 384, behavior: "auto" });
+
+      // Simulate user already scrolled to 200 and card at 450 -> 200 + (450 - 50) - 16 = 584
+      scrollToSpy.mockClear();
+      const main = mounted.host.querySelector("main") as HTMLElement;
+      main.scrollTop = 200;
+      mounted.showPlan.value = false;
+      await nextTick();
+      cardTop = 450;
+      mounted.showPlan.value = true;
+      await nextTick();
+      await nextTick();
+      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+      expect(scrollToSpy).toHaveBeenLastCalledWith({ top: 584, behavior: "auto" });
+
+      // Within 2px threshold: 200 + (67 - 50) - 16 = 201 (|201 - 200| = 1 <= 2) -> skip scrollTo
+      scrollToSpy.mockClear();
+      mounted.showPlan.value = false;
+      await nextTick();
+      main.scrollTop = 200;
+      cardTop = 67;
+      mounted.showPlan.value = true;
+      await nextTick();
+      await nextTick();
+      expect(scrollToSpy).not.toHaveBeenCalled();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+      HTMLElement.prototype.scrollTo = originalScrollTo;
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = initialActiveIdx;
+      mounted.unmount();
+    }
+  });
+
+  it("scrolls only once on cold mount when viewmodel initializes activePlan synchronously in onMounted", async () => {
+    const initialPlan = activePlanRef.value;
+    const initialActiveIdx = mockPlanVm.activeSessionIndex.value;
+    activePlanRef.value = null;
+    mockPlanVm.activeSessionIndex.value = -1;
+    onMountedPlanInit = () => {
+      activePlanRef.value = multiSessionPlan;
+      mockPlanVm.activeSessionIndex.value = 1;
+    };
+
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const scrollIntoViewCalls: Array<{ sessionIndex: string | undefined; options: unknown }> = [];
+    HTMLElement.prototype.scrollIntoView = function (options?: boolean | ScrollIntoViewOptions) {
+      scrollIntoViewCalls.push({ sessionIndex: this.dataset?.sessionIndex, options });
+    };
+
+    const mounted = mountWithKeepAlive(true);
+    try {
+      await nextTick();
+      await nextTick();
+      expect(scrollIntoViewCalls).toEqual([
+        { sessionIndex: "1", options: { behavior: "auto", block: "start" } },
+      ]);
+    } finally {
+      onMountedPlanInit = null;
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = initialActiveIdx;
+      mounted.unmount();
+    }
+  });
+
+  it("does not scroll when activeSessionIndex is -1", async () => {
+    const initialPlan = activePlanRef.value;
+    const initialActiveIdx = mockPlanVm.activeSessionIndex.value;
+    activePlanRef.value = multiSessionPlan;
+    mockPlanVm.activeSessionIndex.value = -1;
+
+    const originalScrollTo = HTMLElement.prototype.scrollTo;
+    const scrollToSpy = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollToSpy;
+
+    const mounted = mountPlanTab();
+    try {
+      await nextTick();
+      expect(scrollToSpy).not.toHaveBeenCalled();
+    } finally {
+      HTMLElement.prototype.scrollTo = originalScrollTo;
+      activePlanRef.value = initialPlan;
+      mockPlanVm.activeSessionIndex.value = initialActiveIdx;
       mounted.unmount();
     }
   });

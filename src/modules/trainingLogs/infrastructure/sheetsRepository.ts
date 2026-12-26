@@ -42,6 +42,7 @@ const CANONICAL_HEADERS = [
   "duration",
   "rpe",
   "loggedAt",
+  "isDeload",
 ];
 
 /**
@@ -49,6 +50,8 @@ const CANONICAL_HEADERS = [
  * Encapsulates all sheet operations and persistence logic.
  */
 export class ExerciseLogsSheetsRepository {
+  private ensuredHeaderSheets = new Set<string>();
+
   constructor(private doc: GoogleSpreadsheet) {}
 
   private sheetTitle(year: number) {
@@ -57,6 +60,16 @@ export class ExerciseLogsSheetsRepository {
 
   private getSheet(year: number) {
     return this.doc.sheetsByTitle[this.sheetTitle(year)];
+  }
+
+  private async ensureHeadersForYear(
+    year: number,
+    sheet: Parameters<typeof ensureSheetHeaders>[0],
+  ): Promise<void> {
+    const title = this.sheetTitle(year);
+    if (this.ensuredHeaderSheets.has(title)) return;
+    await ensureSheetHeaders(sheet, CANONICAL_HEADERS);
+    this.ensuredHeaderSheets.add(title);
   }
 
   private async migrateExistingLogs(year: number): Promise<void> {
@@ -94,7 +107,7 @@ export class ExerciseLogsSheetsRepository {
       console.log(`Migration complete - added UUIDs to ${rowsWithIds.length} existing logs`);
     }
 
-    await ensureSheetHeaders(sheet, CANONICAL_HEADERS);
+    await this.ensureHeadersForYear(year, sheet);
   }
 
   loadCurrentYear(): ResultAsync<
@@ -128,11 +141,9 @@ export class ExerciseLogsSheetsRepository {
           ...log,
           id: log.id || crypto.randomUUID(),
         });
-        const sheet = await getOrCreateSheet(
-          this.doc,
-          this.sheetTitle(parsedLog.loggedAt.getFullYear()),
-          CANONICAL_HEADERS,
-        );
+        const year = parsedLog.loggedAt.getFullYear();
+        const sheet = await getOrCreateSheet(this.doc, this.sheetTitle(year), CANONICAL_HEADERS);
+        await this.ensureHeadersForYear(year, sheet);
         await sheet.addRow(parsedLog);
       },
       (error) => mapMutationError("add", "add-failed", error),
@@ -164,10 +175,12 @@ export class ExerciseLogsSheetsRepository {
     return ResultAsync.fromThrowable(
       async () => {
         const parsedLog = ExerciseLogSchema.parse(log);
-        const sheet = await findSheet(this.doc, this.sheetTitle(parsedLog.loggedAt.getFullYear()));
+        const year = parsedLog.loggedAt.getFullYear();
+        const sheet = await findSheet(this.doc, this.sheetTitle(year));
         if (!sheet) {
           throw new Error("Sheet does not exist.");
         }
+        await this.ensureHeadersForYear(year, sheet);
         const rows = await sheet.getRows<ExerciseLog>();
         const rowToUpdate = rows.find((row) => row.get("id") === log.id);
         if (!rowToUpdate) {

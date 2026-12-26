@@ -24,10 +24,12 @@ capturePendingInviteFromUrl();
 capturePendingCheckoutReturnFromUrl();
 
 const PRELOAD_RELOAD_KEY = "gainz-preload-reload";
+let isReloadingForPreloadError = false;
 window.addEventListener("vite:preloadError", (event) => {
   try {
     if (!sessionStorage.getItem(PRELOAD_RELOAD_KEY)) {
       sessionStorage.setItem(PRELOAD_RELOAD_KEY, "1");
+      isReloadingForPreloadError = true;
       event.preventDefault();
       window.location.reload();
     }
@@ -47,15 +49,28 @@ Sentry.init({
   dsn: "https://4d5bd61bc9b2ac0bdefc804ffe8abf31@o4510880320978944.ingest.de.sentry.io/4510880322617424",
   environment: import.meta.env.VITE_APP_ENV || import.meta.env.MODE,
   beforeSend(event) {
+    if (isReloadingForPreloadError) {
+      return null;
+    }
     return scrubSentryEvent(event);
   },
 });
 
-router.isReady().then(() => {
-  app.mount("#app");
-  try {
-    sessionStorage.removeItem(PRELOAD_RELOAD_KEY);
-  } catch {
-    // Ignore restricted sessionStorage
-  }
-});
+router
+  .isReady()
+  .then(() => {
+    try {
+      sessionStorage.removeItem(PRELOAD_RELOAD_KEY);
+    } catch {
+      // Ignore restricted sessionStorage
+    }
+  })
+  .catch((error) => {
+    if (!isReloadingForPreloadError) {
+      console.error("Router failed initial navigation:", error);
+      Sentry.captureException(error);
+    }
+  })
+  .finally(() => {
+    app.mount("#app");
+  });

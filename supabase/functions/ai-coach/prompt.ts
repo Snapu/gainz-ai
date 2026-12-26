@@ -1,6 +1,15 @@
+import {
+  computeDeloadTargetSets,
+  computeFallbackDeloadLoadKg,
+  EXACT_BODYWEIGHT_TARGET_RE,
+  formatClampedTargetWeight,
+  isPureCardioOrTimedExercise,
+  normalizeExerciseLookupKey,
+  parseNumericTargetWeightKg,
+} from "../_shared/deloadMath.ts";
 import type { CoachActionRequestDto, CoachingMode, PlannedExercise } from "./schemas.ts";
 
-export const COACH_PROMPT_VERSION = "2026-12-deload-v2";
+export const COACH_PROMPT_VERSION = "2026-12-deload-v5";
 
 const INITIAL_LOG_WINDOW_DAYS = 14;
 const EXTENDED_LOG_WINDOW_DAYS = 28;
@@ -43,7 +52,7 @@ When constraints clash, strictly follow this priority order:
 - '# workload' section:
   acwr: If >1.5 AND fatigue.risk >= 3, consider reducing volume. Otherwise, >1.3 is healthy during progressive overload.
   fatigue: 'deload: true' (reactive fatigue) or 'proactiveDue: true' (prolonged training block via 'activeWeeks'). When either is true and 'deload.status !== active', advise taking a deload in 'coachMessage' and include a first-person 'suggestedFollowUps' chip to start a deload week (in the user's locale). NEVER set 'startDeload=true' unless the athlete explicitly requests or confirms starting a deload in '# question'.
-  deload.status='active': Apply standard deload protocol: reduce working sets by ~40–50% (min 2, or 1 if 1–2 planned), reduce load by ~10% quantized (or hold load steady on light isolations where minimum step >15%), stop 1–2 reps shy of normal targets to hit RPE 6.0–6.5. Drop load 15–20% ONLY if the athlete reports acute joint or tendon pain. If 'targetReached: true' (Day 7+ awaiting athlete confirmation), keep prescribing deload targets and remind the athlete they can tap Complete Deload whenever ready.
+  deload.status='active': Apply standard deload protocol: reduce working sets deterministically from '# program' (1–2 planned → 1 set, 3–4 planned → 2 sets, 5+ planned → ~55% rounded, min 2; keep pure timed/distance mobility or cardio without external load unchanged). When '[NEXT_SESSION]' includes 'DELOAD_TARGET:', copy those exact system-computed sets, load, and @RPE6.5 into 'recommendedWorkout' with prescriptionMode='standard'. OBEY 'NEXT:DELOAD@Xkg' in '# exercises' verbatim — it ALREADY includes the ~10% load reduction from pre-deload working weights (NEVER reduce another 10% on top of 'NEXT:DELOAD' or '[deload]' logs). For exercises without 'NEXT:DELOAD', reduce load by ~10% quantized (or hold load steady on light isolations where minimum step >15%). Stop 1–2 reps shy of normal targets to hit RPE 6.0–6.5. Set prescriptionMode='pain_modified' ONLY when the athlete reports acute joint/tendon pain or asks to go lighter/fewer sets for comfort; set prescriptionMode='user_override' ONLY when the athlete explicitly requests custom sets or weight. Even when deload.status='active', any generated or updated 'trainingPlan' MUST store normal non-deloaded base working targets (full sets, normal loads, RPE 8.0–9.0) — apply deload reductions ONLY to 'recommendedWorkout'. If 'targetReached: true' (Day 7+ awaiting athlete confirmation), keep prescribing deload targets and remind the athlete they can tap Complete Deload whenever ready.
   deload.reentry=true (Week 1 post-deload, daysSinceEnd <= 7): Ramp effort smoothly at RPE 7.0–7.5 (allowWeightIncrease: false), using ~95–100% of pre-deload loads on familiar exercises (90–95% on newly swapped variants), and optionally mention starting a fresh mesocycle if readiness/goals fit.
 
 - '# muscles' section (Name: sets/directSets | landmark | freq | hoursRested | recoveryReady | trend):
@@ -60,7 +69,7 @@ When constraints clash, strictly follow this priority order:
   If 'SWAP' flag is present, switch to a mechanical variant using available equipment (e.g. Barbell → Dumbbell, Free weight → Cable/Machine).
 
 - EXERCISE & OVERLOAD RULES:
-  - STRICTLY OBEY 'NEXT:' when present: if action is HOLD, PUSH_REPS, REDUCE_LOAD, or DELOAD, NEVER prescribe a heavier 'targetWeight' than 'NEXT:' unless the athlete explicitly asks for heavier weight in '# question'. Only increase load when 'NEXT:INCREASE_LOAD' is present (all sets hit the top of the rep range within target RPE).
+  - STRICTLY OBEY 'NEXT:' when present on 'recommendedWorkout' (NOTE: any generated or updated 'trainingPlan' ALWAYS stores full non-deloaded base working weights from 'last:' or normal targets at RPE 8.0–9.0, NEVER 'NEXT:DELOAD' reductions): default every exercise to prescriptionMode='standard'. Set prescriptionMode='pain_modified' only for pain/injury reductions, and prescriptionMode='user_override' only when the athlete explicitly instructs custom sets or weight in '# question'. Only increase load on 'standard' when 'NEXT:INCREASE_LOAD' is present (all sets hit the top of the rep range within target RPE).
   - Target RPEs: strength (8.5-9.5), hypertrophy (7.5-9.0), endurance (7.0-8.0). Deload: drop by 2-3 points. ALWAYS populate 'targetRpe' for resistance exercises.
   - Rest Intervals: strength (180-300s), compound hypertrophy (120-180s), isolation hypertrophy (60-120s), endurance (45-90s).
   - Variety Bias: Limit exercises to 1-2 heavy compound movements per muscle group. Favor higher sets of a few key exercises over a large variety of different exercises.
@@ -136,11 +145,7 @@ export function shouldAllowPlanUpdate(mode: CoachingMode, question?: string): bo
 }
 
 export type CoachRequestKind =
-  | "initial_plan"
-  | "plan_regeneration"
-  | "plan_update"
-  | "session_briefing"
-  | "chat";
+  "initial_plan" | "plan_regeneration" | "plan_update" | "session_briefing" | "chat";
 
 export function deriveCoachRequestKind(dto: CoachActionRequestDto): CoachRequestKind {
   if (dto.mode === "planning") {
@@ -160,7 +165,7 @@ export function deriveCoachRequestKind(dto: CoachActionRequestDto): CoachRequest
 export function buildSystemInstruction(mode: CoachingMode): string {
   const modeDirective =
     mode === "planning"
-      ? `\n7. ACTIVE MODE DIRECTIVE (PLANNING):\n- You MUST generate a complete 2-week 'trainingPlan' (matching the user's 'days' per week in '# session') AND output today's first workout session in 'recommendedWorkout' (or an empty array [] ONLY if sickness, injury, or severe fatigue requires a rest day today). Never omit 'trainingPlan'. Always output 2-4 context-aware 'suggestedFollowUps' regarding the newly generated plan (e.g. asking to adjust split days, swap an exercise in the plan, or progress weekly weights).`
+      ? `\n7. ACTIVE MODE DIRECTIVE (PLANNING):\n- You MUST generate a complete 2-week 'trainingPlan' (matching the user's 'days' per week in '# session') AND output today's first workout session in 'recommendedWorkout' (or an empty array [] ONLY if sickness, injury, or severe fatigue requires a rest day today). Never omit 'trainingPlan'. Base-plan invariant: 'trainingPlan' ALWAYS stores full non-deloaded working targets (normal sets, regular loads, RPE 8.0–9.0), even when deload.status='active'. Always output 2-4 context-aware 'suggestedFollowUps' regarding the newly generated plan (e.g. asking to adjust split days, swap an exercise in the plan, or progress weekly weights).`
       : `\n7. ACTIVE MODE DIRECTIVE (EXECUTION):\n- Follow '# program' and use '[NEXT_SESSION]' for today's 'recommendedWorkout' (unless mid-workout Q&A or advising a rest day). Only output 'trainingPlan' if the user explicitly asked to create, change, or adjust their multi-week training plan in '# question'. When you do, 'trainingPlan' REPLACES the existing plan, so it MUST be the complete updated plan with ALL sessions of every week (unchanged sessions included), never only the modified sessions. Output 2-4 context-aware 'suggestedFollowUps' when prescribing today's initial workout (omit during mid-workout set logging).`;
 
   return `${BASE_SYSTEM_INSTRUCTION}${modeDirective}`;
@@ -236,16 +241,22 @@ function formatSetEntry(s: LogEntry): string {
 function compactLogs(logs: LogEntry[]): string {
   if (logs.length === 0) return "(none)";
 
-  const byDate = new Map<string, LogEntry[]>();
+  const byDateAndPhase = new Map<string, { date: string; isDeload: boolean; logs: LogEntry[] }>();
   for (const log of logs) {
-    const existing = byDate.get(log.localDate) ?? [];
-    existing.push(log);
-    byDate.set(log.localDate, existing);
+    const isDeload = log.isDeload === true;
+    const key = `${log.localDate}#${isDeload ? "deload" : "normal"}`;
+    const existing = byDateAndPhase.get(key) ?? {
+      date: log.localDate,
+      isDeload,
+      logs: [],
+    };
+    existing.logs.push(log);
+    byDateAndPhase.set(key, existing);
   }
 
   const lines: string[] = [];
-  for (const [date, dayLogs] of byDate) {
-    lines.push(`${date}:`);
+  for (const { date, isDeload, logs: dayLogs } of byDateAndPhase.values()) {
+    lines.push(`${date}${isDeload ? " [deload]" : ""}:`);
     const byExercise = new Map<string, LogEntry[]>();
     for (const log of dayLogs) {
       const safeName = sanitizePromptText(log.exerciseName);
@@ -438,7 +449,8 @@ type ExerciseProgressionDto = NonNullable<ExerciseE1rmDto["progression"]>;
 function formatProgressionParts(prog: ExerciseProgressionDto): string[] {
   const parts: string[] = [];
   const rpeSuffix = prog.lastMaxRpe != null ? `@${prog.lastMaxRpe}` : "";
-  parts.push(`last:${prog.lastWeightKg}kg×[${prog.lastReps.join(",")}]${rpeSuffix}`);
+  const repsDisplay = prog.lastReps.length > 0 ? `×[${prog.lastReps.join(",")}]` : "";
+  parts.push(`last:${prog.lastWeightKg}kg${repsDisplay}${rpeSuffix}`);
   if (prog.adherence.status !== "no_prior_target") {
     const wasWeight =
       prog.adherence.prescribedWeightKg != null ? `@${prog.adherence.prescribedWeightKg}kg` : "";
@@ -450,9 +462,11 @@ function formatProgressionParts(prog: ExerciseProgressionDto): string[] {
     }
     parts.push(`adh:${prog.adherence.status}`);
   }
-  parts.push(
-    `NEXT:${prog.action.toUpperCase()}@${prog.prescribedWeightKg}kg(${prog.targetRepMin}-${prog.targetRepMax},RPE${prog.targetRpe})`,
-  );
+  const targetDetail =
+    prog.lastReps.length > 0
+      ? `(${prog.targetRepMin}-${prog.targetRepMax},RPE${prog.targetRpe})`
+      : `(RPE${prog.targetRpe})`;
+  parts.push(`NEXT:${prog.action.toUpperCase()}@${prog.prescribedWeightKg}kg${targetDetail}`);
   return parts;
 }
 
@@ -472,7 +486,8 @@ function formatSingleExerciseLine(
   data: ExerciseE1rmDto,
   weeklySets: number | undefined,
 ): string {
-  const parts: string[] = [`e1rm:${data.e1rm}`];
+  const parts: string[] = [];
+  if (data.e1rm > 0) parts.push(`e1rm:${data.e1rm}`);
   if (data.primaryMuscle) parts.push(`muscle:${sanitizePromptText(data.primaryMuscle)}`);
   if (weeklySets) parts.push(`wk:${weeklySets}`);
 
@@ -507,6 +522,7 @@ function formatExercises(
   const sevenDaysAgoMs = nowMs - 7 * 86_400_000;
   const weeklyCounts = new Map<string, number>();
   for (const log of dto.recentLogs) {
+    if (log.isDeload) continue;
     if (Date.parse(log.loggedAt) >= sevenDaysAgoMs) {
       const safeName = sanitizePromptText(log.exerciseName);
       weeklyCounts.set(safeName, (weeklyCounts.get(safeName) ?? 0) + 1);
@@ -523,11 +539,45 @@ function formatExercises(
   return lines.join("\n");
 }
 
-function formatPlanExercise(ex: PlannedExercise): string {
-  let repsStr = "";
-  if (ex.targetDistanceMeters != null) repsStr = `${ex.targetDistanceMeters}m`;
-  else if (ex.targetDurationSeconds != null) repsStr = `${ex.targetDurationSeconds}s`;
-  else repsStr = ex.targetReps ? sanitizePromptText(ex.targetReps) : "";
+function formatExerciseRepsOrDuration(ex: PlannedExercise): string {
+  if (ex.targetDistanceMeters != null) return `${ex.targetDistanceMeters}m`;
+  if (ex.targetDurationSeconds != null) return `${ex.targetDurationSeconds}s`;
+  return ex.targetReps ? sanitizePromptText(ex.targetReps) : "";
+}
+
+function formatPlanDeloadTargetSuffix(
+  ex: PlannedExercise,
+  progressionLookup: ReadonlyMap<string, ExerciseProgressionDto>,
+): string {
+  if (isPureCardioOrTimedExercise(ex)) return "";
+
+  const safeWeight = ex.targetWeight ? sanitizePromptText(ex.targetWeight).trim() : "";
+  const isExactBw = EXACT_BODYWEIGHT_TARGET_RE.test(safeWeight);
+  const deloadSets = computeDeloadTargetSets(ex.targetSets);
+  const repsStr = formatExerciseRepsOrDuration(ex);
+
+  const prog = progressionLookup.get(normalizeExerciseLookupKey(ex.exerciseName));
+  let weightPart = "";
+  if (prog?.action === "deload" && prog.prescribedWeightKg > 0 && !isExactBw) {
+    weightPart = ` @${formatClampedTargetWeight(safeWeight, prog.prescribedWeightKg)}`;
+  } else if (isExactBw) {
+    weightPart = ` @${safeWeight}`;
+  } else {
+    const parsedPlanKg = parseNumericTargetWeightKg(safeWeight);
+    if (parsedPlanKg != null && parsedPlanKg > 0) {
+      const fallbackDeloadKg = computeFallbackDeloadLoadKg(ex.exerciseName, parsedPlanKg);
+      weightPart = ` @${formatClampedTargetWeight(safeWeight, fallbackDeloadKg)}`;
+    }
+  }
+
+  return ` → DELOAD_TARGET: ${deloadSets}×${repsStr}${weightPart} @RPE6.5`;
+}
+
+function formatPlanExercise(
+  ex: PlannedExercise,
+  deloadProgressionLookup?: ReadonlyMap<string, ExerciseProgressionDto>,
+): string {
+  const repsStr = formatExerciseRepsOrDuration(ex);
 
   const parts = [`${ex.targetSets}×${repsStr}`];
   if (ex.targetWeight) parts.push(`@${sanitizePromptText(ex.targetWeight)}`);
@@ -535,33 +585,50 @@ function formatPlanExercise(ex: PlannedExercise): string {
   if (ex.restSeconds) parts.push(`${ex.restSeconds}s`);
   if (ex.supersetId) parts.push(`[SS:${sanitizePromptText(ex.supersetId)}]`);
   if (ex.notes) parts.push(`(${sanitizePromptText(ex.notes)})`);
-  return `  ${sanitizePromptText(ex.exerciseName)}: ${parts.join(" ")}`;
+  const deloadSuffix = deloadProgressionLookup
+    ? formatPlanDeloadTargetSuffix(ex, deloadProgressionLookup)
+    : "";
+  return `  ${sanitizePromptText(ex.exerciseName)}: ${parts.join(" ")}${deloadSuffix}`;
 }
 
 function formatPlanForPrompt(
   plan: NonNullable<CoachActionRequestDto["activePlan"]>,
   completedKeys: ReadonlySet<string>,
+  isDeloadActive = false,
+  e1rm?: CoachActionRequestDto["insights"]["e1rm"],
 ): string {
   const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const lines: string[] = [
     `cycle: ${plan.cycleWeeks}w, created: ${sanitizePromptText(plan.createdAt).slice(0, 10)}`,
   ];
+  const progressionLookup = new Map<string, ExerciseProgressionDto>();
+  if (isDeloadActive && e1rm) {
+    for (const [name, entry] of Object.entries(e1rm)) {
+      if (entry.progression) {
+        progressionLookup.set(normalizeExerciseLookupKey(name), entry.progression);
+      }
+    }
+  }
 
   for (const session of plan.sessions) {
     const dayStr = dayNames[session.dayOfWeek] ?? `Day${session.dayOfWeek}`;
     const sessionKey = `W${session.weekNumber}-D${session.dayOfWeek}`;
     let marker = "";
-    if (completedKeys.has(sessionKey)) {
+    let isNextDeloadSession = false;
+    if (sessionKey === plan.nextUncompletedSessionKey) {
+      marker = isDeloadActive
+        ? " [NEXT_SESSION] (use exact DELOAD_TARGET values below)"
+        : " [NEXT_SESSION]";
+      isNextDeloadSession = isDeloadActive;
+    } else if (completedKeys.has(sessionKey)) {
       marker = " [DONE]";
-    } else if (sessionKey === plan.nextUncompletedSessionKey) {
-      marker = " [NEXT_SESSION]";
     }
 
     const label = sanitizePromptText(session.sessionLabel);
     const focus = sanitizePromptText(session.focusDescription);
     lines.push(`W${session.weekNumber}-${dayStr} ${label} (${focus}):${marker}`);
     for (const ex of session.exercises) {
-      lines.push(formatPlanExercise(ex));
+      lines.push(formatPlanExercise(ex, isNextDeloadSession ? progressionLookup : undefined));
     }
   }
 
@@ -814,11 +881,22 @@ function formatCompactE1rmSection(
   return Object.entries(dto.insights.e1rm)
     .filter(([name]) => recentExerciseNames.has(sanitizePromptText(name)))
     .map(([name, d]) => {
-      const base = `${sanitizePromptText(name)}: ${d.e1rm}kg${d.plateau ? " PLATEAU" : ""}${d.bestRPE != null ? ` @RPE${d.bestRPE}` : ""}`;
-      if (!d.progression) return base;
-      const p = d.progression;
-      const rpeSuffix = p.lastMaxRpe != null ? `@${p.lastMaxRpe}` : "";
-      return `${base} last:${p.lastWeightKg}kg×[${p.lastReps.join(",")}]${rpeSuffix} NEXT:${p.action.toUpperCase()}@${p.prescribedWeightKg}kg(${p.targetRepMin}-${p.targetRepMax})`;
+      const safeName = sanitizePromptText(name);
+      const headerParts: string[] = [];
+      if (d.e1rm > 0) headerParts.push(`${d.e1rm}kg`);
+      if (d.plateau) headerParts.push("PLATEAU");
+      if (d.bestRPE != null) headerParts.push(`@RPE${d.bestRPE}`);
+      if (d.progression) {
+        const p = d.progression;
+        const rpeSuffix = p.lastMaxRpe != null ? `@${p.lastMaxRpe}` : "";
+        const repsSuffix = p.lastReps.length > 0 ? `×[${p.lastReps.join(",")}]` : "";
+        const targetSuffix =
+          p.lastReps.length > 0 ? `(${p.targetRepMin}-${p.targetRepMax})` : `(RPE${p.targetRpe})`;
+        headerParts.push(
+          `last:${p.lastWeightKg}kg${repsSuffix}${rpeSuffix} NEXT:${p.action.toUpperCase()}@${p.prescribedWeightKg}kg${targetSuffix}`,
+        );
+      }
+      return `${safeName}: ${headerParts.join(" ")}`;
     })
     .join(", ");
 }
@@ -836,8 +914,11 @@ export function assembleCoachingPrompt(dto: CoachActionRequestDto): string {
   const completedKeys = new Set(dto.completedSessionKeys ?? []);
   const safeQuestion = dto.question ? sanitizePromptText(dto.question) : "";
 
+  const isDeloadActive = dto.insights.deloadStatus === "active";
   const todayLogs = dto.recentLogs.filter(
-    (l) => Date.parse(l.loggedAt) >= dto.sessionStartBoundaryMs,
+    (l) =>
+      Boolean(l.isDeload) === isDeloadActive &&
+      Date.parse(l.loggedAt) >= dto.sessionStartBoundaryMs,
   );
   const recentExerciseNames = getRecentExerciseNames(dto, nowMs);
   const initialWindow = getInitialLogsWindow(dto.recentLogs, nowMs);
@@ -869,7 +950,14 @@ export function assembleCoachingPrompt(dto: CoachActionRequestDto): string {
   }
 
   if (activePlan) {
-    sections.push(`# program\n${formatPlanForPrompt(activePlan, completedKeys)}`);
+    sections.push(
+      `# program\n${formatPlanForPrompt(
+        activePlan,
+        completedKeys,
+        dto.insights.deloadStatus === "active",
+        dto.insights.e1rm,
+      )}`,
+    );
   }
 
   if (isFirstMessage || safeQuestion) {
@@ -877,9 +965,11 @@ export function assembleCoachingPrompt(dto: CoachActionRequestDto): string {
     if (hist) sections.push(hist);
   }
 
-  if (isFirstMessage) {
+  if (isFirstMessage || safeQuestion) {
     const historicalLogs = initialWindow.logs.filter(
-      (l) => Date.parse(l.loggedAt) < dto.sessionStartBoundaryMs,
+      (l) =>
+        Date.parse(l.loggedAt) < dto.sessionStartBoundaryMs ||
+        Boolean(l.isDeload) !== isDeloadActive,
     );
     if (historicalLogs.length > 0) {
       sections.push(`# ${initialWindow.label}\n${compactLogs(historicalLogs)}`);

@@ -8,6 +8,16 @@ const optionalNumberSchema = z.preprocess((val) => {
   return parseOptionalNumber(val);
 }, z.number().optional());
 
+const optionalBooleanSchema = z.preprocess((val) => {
+  if (typeof val === "boolean") return val;
+  if (typeof val === "string") {
+    const normalized = val.trim().toLowerCase();
+    if (normalized === "true") return true;
+    if (normalized === "false") return false;
+  }
+  return undefined;
+}, z.boolean().optional());
+
 /**
  * Canonical schema for an exercise log entry.
  * Encapsulates domain rules: names are trimmed/normalized, numbers are optional,
@@ -22,6 +32,7 @@ export const ExerciseLogSchema = z.object({
   duration: optionalNumberSchema,
   rpe: optionalNumberSchema,
   loggedAt: z.coerce.date(),
+  isDeload: optionalBooleanSchema,
   synthetic: z.boolean().optional(),
 });
 

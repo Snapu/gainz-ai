@@ -1269,7 +1269,686 @@ describe("useHomeWorkoutViewModel", () => {
       const restored = vm.allWorkoutGroups.value?.[0]?.exercises[0];
       expect(restored?.targetSets).toBe(4);
       expect(restored?.targetWeight).toBe("100 kg");
+      // Client UI has two modes (normal vs active deload); PostDeloadReentry (RPE 7.5) is Coach-only
       expect(restored?.targetRpe).toBe(8);
+      expect(planStore.activePlan?.sessions[0]?.exercises[0]?.targetRpe).toBe(8);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("advances to next split session on the following day after a 2-set deload workout, stays on current session mid-day, and avoids double-discounting", () => {
+    vi.useFakeTimers();
+    try {
+      const day1 = new Date("2026-12-13T10:00:00.000Z");
+      vi.setSystemTime(day1);
+
+      const planStore = useTrainingPlanStore();
+      const deloadStore = useDeloadStore();
+      const logsStore = useExerciseLogsStore();
+
+      planStore.setPlan(
+        TrainingPlan.create("2026-12-01T00:00:00.000Z", 2, [
+          {
+            weekNumber: 2,
+            dayOfWeek: 1,
+            sessionLabel: "Einheit 4",
+            focusDescription: "Push",
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 3,
+                targetReps: "6-10",
+                targetWeight: "80kg",
+                targetRpe: 8.5,
+              },
+            ],
+          },
+          {
+            weekNumber: 2,
+            dayOfWeek: 3,
+            sessionLabel: "Einheit 5",
+            focusDescription: "Legs",
+            exercises: [
+              {
+                exerciseName: "Squat",
+                targetSets: 3,
+                targetReps: "6-10",
+                targetWeight: "110kg",
+                targetRpe: 8.5,
+              },
+            ],
+          },
+        ]),
+      );
+
+      deloadStore.history = [
+        {
+          startedAt: new Date("2026-12-12T08:00:00.000Z").toISOString(),
+          endsAt: new Date("2026-12-19T08:00:00.000Z").toISOString(),
+          fatigueRiskScore: 4,
+          triggeredBy: ["sustainedHighRpe"],
+        },
+      ];
+
+      // Pre-deload working logs: Bench 70kg -> 72.5kg (2.5kg step -> deload 65kg), Squat 100kg (5kg step -> deload 90kg)
+      logsStore.exerciseLogs = [
+        {
+          id: "b-0",
+          exerciseName: "Bench Press",
+          reps: 8,
+          weight: 70,
+          rpe: 8,
+          loggedAt: new Date("2026-12-05T10:00:00.000Z"),
+        },
+        {
+          id: "b-1",
+          exerciseName: "Bench Press",
+          reps: 8,
+          weight: 72.5,
+          rpe: 8.5,
+          loggedAt: new Date("2026-12-10T10:00:00.000Z"),
+        },
+        {
+          id: "s-1",
+          exerciseName: "Squat",
+          reps: 8,
+          weight: 100,
+          rpe: 8.5,
+          loggedAt: new Date("2026-12-08T10:00:00.000Z"),
+        },
+        // User logs 2 deload sets of Bench Press today (day1)
+        {
+          id: "dl-1",
+          exerciseName: "Bench Press",
+          reps: 10,
+          weight: 65,
+          rpe: 6.5,
+          loggedAt: new Date("2026-12-13T09:50:00.000Z"),
+          isDeload: true,
+        },
+        {
+          id: "dl-2",
+          exerciseName: "Bench Press",
+          reps: 10,
+          weight: 65,
+          rpe: 6.5,
+          loggedAt: new Date("2026-12-13T09:55:00.000Z"),
+          isDeload: true,
+        },
+      ];
+
+      const vm = useHomeWorkoutViewModel();
+
+      // Same day: stays on Einheit 4 (Bench Press) and shows workout complete at 2 sets @ 65kg (not double-discounted!)
+      expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
+        exerciseName: "Bench Press",
+        targetSets: 2,
+        targetWeight: "65kg",
+        targetRpe: 6.5,
+      });
+      expect(vm.isWorkoutComplete.value).toBe(true);
+
+      // Next day: rotates cleanly to Einheit 5 (Squat) scaled once from pre-deload 100kg -> 90kg
+      vi.setSystemTime(new Date("2026-12-14T10:00:00.000Z"));
+      vi.advanceTimersByTime(60_000);
+      expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
+        exerciseName: "Squat",
+        targetSets: 2,
+        targetWeight: "90kg",
+        targetRpe: 6.5,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores same-day pre-deload Coach rest day or workout cards during active deload and falls back to deload-projected plan", () => {
+    const planStore = useTrainingPlanStore();
+    const chatStore = useCoachChatStore();
+    const deloadStore = useDeloadStore();
+    const now = new Date();
+
+    planStore.setPlan(
+      TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 1, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Upper A",
+          focusDescription: "Push",
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 4,
+              targetReps: "8",
+              targetWeight: "100 kg",
+              targetRpe: 8,
+            },
+          ],
+        },
+      ]),
+    );
+
+    const beforeDeloadTs = new Date(now.getTime() - 60_000).toISOString();
+    chatStore.addMessage({
+      id: "pre-deload-user",
+      role: "user",
+      content: "Should I rest today?",
+      timestamp: beforeDeloadTs,
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+    chatStore.addMessage({
+      id: "pre-deload-rest",
+      role: "coach",
+      content: JSON.stringify({
+        coachMessage: "Take a rest day today.",
+        recommendedWorkout: [],
+      }),
+      timestamp: new Date(now.getTime() - 30_000).toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+
+    const vm = useHomeWorkoutViewModel();
+    expect(vm.isCoachRestDay.value).toBe(true);
+
+    deloadStore.startDeload(4, ["manual"]);
+    expect(vm.isDeloadActive.value).toBe(true);
+    expect(vm.isCoachRestDay.value).toBe(false);
+    expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
+      exerciseName: "Bench Press",
+      targetSets: 2,
+      targetWeight: "90kg",
+      targetRpe: 6.5,
+    });
+  });
+
+  it("skips stale automated Coach workout for completed last session when active deload wraps to Session 0", () => {
+    const planStore = useTrainingPlanStore();
+    const chatStore = useCoachChatStore();
+    const deloadStore = useDeloadStore();
+    const logsStore = useExerciseLogsStore();
+    const now = new Date();
+    const yesterday = new Date(now.getTime() - 86_400_000);
+
+    deloadStore.history = [
+      {
+        startedAt: new Date(now.getTime() - 3 * 86_400_000).toISOString(),
+        endsAt: new Date(now.getTime() + 4 * 86_400_000).toISOString(),
+        fatigueRiskScore: 3,
+        triggeredBy: ["manual"],
+      },
+    ];
+    planStore.setPlan(
+      TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 1, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Session 0",
+          focusDescription: "Push",
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 4,
+              targetReps: "8",
+              targetWeight: "100 kg",
+              targetRpe: 8,
+            },
+          ],
+        },
+        {
+          weekNumber: 1,
+          dayOfWeek: 3,
+          sessionLabel: "Session 1",
+          focusDescription: "Legs",
+          exercises: [
+            {
+              exerciseName: "Squat",
+              targetSets: 4,
+              targetReps: "6",
+              targetWeight: "120 kg",
+              targetRpe: 8,
+            },
+          ],
+        },
+      ]),
+    );
+    planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+    logsStore.exerciseLogs = [
+      {
+        id: "deload-squat-1",
+        exerciseName: "Squat",
+        weight: 107.5,
+        reps: 6,
+        loggedAt: yesterday,
+        isDeload: true,
+      },
+      {
+        id: "deload-squat-2",
+        exerciseName: "Squat",
+        weight: 107.5,
+        reps: 6,
+        loggedAt: new Date(yesterday.getTime() + 60_000),
+        isDeload: true,
+      },
+    ];
+
+    // Automated Coach workout today still prescribed Session 1 (Squat) before logs wrapped to Session 0
+    chatStore.addMessage({
+      id: "auto-u",
+      role: "user",
+      content: "AI request",
+      timestamp: now.toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+    chatStore.addMessage({
+      id: "auto-c",
+      role: "coach",
+      content: JSON.stringify({
+        coachMessage: "Heute Beine.",
+        recommendedWorkout: [
+          {
+            exerciseName: "Squat",
+            targetSets: 2,
+            targetReps: "6",
+            targetWeight: "107.5kg",
+            targetRpe: 6.5,
+          },
+        ],
+      }),
+      timestamp: now.toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+    });
+
+    const vm = useHomeWorkoutViewModel();
+    expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.exerciseName).toBe("Bench Press");
+    expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
+      targetSets: 2,
+      targetWeight: "90kg",
+      targetRpe: 6.5,
+    });
+  });
+
+  it("uses pre-deload same-day logs for deload target projection and isolates LogSheet prefill across same-day deload transitions", () => {
+    vi.useFakeTimers();
+    try {
+      const morningTime = new Date("2026-12-18T09:00:00");
+      const middayStartTime = new Date("2026-12-18T12:00:00");
+      const deloadSetTime = new Date("2026-12-18T12:01:00");
+      const cancelTime = new Date("2026-12-18T12:02:00");
+
+      vi.setSystemTime(middayStartTime);
+
+      const planStore = useTrainingPlanStore();
+      const deloadStore = useDeloadStore();
+      const logsStore = useExerciseLogsStore();
+
+      planStore.setPlan(
+        TrainingPlan.create("2026-12-11T00:00:00.000Z", 2, [
+          {
+            weekNumber: 1,
+            dayOfWeek: middayStartTime.getDay(),
+            sessionLabel: "Upper A",
+            focusDescription: "Push",
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 4,
+                targetReps: "8",
+                targetWeight: "105 kg",
+                targetRpe: 8.5,
+              },
+            ],
+          },
+        ]),
+      );
+
+      // Earlier morning session (>45m ago) logged at 110kg @ RPE 8.5
+      logsStore.exerciseLogs = [
+        {
+          id: "morning-bench-1",
+          exerciseName: "Bench Press",
+          weight: 110,
+          reps: 8,
+          rpe: 8.5,
+          loggedAt: morningTime,
+        },
+      ];
+
+      // Start deload at 12:00 on the same calendar day
+      deloadStore.startDeload(4, ["manual"]);
+      const vm = useHomeWorkoutViewModel();
+
+      // activeWorkout uses morning 110kg working log (not capped at start-of-day midnight) -> 100kg @ RPE 6.5
+      const deloadExercise = vm.allWorkoutGroups.value?.[0]?.exercises[0];
+      expect(deloadExercise).toMatchObject({
+        exerciseName: "Bench Press",
+        targetSets: 2,
+        targetWeight: "100kg",
+        targetRpe: 6.5,
+      });
+
+      // LogSheet prefill ignores morning 110kg @ RPE 8.5 ("before_deload") -> opens with 100kg @ RPE 6.5
+      expect(deloadExercise).toBeDefined();
+      if (deloadExercise) vm.handleLogExercise(deloadExercise);
+      expect(mockOpenPrefilledLog).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          exerciseName: "Bench Press",
+          weight: 100,
+          rpe: 6.5,
+        }),
+        null,
+      );
+
+      // Athlete logs a deload set (isDeload: true) at 12:01, then cancels deload at 12:02 on the same day
+      vi.setSystemTime(deloadSetTime);
+      logsStore.exerciseLogs.push({
+        id: "deload-bench-1",
+        exerciseName: "Bench Press",
+        weight: 100,
+        reps: 8,
+        rpe: 6.5,
+        loggedAt: deloadSetTime,
+        isDeload: true,
+      });
+
+      vi.setSystemTime(cancelTime);
+      deloadStore.cancelDeload();
+
+      const resumedExercise = vm.allWorkoutGroups.value?.[0]?.exercises[0];
+      expect(resumedExercise).toBeDefined();
+      if (resumedExercise) vm.handleLogExercise(resumedExercise);
+
+      // LogSheet prefill ignores the explicit isDeload: true set (100kg @ 6.5) and resumes today's normal working set (110kg @ 8.5)
+      expect(mockOpenPrefilledLog).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          exerciseName: "Bench Press",
+          weight: 110,
+          rpe: 8.5,
+        }),
+        null,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("advances HomeTab to Session 2 with 0/2 sets when deload starts right after a normal same-day Session 1", () => {
+    vi.useFakeTimers();
+    try {
+      const morningTime = new Date("2026-12-18T09:30:00");
+      const deloadStartTime = new Date("2026-12-18T10:00:00");
+      vi.setSystemTime(deloadStartTime);
+
+      const planStore = useTrainingPlanStore();
+      const deloadStore = useDeloadStore();
+      const logsStore = useExerciseLogsStore();
+
+      const dayOfWeek = deloadStartTime.getDay();
+      const nextDay = (dayOfWeek + 1) % 7;
+      planStore.setPlan(
+        TrainingPlan.create("2026-12-11T00:00:00.000Z", 2, [
+          {
+            weekNumber: 1,
+            dayOfWeek,
+            sessionLabel: "Session 1",
+            focusDescription: "Push",
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 4,
+                targetReps: "8",
+                targetWeight: "100 kg",
+                targetRpe: 8.5,
+              },
+            ],
+          },
+          {
+            weekNumber: 1,
+            dayOfWeek: nextDay,
+            sessionLabel: "Session 2",
+            focusDescription: "Legs",
+            exercises: [
+              {
+                exerciseName: "Squat",
+                targetSets: 4,
+                targetReps: "6",
+                targetWeight: "120 kg",
+                targetRpe: 8.5,
+              },
+            ],
+          },
+        ]),
+      );
+      planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, dayOfWeek)]));
+      logsStore.exerciseLogs = [1, 2, 3, 4].map((idx) => ({
+        id: `morning-${idx}`,
+        exerciseName: "Bench Press",
+        weight: 100,
+        reps: 8,
+        rpe: 8.5,
+        loggedAt: new Date(morningTime.getTime() + idx * 60_000),
+      }));
+
+      deloadStore.startDeload(4, ["manual"]);
+      const vm = useHomeWorkoutViewModel();
+
+      expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
+        exerciseName: "Squat",
+        targetSets: 2,
+      });
+      expect(vm.getExerciseProgress("Squat", 2).done).toBe(0);
+      expect(vm.getExerciseProgress("Bench Press", 2).done).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores ended-deload same-day sets in HomeTab progress after completeDeloadEarly", () => {
+    vi.useFakeTimers();
+    try {
+      const deloadStartedAt = new Date("2026-12-15T08:00:00");
+      const deloadSetTime = new Date("2026-12-18T09:30:00");
+      const completeTime = new Date("2026-12-18T10:00:00");
+      vi.setSystemTime(completeTime);
+
+      const planStore = useTrainingPlanStore();
+      const deloadStore = useDeloadStore();
+      const logsStore = useExerciseLogsStore();
+
+      deloadStore.history = [
+        {
+          startedAt: deloadStartedAt.toISOString(),
+          endsAt: new Date(deloadStartedAt.getTime() + 7 * 86_400_000).toISOString(),
+          fatigueRiskScore: 4,
+          triggeredBy: ["manual"],
+        },
+      ];
+      planStore.setPlan(
+        TrainingPlan.create("2026-12-01T00:00:00.000Z", 2, [
+          {
+            weekNumber: 1,
+            dayOfWeek: completeTime.getDay(),
+            sessionLabel: "Session 1",
+            focusDescription: "Push",
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 4,
+                targetReps: "8",
+                targetWeight: "100 kg",
+                targetRpe: 8.5,
+              },
+            ],
+          },
+        ]),
+      );
+
+      logsStore.exerciseLogs = [
+        {
+          id: "deload-1",
+          exerciseName: "Bench Press",
+          weight: 90,
+          reps: 8,
+          rpe: 6.5,
+          loggedAt: deloadSetTime,
+        },
+        {
+          id: "deload-2",
+          exerciseName: "Bench Press",
+          weight: 90,
+          reps: 8,
+          rpe: 6.5,
+          loggedAt: new Date(deloadSetTime.getTime() + 60_000),
+        },
+      ];
+
+      deloadStore.completeDeloadEarly();
+      expect(deloadStore.active).toBe(false);
+
+      const vm = useHomeWorkoutViewModel();
+      expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
+        exerciseName: "Bench Press",
+        targetSets: 4,
+      });
+      expect(vm.getExerciseProgress("Bench Press", 4).done).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("matches PlanTab/LogSheet deload weight when deload starts within 45 min of a pre-deload set", () => {
+    vi.useFakeTimers();
+    try {
+      const preDeloadTime = new Date("2026-12-18T09:50:00");
+      const deloadStartTime = new Date("2026-12-18T10:00:00");
+      vi.setSystemTime(deloadStartTime);
+
+      const planStore = useTrainingPlanStore();
+      const deloadStore = useDeloadStore();
+      const logsStore = useExerciseLogsStore();
+
+      planStore.setPlan(
+        TrainingPlan.create("2026-12-11T00:00:00.000Z", 2, [
+          {
+            weekNumber: 1,
+            dayOfWeek: deloadStartTime.getDay(),
+            sessionLabel: "Upper A",
+            focusDescription: "Push",
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 4,
+                targetReps: "8",
+                targetWeight: "100 kg",
+                targetRpe: 8.5,
+              },
+            ],
+          },
+        ]),
+      );
+
+      logsStore.exerciseLogs = [
+        {
+          id: "recent-pre-deload",
+          exerciseName: "Bench Press",
+          weight: 110,
+          reps: 8,
+          rpe: 8.5,
+          loggedAt: preDeloadTime,
+        },
+      ];
+
+      deloadStore.startDeload(4, ["manual"]);
+      const vm = useHomeWorkoutViewModel();
+
+      expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
+        exerciseName: "Bench Press",
+        targetSets: 2,
+        targetWeight: "100kg",
+        targetRpe: 6.5,
+      });
+      // Pre-deload set logged 10m ago (<45m) does not keep a stale session timer active in HomeTab
+      expect(vm.currentSessionElapsedText.value).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps isDeload sets excluded from normal set counts and LogSheet prefill after a same-day <72h canceled deload", () => {
+    vi.useFakeTimers();
+    try {
+      const startTime = new Date("2026-12-18T09:00:00");
+      const deloadSetTime = new Date("2026-12-18T09:30:00");
+      const cancelTime = new Date("2026-12-18T10:00:00");
+      vi.setSystemTime(startTime);
+
+      const planStore = useTrainingPlanStore();
+      const deloadStore = useDeloadStore();
+      const logsStore = useExerciseLogsStore();
+
+      planStore.setPlan(
+        TrainingPlan.create("2026-12-11T00:00:00.000Z", 2, [
+          {
+            weekNumber: 1,
+            dayOfWeek: startTime.getDay(),
+            sessionLabel: "Upper A",
+            focusDescription: "Push",
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 4,
+                targetReps: "8",
+                targetWeight: "105 kg",
+                targetRpe: 8.5,
+              },
+            ],
+          },
+        ]),
+      );
+
+      deloadStore.startDeload(4, ["manual"]);
+      vi.setSystemTime(deloadSetTime);
+      logsStore.exerciseLogs = [
+        {
+          id: "canceled-deload-1",
+          exerciseName: "Bench Press",
+          weight: 95,
+          reps: 8,
+          rpe: 6.5,
+          loggedAt: deloadSetTime,
+          isDeload: true,
+        },
+        {
+          id: "canceled-deload-2",
+          exerciseName: "Bench Press",
+          weight: 95,
+          reps: 8,
+          rpe: 6.5,
+          loggedAt: new Date(deloadSetTime.getTime() + 60_000),
+          isDeload: true,
+        },
+      ];
+
+      vi.setSystemTime(cancelTime);
+      deloadStore.cancelDeload();
+      const vm = useHomeWorkoutViewModel();
+
+      expect(vm.getExerciseProgress("Bench Press", 4).done).toBe(0);
+      const resumed = vm.allWorkoutGroups.value?.[0]?.exercises[0];
+      expect(resumed).toBeDefined();
+      if (resumed) vm.handleLogExercise(resumed);
+      expect(mockOpenPrefilledLog).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          exerciseName: "Bench Press",
+          weight: 105,
+          rpe: 8.5,
+        }),
+        null,
+      );
     } finally {
       vi.useRealTimers();
     }

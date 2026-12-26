@@ -8,10 +8,7 @@ export type { TrainingSummary } from "@/modules/trainingSummary/domain";
 type TrainingSummaryLoadError = "load-failed" | "parse-data-failed" | "auth-failed";
 type TrainingSummarySaveError = "save-failed" | "auth-failed";
 type TrainingSummaryLogsLoadError =
-  | "load-failed"
-  | "parse-data-failed"
-  | "sheet-not-found"
-  | "auth-failed";
+  "load-failed" | "parse-data-failed" | "sheet-not-found" | "auth-failed";
 
 export interface TrainingSummaryRepository {
   load: () => ResultAsync<TrainingSummary[], TrainingSummaryLoadError>;

@@ -32,7 +32,7 @@ function buildDailyLoadMap(
   const dailyLoads = new Map<number, number>();
 
   for (const log of logs) {
-    if (log.synthetic) continue;
+    if (log.synthetic || log.isDeload === true) continue;
     const dayKey = getLocalDayIndex(log.loggedAt);
     if (dayKey > targetDay) continue; // Ignore future logs
     dailyLoads.set(dayKey, (dailyLoads.get(dayKey) ?? 0) + calculateSetLoad(log));

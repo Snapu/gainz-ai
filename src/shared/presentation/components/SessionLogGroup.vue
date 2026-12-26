@@ -6,6 +6,7 @@ import {
   uiChevronCircleClass,
   uiChevronCircleHoverClass,
 } from "@/shared/presentation/components/ui/styles";
+import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
 import { t } from "@/shared/presentation/i18n";
 import { formatNumber } from "@/shared/presentation/i18n/formatters";
@@ -20,6 +21,7 @@ defineProps<{
     exerciseCount: number;
   };
   isCollapsed: boolean;
+  isDeload?: boolean;
 }>();
 
 defineEmits<{
@@ -38,7 +40,17 @@ defineEmits<{
       class="w-full flex items-center justify-between p-4 hover:border-primary/50 group border-border/40 shadow-sm transition-all duration-200"
     >
       <div class="flex flex-col items-start relative z-10 w-full">
-        <h3 class="text-micro tracking-widest text-muted-foreground mb-2 group-hover:text-primary/80 transition-colors">{{ date }}</h3>
+        <div class="flex items-center gap-2 mb-2 flex-wrap">
+          <h3 class="text-micro tracking-widest text-muted-foreground group-hover:text-primary/80 transition-colors">{{ date }}</h3>
+          <UiBadge
+            v-if="isDeload"
+            variant="warning"
+            data-testid="past-session-deload-badge"
+            class="uppercase tracking-wider"
+          >
+            {{ t("deload.badge") }}
+          </UiBadge>
+        </div>
         
         <div class="flex items-center gap-3 w-full min-w-0">
           <!-- Duration -->

@@ -6,6 +6,7 @@ import { useAiOrchestratorStore, useTrainingPlanStore } from "@/modules/aiCoach/
 import { useAuthStore } from "@/modules/auth/presentation";
 import { useBillingStore } from "@/modules/billing/presentation";
 import { useDeloadStore } from "@/modules/deload/presentation";
+import { useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
 import { getCurrentLocale, setLocale } from "@/shared/presentation/i18n";
 import { usePlanTabViewModel } from "./usePlanTabViewModel";
 
@@ -253,9 +254,9 @@ describe("usePlanTabViewModel", () => {
 
     const vm = usePlanTabViewModel();
     expect(vm.isDeloadActive.value).toBe(true);
-    expect(vm.displayedSessions.value[0]?.exercises[0]?.targetSets).toBe(2);
-    expect(vm.displayedSessions.value[0]?.exercises[0]?.targetWeight).toBe("90kg");
-    expect(vm.displayedSessions.value[0]?.exercises[0]?.targetRpe).toBe(6.5);
+    expect(vm.displayedSessions.value[0]?.session.exercises[0]?.targetSets).toBe(2);
+    expect(vm.displayedSessions.value[0]?.session.exercises[0]?.targetWeight).toBe("90kg");
+    expect(vm.displayedSessions.value[0]?.session.exercises[0]?.targetRpe).toBe(6.5);
     expect(vm.activePlan.value?.sessions[0]?.exercises[0]?.targetSets).toBe(4);
     expect(vm.activePlan.value?.sessions[0]?.exercises[0]?.targetWeight).toBe("100 kg");
 
@@ -263,7 +264,7 @@ describe("usePlanTabViewModel", () => {
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("4 × 8 · 100 kg · RPE 8"));
   });
 
-  it("supports offline continueCurrentPlan restartCycle and guards buildNewMesocycle when coach locked", async () => {
+  it("guards buildNewMesocycle when coach locked and dismisses transition", async () => {
     const planStore = useTrainingPlanStore();
     const deloadStore = useDeloadStore();
     const billingStore = useBillingStore();
@@ -283,14 +284,11 @@ describe("usePlanTabViewModel", () => {
         },
       ]),
     );
-    planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
-    expect(planStore.completedSessions.size).toBe(1);
 
     const dismissSpy = vi.spyOn(deloadStore, "dismissPostDeloadTransition");
     const vm = usePlanTabViewModel();
 
-    vm.continueCurrentPlan();
-    expect(planStore.completedSessions.size).toBe(0);
+    vm.dismissPostDeloadTransition();
     expect(dismissSpy).toHaveBeenCalledTimes(1);
     expect(generateSpy).not.toHaveBeenCalled();
 
@@ -308,5 +306,321 @@ describe("usePlanTabViewModel", () => {
     await vm.buildNewMesocycle();
     expect(dismissSpy).toHaveBeenCalledTimes(2);
     expect(generateSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps pre-deload completed sessions un-overlaid, advances activeSessionIndex on deload-completed sessions, and anchors weights to pre-deload logs", () => {
+    setLocale("en");
+    const planStore = useTrainingPlanStore();
+    const deloadStore = useDeloadStore();
+    const logsStore = useExerciseLogsStore();
+
+    const now = new Date();
+    const deloadStart = new Date(now.getTime() - 2 * 86_400_000);
+    const deloadEnd = new Date(now.getTime() + 5 * 86_400_000);
+
+    // Pre-deload: W1 session (3 sets @ 62kg then 64kg on Incline DB Press); Deload session: 2 sets @ 58kg
+    logsStore.exerciseLogs = [
+      {
+        id: "pre-0",
+        exerciseName: "Incline DB Press",
+        reps: 10,
+        weight: 62,
+        rpe: 8,
+        loggedAt: new Date(now.getTime() - 10 * 86_400_000),
+      },
+      {
+        id: "pre-1",
+        exerciseName: "Incline DB Press",
+        reps: 9,
+        weight: 64,
+        rpe: 8.5,
+        loggedAt: new Date(now.getTime() - 4 * 86_400_000),
+      },
+      {
+        id: "pre-2",
+        exerciseName: "Incline DB Press",
+        reps: 9,
+        weight: 64,
+        rpe: 8.5,
+        loggedAt: new Date(now.getTime() - 4 * 86_400_000 + 180_000),
+      },
+      {
+        id: "pre-3",
+        exerciseName: "Incline DB Press",
+        reps: 8,
+        weight: 64,
+        rpe: 8.5,
+        loggedAt: new Date(now.getTime() - 4 * 86_400_000 + 360_000),
+      },
+      {
+        id: "dl-1",
+        exerciseName: "Incline DB Press",
+        reps: 10,
+        weight: 58,
+        rpe: 6.5,
+        loggedAt: new Date(now.getTime() - 86_400_000),
+        isDeload: true,
+      },
+      {
+        id: "dl-2",
+        exerciseName: "Incline DB Press",
+        reps: 10,
+        weight: 58,
+        rpe: 6.5,
+        loggedAt: new Date(now.getTime() - 86_400_000 + 180_000),
+        isDeload: true,
+      },
+    ];
+
+    planStore.setPlan(
+      TrainingPlan.create(new Date(now.getTime() - 11 * 86_400_000).toISOString(), 2, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Einheit 3",
+          focusDescription: "Pre-deload done",
+          exercises: [
+            {
+              exerciseName: "Incline DB Press",
+              targetSets: 3,
+              targetReps: "6-10",
+              targetWeight: "64kg",
+              targetRpe: 8.5,
+            },
+          ],
+        },
+        {
+          weekNumber: 2,
+          dayOfWeek: 1,
+          sessionLabel: "Einheit 4",
+          focusDescription: "Deload done",
+          exercises: [
+            {
+              exerciseName: "Incline DB Press",
+              targetSets: 3,
+              targetReps: "6-10",
+              targetWeight: "66kg",
+              targetRpe: 8.5,
+            },
+          ],
+        },
+        {
+          weekNumber: 2,
+          dayOfWeek: 3,
+          sessionLabel: "Einheit 5",
+          focusDescription: "Up next",
+          exercises: [
+            {
+              exerciseName: "Hip Flexor Stretch",
+              targetSets: 2,
+              targetDurationSeconds: 60,
+              targetWeight: "Bodyweight",
+            },
+          ],
+        },
+      ]),
+    );
+    planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+
+    deloadStore.history = [
+      {
+        startedAt: deloadStart.toISOString(),
+        endsAt: deloadEnd.toISOString(),
+        fatigueRiskScore: 4,
+        triggeredBy: ["sustainedHighRpe"],
+      },
+    ];
+
+    const vm = usePlanTabViewModel();
+    expect(vm.isDeloadActive.value).toBe(true);
+    expect(vm.displayedSessions.value[0]?.displayState).toBe("base_done");
+    expect(vm.displayedSessions.value[1]?.displayState).toBe("deload_done");
+    expect(vm.displayedSessions.value[2]?.displayState).toBe("up_next");
+    expect(vm.activeSessionIndex.value).toBe(2); // Advances to Einheit 5!
+
+    // Pre-deload completed Einheit 3 retains original targets and focusDescription
+    expect(vm.displayedSessions.value[0]?.session.focusDescription).toBe("Pre-deload done");
+    expect(vm.displayedSessions.value[0]?.session.exercises[0]).toMatchObject({
+      targetSets: 3,
+      targetWeight: "64kg",
+      targetRpe: 8.5,
+    });
+    // Deload-completed Einheit 4 uses deload overlay anchored to pre-deload 64kg -> 58kg (not 66kg -> 60kg) and deload focusDescription
+    expect(vm.displayedSessions.value[1]?.session.focusDescription).toBe(
+      "Maintenance stimulus & technique focus — reduced volume at RPE 6.5.",
+    );
+    expect(vm.displayedSessions.value[1]?.session.exercises[0]).toMatchObject({
+      targetSets: 2,
+      targetWeight: "58kg",
+      targetRpe: 6.5,
+    });
+    // Upcoming Einheit 5 timed bodyweight stretch remains 2 sets
+    expect(vm.displayedSessions.value[2]?.session.exercises[0]).toMatchObject({
+      targetSets: 2,
+      targetDurationSeconds: 60,
+      targetWeight: "Bodyweight",
+    });
+
+    // Toggling to Base Plan shows raw base targets & original focusDescription without mutating copyPlan,
+    // and keeps Basisplan Up Next anchored to unrotated base completedSessions (W2-D1 = index 1, not W2-D3 = index 2)
+    vm.planViewMode.value = "base";
+    expect(vm.isShowingDeloadOverlay.value).toBe(false);
+    expect(vm.activeSessionIndex.value).toBe(1);
+    expect(vm.displayedSessions.value[0]?.displayState).toBe("base_done");
+    expect(vm.displayedSessions.value[1]?.displayState).toBe("up_next");
+    expect(vm.displayedSessions.value[1]?.session.focusDescription).toBe("Deload done");
+    expect(vm.displayedSessions.value[1]?.session.exercises[0]).toMatchObject({
+      targetSets: 3,
+      targetWeight: "66kg",
+      targetRpe: 8.5,
+    });
+  });
+
+  it("wraps activeSessionIndex back to 0 and keeps deload overlay on session 0 when all sessions are completed during an active deload", () => {
+    setLocale("en");
+    const planStore = useTrainingPlanStore();
+    const deloadStore = useDeloadStore();
+    const now = new Date();
+    planStore.setPlan(
+      TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 1, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Einheit 1",
+          focusDescription: "Heavy Progressive Overload",
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetReps: "8",
+              targetWeight: "100kg",
+              targetRpe: 8.5,
+            },
+          ],
+        },
+      ]),
+    );
+    planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+    deloadStore.history = [
+      {
+        startedAt: new Date(now.getTime() - 86_400_000).toISOString(),
+        endsAt: new Date(now.getTime() + 6 * 86_400_000).toISOString(),
+        fatigueRiskScore: 3,
+        triggeredBy: ["manual"],
+      },
+    ];
+
+    const vm = usePlanTabViewModel();
+    expect(vm.activeSessionIndex.value).toBe(0);
+    const [firstItem] = vm.displayedSessions.value;
+    expect(firstItem).toBeDefined();
+    if (!firstItem) return;
+    expect(firstItem.displayState).toBe("up_next");
+    expect(firstItem.session.focusDescription).toBe(
+      "Maintenance stimulus & technique focus — reduced volume at RPE 6.5.",
+    );
+    expect(firstItem.session.exercises[0]).toMatchObject({
+      targetSets: 2,
+      targetWeight: "90kg",
+      targetRpe: 6.5,
+    });
+    vm.planViewMode.value = "base";
+    expect(vm.activeSessionIndex.value).toBe(-1);
+    expect(vm.displayedSessions.value[0]?.displayState).toBe("base_done");
+  });
+
+  it("second-pass deload wrap marks wrapped session 0 deload_done and session 1 up_next instead of deload_done", () => {
+    setLocale("en");
+    const planStore = useTrainingPlanStore();
+    const deloadStore = useDeloadStore();
+    const logsStore = useExerciseLogsStore();
+    const now = new Date();
+    const deloadStart = new Date(now.getTime() - 6 * 86_400_000);
+    const deloadEnd = new Date(now.getTime() + 8 * 86_400_000);
+
+    logsStore.exerciseLogs = [
+      // Pre-deload E1 + E2 done
+      {
+        id: "p1",
+        exerciseName: "Bench Press",
+        weight: 80,
+        reps: 8,
+        loggedAt: new Date(now.getTime() - 10 * 86_400_000),
+      },
+      {
+        id: "p1b",
+        exerciseName: "Bench Press",
+        weight: 80,
+        reps: 8,
+        loggedAt: new Date(now.getTime() - 10 * 86_400_000 + 60_000),
+      },
+      {
+        id: "p2",
+        exerciseName: "Squat",
+        weight: 100,
+        reps: 6,
+        loggedAt: new Date(now.getTime() - 8 * 86_400_000),
+      },
+      {
+        id: "p2b",
+        exerciseName: "Squat",
+        weight: 100,
+        reps: 6,
+        loggedAt: new Date(now.getTime() - 8 * 86_400_000 + 60_000),
+      },
+      // Deload pass 2: completed E1 cleanly
+      {
+        id: "d1",
+        exerciseName: "Bench Press",
+        weight: 72.5,
+        reps: 8,
+        loggedAt: new Date(now.getTime() - 2 * 86_400_000),
+        isDeload: true,
+      },
+      {
+        id: "d1b",
+        exerciseName: "Bench Press",
+        weight: 72.5,
+        reps: 8,
+        loggedAt: new Date(now.getTime() - 2 * 86_400_000 + 60_000),
+        isDeload: true,
+      },
+    ];
+    planStore.setPlan(
+      TrainingPlan.create(new Date(now.getTime() - 12 * 86_400_000).toISOString(), 1, [
+        {
+          weekNumber: 1,
+          dayOfWeek: 1,
+          sessionLabel: "Einheit 1",
+          focusDescription: "Push",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        },
+        {
+          weekNumber: 1,
+          dayOfWeek: 3,
+          sessionLabel: "Einheit 2",
+          focusDescription: "Legs",
+          exercises: [{ exerciseName: "Squat", targetSets: 2, targetReps: "6" }],
+        },
+      ]),
+    );
+    planStore.setCompletedSessions(new Set(["W1-D1", "W1-D3"]));
+    deloadStore.history = [
+      {
+        startedAt: deloadStart.toISOString(),
+        endsAt: deloadEnd.toISOString(),
+        fatigueRiskScore: 3,
+        triggeredBy: ["manual"],
+      },
+    ];
+
+    const vm = usePlanTabViewModel();
+    expect(vm.activeSessionIndex.value).toBe(1);
+    const [s0, s1] = vm.displayedSessions.value;
+    expect(s0).toBeDefined();
+    expect(s1).toBeDefined();
+    if (!s0 || !s1) return;
+    expect(s0.displayState).toBe("deload_done");
+    expect(s1.displayState).toBe("up_next");
   });
 });

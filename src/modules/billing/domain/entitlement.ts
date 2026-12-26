@@ -1,12 +1,7 @@
 export type EntitlementSource = "subscription" | "invite_grant" | "free_allowance" | "none";
 
 export type SubscriptionStatus =
-  | "active"
-  | "trialing"
-  | "past_due"
-  | "canceled"
-  | "unpaid"
-  | "paused";
+  "active" | "trialing" | "past_due" | "canceled" | "unpaid" | "paused";
 
 export const BETA_EVAL_CONSENT_VERSION = "2026-12-beta-v1";
 

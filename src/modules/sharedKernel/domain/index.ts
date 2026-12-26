@@ -6,3 +6,4 @@ export * from "./number";
 export * from "./parseData";
 export * from "./time";
 export * from "./userProgress";
+export * from "./volumeLandmarkBounds";

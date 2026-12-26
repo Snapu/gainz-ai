@@ -195,4 +195,38 @@ describe("UiProgressionLine", () => {
 
     app.unmount();
   });
+
+  it("renders orange deload styling and D marker on deload sessions", async () => {
+    const sessions = [
+      {
+        key: "pre",
+        dateLabel: "10. Dez.",
+        sets: [{ weight: 64, reps: 9 }],
+      },
+      {
+        key: "deload",
+        dateLabel: "13. Dez.",
+        isDeload: true,
+        sets: [{ weight: 58, reps: 10 }],
+      },
+    ];
+
+    const Host = defineComponent({
+      setup() {
+        return () => h(UiProgressionLine, { sessions });
+      },
+    });
+
+    const container = document.createElement("div");
+    const app = createApp(Host);
+    app.mount(container);
+    await nextTick();
+
+    const deloadDots = container.querySelectorAll('circle[data-deload="true"]');
+    expect(deloadDots).toHaveLength(1);
+    const deloadDateText = container.querySelector('text[data-deload="true"]');
+    expect(deloadDateText?.textContent?.trim()).toBe("13. Dez. · D");
+
+    app.unmount();
+  });
 });

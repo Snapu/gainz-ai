@@ -1,21 +1,24 @@
 export type {
+  DeloadExcludeRange,
   DeloadOverlayExerciseShape,
   DeloadRecommendationKind,
+  FatigueRiskLevel,
   MuscleActivation,
   MuscleGroup,
   MuscleGroupInsight,
   ProjectDeloadWorkoutOptions,
   VolumeLandmark,
+  VolumeLandmarks,
 } from "@/modules/trainingInsights/domain";
 export {
-  computeDeloadTargetSets,
+  classifyStaticLandmark,
   getMuscleActivation,
   isBilateralDumbbellExercise,
-  MAX_FATIGUE_RISK_SCORE,
   normalizeExerciseName,
-  projectDeloadExercise,
-  projectDeloadWorkout,
   RECOVERY_HOURS,
   resolveDeloadRecommendationKind,
+  resolveFatigueRiskLevel,
+  resolveManualPhasePrefill,
+  resolveVolumeLandmarks,
   VOLUME_LANDMARKS,
 } from "@/modules/trainingInsights/domain";

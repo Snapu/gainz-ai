@@ -6,7 +6,9 @@ import {
   isFatigueTriggerId,
   MAX_FATIGUE_RISK_SCORE,
   resolveDeloadRecommendationKind,
+  resolveFatigueRiskLevel,
 } from "./fatigueDetection";
+import { VOLUME_LANDMARKS } from "./volumeLandmarks";
 
 function buildMockLogs(
   weeklySets: number[],
@@ -281,6 +283,8 @@ describe("calculateFatigueInsight", () => {
         isoWeekSets: 16,
         isoWeekDirectSets: 16,
         landmark: "above_MRV" as const,
+        resolvedLandmarks: VOLUME_LANDMARKS.Chest,
+        isTrendOverridden: false,
         volumeTrend: "up" as const,
         frequencyPerWeek: 3,
         hoursSinceLastTrained: 48,
@@ -293,6 +297,8 @@ describe("calculateFatigueInsight", () => {
         isoWeekSets: 15,
         isoWeekDirectSets: 15,
         landmark: "above_MRV" as const,
+        resolvedLandmarks: VOLUME_LANDMARKS.Quads,
+        isTrendOverridden: false,
         volumeTrend: "up" as const,
         frequencyPerWeek: 2,
         hoursSinceLastTrained: 72,
@@ -435,5 +441,15 @@ describe("calculateFatigueInsight", () => {
         false,
       ),
     ).toBeNull();
+  });
+
+  it("maps additive risk scores to qualitative fatigue levels", () => {
+    expect(resolveFatigueRiskLevel(0)).toBe("low");
+    expect(resolveFatigueRiskLevel(1)).toBe("mild");
+    expect(resolveFatigueRiskLevel(2)).toBe("mild");
+    expect(resolveFatigueRiskLevel(3)).toBe("elevated");
+    expect(resolveFatigueRiskLevel(4)).toBe("elevated");
+    expect(resolveFatigueRiskLevel(5)).toBe("high");
+    expect(resolveFatigueRiskLevel(8)).toBe("high");
   });
 });

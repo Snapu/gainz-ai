@@ -1,4 +1,8 @@
-import type { MuscleGroup } from "@/modules/sharedKernel/domain";
+import {
+  computePersonalLandmarkBounds,
+  type MuscleGroup,
+  type VolumeLandmarkBaseline,
+} from "@/modules/sharedKernel/domain";
 
 /**
  * Physiological metric bounds representing empirical discoveries of an athlete's
@@ -34,6 +38,12 @@ export interface PhysiologicalMetric {
 export type PhysiologicalMetricsMap = Record<MuscleGroup, PhysiologicalMetric>;
 
 /**
+ * Structural population baseline passed from callers without coupling `profile`
+ * to `trainingInsights`. Anchors discovery guardrails to static reference bounds.
+ */
+export type EmpiricalDiscoveryBaseline = VolumeLandmarkBaseline;
+
+/**
  * Structural type for the insight required to run empirical discovery.
  * Uses primitive types to avoid tight coupling to the TrainingInsights bounded context.
  */
@@ -41,35 +51,104 @@ export interface EmpiricalDiscoveryInput {
   sets: number;
   landmark: string;
   trendStatus?: "improving" | "plateau" | "dropping" | "stable";
+  baseline?: EmpiricalDiscoveryBaseline;
+}
+
+const DISCOVERY_MRV_EMA_ALPHA = 0.3;
+const DISCOVERY_MRV_COOLDOWN_DAYS = 7;
+const MS_PER_DAY = 86_400_000;
+
+function roundToTenth(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function isWithinMrvCooldown(existingMetric?: PhysiologicalMetric, referenceDate?: Date): boolean {
+  if (!existingMetric?.lastUpdated || existingMetric.personalMRV === undefined || !referenceDate) {
+    return false;
+  }
+  const refMs = referenceDate.getTime();
+  const updatedMs = Date.parse(existingMetric.lastUpdated);
+  if (!Number.isFinite(refMs) || !Number.isFinite(updatedMs)) return false;
+  const ageDays = (refMs - updatedMs) / MS_PER_DAY;
+  return ageDays >= 0 && ageDays < DISCOVERY_MRV_COOLDOWN_DAYS;
+}
+
+function sanitizeExistingMrv(
+  existingMrv?: number,
+  baseline?: EmpiricalDiscoveryBaseline,
+): number | undefined {
+  if (existingMrv === undefined || !Number.isFinite(existingMrv) || existingMrv <= 0) {
+    return undefined;
+  }
+  if (!baseline) return existingMrv;
+  const bounds = computePersonalLandmarkBounds(baseline);
+  if (existingMrv < baseline.mavLow || existingMrv > bounds.mrvCap) {
+    return undefined;
+  }
+  return existingMrv;
+}
+
+function discoverPersonalMav(
+  sets: number,
+  existingMav?: number,
+  baseline?: EmpiricalDiscoveryBaseline,
+): Partial<Omit<PhysiologicalMetric, "muscleGroup">> | null {
+  const bounds = baseline ? computePersonalLandmarkBounds(baseline) : null;
+  const validExisting =
+    existingMav !== undefined && Number.isFinite(existingMav) && existingMav > 0
+      ? bounds
+        ? Math.min(existingMav, bounds.mavHighCap)
+        : existingMav
+      : 0;
+  const floor = Math.max(validExisting, baseline?.mavHigh ?? 0);
+  const capped = bounds ? Math.min(sets, bounds.mavHighCap) : sets;
+  const candidate = roundToTenth(capped);
+  return candidate > floor ? { personalMAV: candidate } : null;
+}
+
+function discoverPersonalMrv(
+  sets: number,
+  existingMetric?: PhysiologicalMetric,
+  baseline?: EmpiricalDiscoveryBaseline,
+  referenceDate?: Date,
+): Partial<Omit<PhysiologicalMetric, "muscleGroup">> | null {
+  if (baseline && sets < baseline.mavLow) return null;
+  if (isWithinMrvCooldown(existingMetric, referenceDate)) return null;
+
+  const sanitizedExisting = sanitizeExistingMrv(existingMetric?.personalMRV, baseline);
+  const anchor = sanitizedExisting ?? baseline?.mrv;
+  const raw =
+    anchor !== undefined
+      ? (1 - DISCOVERY_MRV_EMA_ALPHA) * anchor + DISCOVERY_MRV_EMA_ALPHA * sets
+      : sets;
+
+  const bounds = baseline ? computePersonalLandmarkBounds(baseline) : null;
+  const clamped = bounds ? Math.min(Math.max(raw, bounds.mrvFloor), bounds.mrvCap) : raw;
+  const nextMrv = roundToTenth(clamped);
+
+  if (sanitizedExisting !== undefined && nextMrv === sanitizedExisting) return null;
+  return { personalMRV: nextMrv };
 }
 
 /**
  * Domain policy for Empirical Landmark Discovery.
  * Evaluates recent training insights against existing metrics to determine
- * if a new personal volume landmark has been discovered.
- *
- * @param insight The current state of training for a muscle group
- * @param existingMetric The previously discovered metrics, if any
- * @returns The updates to apply, or null if no new discovery was made
+ * if a new personal volume landmark has been discovered:
+ * - `personalMAV`: only records progression above population `mavHigh` (capped at +30%).
+ * - `personalMRV`: requires `sets >= baseline.mavLow`, enforces a 7-day cooldown when
+ *   `referenceDate` is given, smooths via EMA (α = 0.3) from a sanitized anchor, and
+ *   clamps within `[-25% (floor mavLow + 2), +30%]` of population `mrv`.
  */
 export function calculateMetricUpdates(
   insight: EmpiricalDiscoveryInput,
   existingMetric?: PhysiologicalMetric,
+  referenceDate?: Date,
 ): Partial<Omit<PhysiologicalMetric, "muscleGroup">> | null {
-  const updates: Partial<Omit<PhysiologicalMetric, "muscleGroup">> = {};
-  let hasUpdates = false;
-
   if (insight.trendStatus === "improving" && insight.landmark === "at_MAV") {
-    const existingMAV = existingMetric?.personalMAV || 0;
-    if (insight.sets > existingMAV) {
-      updates.personalMAV = insight.sets;
-      hasUpdates = true;
-    }
-  } else if (insight.trendStatus === "dropping" && insight.landmark === "above_MRV") {
-    // If they are dropping while above MRV, the current volume is recorded as their MRV ceiling.
-    updates.personalMRV = insight.sets;
-    hasUpdates = true;
+    return discoverPersonalMav(insight.sets, existingMetric?.personalMAV, insight.baseline);
   }
-
-  return hasUpdates ? updates : null;
+  if (insight.trendStatus === "dropping" && insight.landmark === "above_MRV") {
+    return discoverPersonalMrv(insight.sets, existingMetric, insight.baseline, referenceDate);
+  }
+  return null;
 }

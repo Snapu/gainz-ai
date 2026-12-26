@@ -1,8 +1,23 @@
+import {
+  type ExerciseEquipmentType,
+  inferExerciseEquipment,
+  isBilateralDumbbellExercise,
+  isDumbbellExercise,
+  resolveFallbackStepByEquipment,
+  roundToTwoDecimals,
+} from "@shared-edge/deloadMath";
 import { exerciseNameKey, getLocalDayIndex, type MuscleGroup } from "@/modules/sharedKernel/domain";
 import type { DeloadExcludeRange } from "./deloadPhase";
 
 // Re-export for backward compatibility
 export type { MuscleGroup };
+export {
+  type ExerciseEquipmentType,
+  inferExerciseEquipment,
+  isBilateralDumbbellExercise,
+  isDumbbellExercise,
+  roundToTwoDecimals,
+};
 
 /** A secondary muscle contribution: the muscle group and a fractional credit (0–1). */
 export interface SecondaryMuscleActivation {
@@ -69,42 +84,6 @@ export function getProgressionIncrement(category: ExerciseCategory): number {
   }
 }
 
-export type ExerciseEquipmentType = "barbell" | "dumbbell" | "cable_machine" | "bodyweight";
-
-const DUMBBELL_PATTERN = /\b(?:dumbbell|dumbbells|db|kh)\b|kurzhantel/i;
-const INHERENT_DUMBBELL_PATTERN =
-  /\b(?:arnold press|lateral raises?|seitheben|front raises?|frontheben|hammer curls?|concentration curls?|konzentrationscurls?|goblet squat)\b/i;
-const SINGLE_DUMBBELL_PATTERN =
-  /\b(?:one[- ]?arm|single[- ]?arm|unilateral|einarmig\w*|goblet|pullover|concentration|konzentrations\w*|suitcase|koffer|dumbbell row|kurzhantelrudern)\b|überz[üu]ge/i;
-const BODYWEIGHT_PATTERN =
-  /\b(pull-?ups?|chin-?ups?|klimmz[üu]ge|push-?ups?|liegest[üu]tze|dips|planks?|crunches?|ab wheel|hanging leg raise|leg raises|beinheben|nordic curl)\b/i;
-const CABLE_MACHINE_PATTERN =
-  /\b(?:cable|kabel\w*|machine|maschine\w*|latzug\w*|latziehen\w*|pulldowns?|seated rows?|leg press|beinpresse\w*|leg curls?|beinbeuger\w*|leg extensions?|beinstrecker\w*|butterfly|pec deck|chest press|hack squat|face pulls?|pushdowns?|trizepsdr[üu]cken\w*|smith|multipresse\w*)\b/i;
-
-/** Infers the equipment category from an exercise name for load quantization. */
-export function inferExerciseEquipment(exerciseName: string): ExerciseEquipmentType {
-  if (DUMBBELL_PATTERN.test(exerciseName)) return "dumbbell";
-  if (BODYWEIGHT_PATTERN.test(exerciseName)) return "bodyweight";
-  if (CABLE_MACHINE_PATTERN.test(exerciseName)) return "cable_machine";
-  if (INHERENT_DUMBBELL_PATTERN.test(exerciseName)) return "dumbbell";
-  return "barbell";
-}
-
-/** Returns true when an exercise uses dumbbells. */
-export function isDumbbellExercise(exerciseName: string): boolean {
-  return inferExerciseEquipment(exerciseName) === "dumbbell";
-}
-
-/** Returns true when an exercise uses a pair of dumbbells (internally stored as total weight). */
-export function isBilateralDumbbellExercise(exerciseName: string): boolean {
-  return isDumbbellExercise(exerciseName) && !SINGLE_DUMBBELL_PATTERN.test(exerciseName);
-}
-
-/** Rounds a numeric weight or increment to two decimal places. */
-export function roundToTwoDecimals(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
 function isWeightedPositiveRepLog<T extends { weight?: number; reps?: number }>(
   log: T,
 ): log is T & { weight: number; reps: number } {
@@ -159,26 +138,6 @@ function findSmallestObservedStep(
   return smallestDiff;
 }
 
-function fallbackStepByEquipment(
-  equipment: Exclude<ExerciseEquipmentType, "bodyweight">,
-  category: ExerciseCategory,
-  currentWeightKg = 0,
-  isBilateralDb = true,
-): number {
-  if (equipment === "dumbbell") {
-    const threshold = isBilateralDb ? 24 : 12;
-    const baseStep = isBilateralDb ? 2 : 1;
-    return currentWeightKg > threshold ? baseStep * 2 : baseStep;
-  }
-  if (equipment === "cable_machine") {
-    return category === "lower-compound" && currentWeightKg >= 80 ? 5 : 2.5;
-  }
-  if (category === "lower-compound" && (currentWeightKg <= 0 || currentWeightKg >= 60)) {
-    return 5;
-  }
-  return 2.5;
-}
-
 /**
  * Resolves the smallest realistic load step (in kg, total combined weight for bilateral dumbbells)
  * by prioritizing observed steps from the athlete's logged weight history and falling back
@@ -207,7 +166,12 @@ export function resolveProgressionStepKg(
   const observed = findSmallestObservedStep(loggedWeights, minObserved);
   if (observed !== null) return observed;
 
-  return fallbackStepByEquipment(equipment, category, currentWeightKg, isBilateralDb);
+  return resolveFallbackStepByEquipment(
+    equipment,
+    category === "lower-compound",
+    currentWeightKg,
+    isBilateralDb,
+  );
 }
 
 /** Helper to build a MuscleActivation entry concisely. */
@@ -479,22 +443,13 @@ export function clusterLogsIntoSessions<T extends { loggedAt: Date }>(
   return clusters;
 }
 
-/** True when a timestamp falls inside an active/completed deload exclusion window `(start, end]`. */
-export function isInExcludeRanges(
-  loggedAt: Date,
-  excludeRanges?: readonly DeloadExcludeRange[],
-): boolean {
-  if (!excludeRanges || excludeRanges.length === 0) return false;
-  return excludeRanges.some((range) => loggedAt > range.start && loggedAt <= range.end);
-}
-
 /**
  * Returns local calendar day indices in `[range.start, min(range.end, targetDay, start + maxDays - 1)]`
  * that should be baseline-imputed, preserving boundary days that already contain non-synthetic sets
  * logged before `range.start` or after `range.end`.
  */
 export function getImputableDeloadDays(
-  logs: readonly { loggedAt: Date; synthetic?: boolean }[],
+  logs: readonly { loggedAt: Date; synthetic?: boolean; isDeload?: boolean }[],
   range: DeloadExcludeRange,
   targetDay: number,
   maxImputeDays = 10,
@@ -506,7 +461,7 @@ export function getImputableDeloadDays(
 
   const preservedBoundaryDays = new Set<number>();
   for (const log of logs) {
-    if (log.synthetic) continue;
+    if (log.synthetic || log.isDeload) continue;
     const dayIdx = getLocalDayIndex(log.loggedAt);
     if (dayIdx !== rangeStartDay && dayIdx !== rangeEndDay) continue;
     if (log.loggedAt <= range.start || log.loggedAt > range.end) {

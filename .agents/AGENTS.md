@@ -7,7 +7,7 @@
 - **Architecture**: Strict Domain-Driven Design (DDD), enforced automatically by `src/modules/architecture.boundaries.test.ts`. Model the business using ubiquitous language. Keep aggregates small. The domain layer must have NO external or infrastructure dependencies.
 - **Tone & Terminology**:
   - **Athletic & Scientific Nüchternheit**: Use clear, objective sports science and fitness terminology (e.g., progressive overload, RPE, e1RM, volume landmarks, fatigue indicators, athlete profile).
-  - ❌ **NO Anime / Fantasy / Solo Leveling Jargon**: Strictly avoid terms like "Hunter", "Dungeon", "Awakening", "Quest", or roleplay mechanics in user-facing copy, prompts, or code comments. Keep the tone grounded, athletic, and professional.
+  - ❌ **NO Anime / Fantasy / Solo Leveling Jargon**: Strictly avoid terms like "Hunter", "Dungeon", "Awakening", "Quest", or roleplay mechanics in user-facing copy, prompts, or code comments. Keep the tone grounded, athletic, and professional. _(Single intentional art-direction exception: Rank 18 `G.O.A.T.` avatar artwork in `docs/design/rank-avatar-progression.md` uses a Dragon Ball Z-inspired Platinum-White + Electric Lime graphic aura.)_
 
 ## Architecture & Boundaries
 

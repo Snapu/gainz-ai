@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { TrainingPlan } from "../domain";
-import { evaluateCompletedSessions } from "./evaluateCompletedSessions";
+import {
+  evaluateActiveDeloadCompletedSessions,
+  evaluateCompletedSessions,
+} from "./evaluateCompletedSessions";
 
 describe("evaluateCompletedSessions", () => {
   const planCreated = new Date("2026-01-05T08:00:00Z"); // Monday
@@ -284,16 +287,16 @@ describe("evaluateCompletedSessions", () => {
     expect(result.isPlanFullyCompleted).toBe(true);
   });
 
-  it("ignores logs falling inside active/completed deload excludeRanges", () => {
+  it("ignores logs marked isDeload: true", () => {
     const deloadStart = new Date("2026-01-05T08:00:00Z");
     const deloadEnd = new Date("2026-01-12T08:00:00Z");
     const logs = [
-      { loggedAt: new Date("2026-01-05T10:00:00Z"), exerciseName: "Squat" },
-      { loggedAt: new Date("2026-01-05T10:05:00Z"), exerciseName: "Squat" },
-      { loggedAt: new Date("2026-01-05T10:10:00Z"), exerciseName: "Squat" },
-      { loggedAt: new Date("2026-01-05T10:15:00Z"), exerciseName: "Bench Press" },
-      { loggedAt: new Date("2026-01-05T10:20:00Z"), exerciseName: "Bench Press" },
-      { loggedAt: new Date("2026-01-05T10:25:00Z"), exerciseName: "Bench Press" },
+      { loggedAt: new Date("2026-01-05T10:00:00Z"), exerciseName: "Squat", isDeload: true },
+      { loggedAt: new Date("2026-01-05T10:05:00Z"), exerciseName: "Squat", isDeload: true },
+      { loggedAt: new Date("2026-01-05T10:10:00Z"), exerciseName: "Squat", isDeload: true },
+      { loggedAt: new Date("2026-01-05T10:15:00Z"), exerciseName: "Bench Press", isDeload: true },
+      { loggedAt: new Date("2026-01-05T10:20:00Z"), exerciseName: "Bench Press", isDeload: true },
+      { loggedAt: new Date("2026-01-05T10:25:00Z"), exerciseName: "Bench Press", isDeload: true },
     ];
 
     const result = evaluateCompletedSessions(
@@ -308,5 +311,191 @@ describe("evaluateCompletedSessions", () => {
 
     expect(result.newCompletedSessions.size).toBe(0);
     expect(result.isPlanFullyCompleted).toBe(false);
+  });
+
+  describe("evaluateActiveDeloadCompletedSessions", () => {
+    const deloadStart = new Date("2026-01-12T08:00:00Z");
+    const deloadEnd = new Date("2026-01-26T08:00:00Z");
+    const activeRange = { start: deloadStart, end: deloadEnd };
+
+    const session4 = {
+      dayOfWeek: 5, // Friday
+      weekNumber: 2,
+      sessionLabel: "Einheit 4 — Brust & Rücken",
+      focusDescription: "Upper",
+      exercises: [
+        { exerciseName: "Incline DB Press", targetSets: 3 },
+        { exerciseName: "Lat Pulldown", targetSets: 3 },
+      ],
+    };
+    const session5 = {
+      dayOfWeek: 1, // Monday
+      weekNumber: 2,
+      sessionLabel: "Einheit 5 — Unterkörper",
+      focusDescription: "Lower",
+      exercises: [{ exerciseName: "Romanian Deadlift", targetSets: 3 }],
+    };
+
+    it("marks a 2-set deload workout inside activeDeloadRange as deload-completed and advances UP NEXT", () => {
+      const orderedPlan = TrainingPlan.create(planCreated.toISOString(), 2, [
+        session1,
+        session2,
+        { ...session4, weekNumber: 2, dayOfWeek: 1 }, // W2-D1 = Einheit 4
+        { ...session5, weekNumber: 2, dayOfWeek: 3 }, // W2-D3 = Einheit 5
+      ]);
+      const preDeloadDone = new Set([TrainingPlan.sessionKey(1, 1), TrainingPlan.sessionKey(1, 3)]);
+
+      // User completes a 2-set deload session of Einheit 4 inside the active deload (also outside 2-week cycle boundary!)
+      const logs = [
+        // Outside deload (pre-deload) - should be ignored by deload evaluator
+        { loggedAt: new Date("2026-01-05T10:00:00Z"), exerciseName: "Squat" },
+        // Inside active deload: 2 sets of Incline DB Press + 2 sets of Lat Pulldown (planned 3 sets -> projected 2 sets)
+        {
+          loggedAt: new Date("2026-01-13T10:00:00Z"),
+          exerciseName: "Incline DB Press",
+          isDeload: true,
+        },
+        {
+          loggedAt: new Date("2026-01-13T10:03:00Z"),
+          exerciseName: "Incline DB Press",
+          isDeload: true,
+        },
+        {
+          loggedAt: new Date("2026-01-13T10:06:00Z"),
+          exerciseName: "Lat Pulldown",
+          isDeload: true,
+        },
+        {
+          loggedAt: new Date("2026-01-13T10:09:00Z"),
+          exerciseName: "Lat Pulldown",
+          isDeload: true,
+        },
+      ];
+
+      const res = evaluateActiveDeloadCompletedSessions(
+        orderedPlan,
+        preDeloadDone,
+        logs,
+        activeRange,
+        normalize,
+        resolveMuscle,
+      );
+
+      expect(res.deloadCompletedSessions).toEqual(new Set(["W2-D1"]));
+      expect(res.effectiveCompletedSessions).toEqual(new Set(["W1-D1", "W1-D3", "W2-D1"]));
+      expect(
+        orderedPlan.getNextUncompletedSession(res.effectiveCompletedSessions)?.sessionLabel,
+      ).toBe("Einheit 5 — Unterkörper");
+    });
+
+    it("wraps cleanly back to session 1 when all sessions in the plan are completed before or during deload", () => {
+      const preDeloadAllDone = new Set([
+        TrainingPlan.sessionKey(1, 1),
+        TrainingPlan.sessionKey(1, 3),
+      ]);
+      const deloadLogs = [
+        { loggedAt: new Date("2026-01-13T10:00:00Z"), exerciseName: "Squat", isDeload: true },
+        { loggedAt: new Date("2026-01-13T10:03:00Z"), exerciseName: "Squat", isDeload: true },
+      ];
+
+      const res = evaluateActiveDeloadCompletedSessions(
+        plan,
+        preDeloadAllDone,
+        deloadLogs,
+        activeRange,
+        normalize,
+        resolveMuscle,
+      );
+
+      expect(res.deloadCompletedSessions).toEqual(new Set(["W1-D1"]));
+      expect(res.effectiveCompletedSessions).toEqual(new Set(["W1-D1"]));
+      expect(res.hasWrapped).toBe(true);
+      expect(plan.getNextUncompletedSession(res.effectiveCompletedSessions)?.sessionLabel).toBe(
+        "Upper",
+      );
+    });
+
+    it("clears prior deloadCompletedSessions on second-pass wrap so Session 1 advances cleanly after wrapped Session 0 completes", () => {
+      const preDeloadAllDone = new Set([
+        TrainingPlan.sessionKey(1, 1),
+        TrainingPlan.sessionKey(1, 3),
+      ]);
+      const deloadLogs = [
+        { loggedAt: new Date("2026-01-13T10:00:00Z"), exerciseName: "Squat", isDeload: true },
+        { loggedAt: new Date("2026-01-13T10:03:00Z"), exerciseName: "Squat", isDeload: true },
+        { loggedAt: new Date("2026-01-15T10:00:00Z"), exerciseName: "Bench Press", isDeload: true },
+        { loggedAt: new Date("2026-01-15T10:03:00Z"), exerciseName: "Bench Press", isDeload: true },
+        // Second wrap starts after completing both sessions in pass 1
+        { loggedAt: new Date("2026-01-17T10:00:00Z"), exerciseName: "Squat", isDeload: true },
+        { loggedAt: new Date("2026-01-17T10:03:00Z"), exerciseName: "Squat", isDeload: true },
+      ];
+
+      const res = evaluateActiveDeloadCompletedSessions(
+        plan,
+        preDeloadAllDone,
+        deloadLogs,
+        activeRange,
+        normalize,
+        resolveMuscle,
+      );
+
+      expect(res.hasWrapped).toBe(true);
+      expect(res.deloadCompletedSessions).toEqual(new Set(["W1-D1"]));
+      expect(res.effectiveCompletedSessions).toEqual(new Set(["W1-D1"]));
+      expect(res.deloadCompletedSessions.has("W1-D3")).toBe(false);
+    });
+
+    it("returns empty deload completions and copies baseCompletedSessions when activeDeloadRange is null", () => {
+      const base = new Set(["W1-D1"]);
+      const res = evaluateActiveDeloadCompletedSessions(
+        plan,
+        base,
+        [{ loggedAt: new Date("2026-01-13T10:00:00Z"), exerciseName: "Bench Press" }],
+        null,
+        normalize,
+        resolveMuscle,
+      );
+
+      expect(res.deloadCompletedSessions.size).toBe(0);
+      expect(res.effectiveCompletedSessions).toEqual(base);
+    });
+
+    it("keeps pre-deload completed sessions inside current cycle while an active deload pauses the calendar clock", () => {
+      const dec1Plan = TrainingPlan.create("2026-12-01T10:00:00Z", 2, [
+        {
+          dayOfWeek: 1,
+          weekNumber: 1,
+          sessionLabel: "Einheit 1",
+          focusDescription: "Upper",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 2 }],
+        },
+        {
+          dayOfWeek: 3,
+          weekNumber: 2,
+          sessionLabel: "Einheit 2",
+          focusDescription: "Lower",
+          exercises: [{ exerciseName: "Squat", targetSets: 2 }],
+        },
+      ]);
+      const logs = [
+        { loggedAt: new Date("2026-12-04T10:00:00Z"), exerciseName: "Bench Press" },
+        { loggedAt: new Date("2026-12-04T10:03:00Z"), exerciseName: "Bench Press" },
+      ];
+      const excludeRanges = [
+        { start: new Date("2026-12-11T08:00:00Z"), end: new Date("2026-12-18T08:00:00Z") },
+      ];
+
+      const res = evaluateCompletedSessions(
+        dec1Plan,
+        new Set(),
+        logs,
+        normalize,
+        resolveMuscle,
+        new Date("2026-12-17T12:00:00Z"),
+        excludeRanges,
+      );
+
+      expect(res.newCompletedSessions.has("W1-D1")).toBe(true);
+    });
   });
 });

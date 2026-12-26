@@ -71,12 +71,16 @@ export const useMetricsStore = defineStore("physiologicalMetrics", () => {
    * Evaluates a training insight for a specific muscle group using domain policy.
    * If the domain determines a new volume landmark has been discovered, this updates the store and persists it.
    */
-  function evaluateInsight(muscleGroup: MuscleGroup, insight: EmpiricalDiscoveryInput) {
+  function evaluateInsight(
+    muscleGroup: MuscleGroup,
+    insight: EmpiricalDiscoveryInput,
+    referenceDate?: Date,
+  ) {
     if (!isMuscleGroup(muscleGroup)) return;
     const existing = metrics.value[muscleGroup];
-    const updates = calculateMetricUpdates(insight, existing);
+    const updates = calculateMetricUpdates(insight, existing, referenceDate);
     if (updates) {
-      updateMetric(muscleGroup, updates);
+      updateMetric(muscleGroup, updates, referenceDate);
     }
   }
 
@@ -86,6 +90,7 @@ export const useMetricsStore = defineStore("physiologicalMetrics", () => {
   function updateMetric(
     muscleGroup: MuscleGroup,
     updates: Partial<Omit<PhysiologicalMetric, "muscleGroup">>,
+    referenceDate?: Date,
   ) {
     if (!isMuscleGroup(muscleGroup)) return;
 
@@ -94,7 +99,7 @@ export const useMetricsStore = defineStore("physiologicalMetrics", () => {
     metrics.value[muscleGroup] = {
       ...existing,
       ...updates,
-      lastUpdated: new Date().toISOString(),
+      lastUpdated: (referenceDate ?? new Date()).toISOString(),
     };
 
     void debouncedSave();

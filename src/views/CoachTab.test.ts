@@ -31,6 +31,7 @@ const mockViewModel = {
   showStarterBadge: ref(false),
   starterRemainingCount: ref(30),
   starterLimitCount: ref(30),
+  isDeloadActive: ref(false),
   isCoachLocked: ref(false),
   isInPastDueGrace: ref(false),
   isPollingCheckout: ref(false),
@@ -351,6 +352,51 @@ describe("CoachTab.vue", () => {
       mockViewModel.chatMessages.value = initialMessages;
       mockViewModel.isLoading.value = false;
       mockViewModel.isInPastDueGrace.value = false;
+      mounted.unmount();
+    }
+  });
+
+  it("renders active deload banner, dims stale workout cards without Train link, and shows deloadAdjusted notice", () => {
+    const initialMessages = mockViewModel.chatMessages.value;
+    mockViewModel.isDeloadActive.value = true;
+    mockViewModel.chatMessages.value = [
+      {
+        id: "stale-c",
+        role: "coach",
+        content: "Pre-deload plan.",
+        timestamp: "2026-12-17T08:00:00.000Z",
+        formattedTime: "08:00",
+        recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        workoutStaleReason: "before_deload",
+        deloadAdjusted: true,
+      },
+      {
+        id: "fresh-c",
+        role: "coach",
+        content: "Adjusted deload plan.",
+        timestamp: "2026-12-17T09:00:00.000Z",
+        formattedTime: "09:00",
+        recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        workoutStaleReason: null,
+        deloadAdjusted: true,
+      },
+    ];
+
+    const mounted = mountCoachTab();
+    try {
+      expect(mounted.host.querySelector('[data-testid="coach-deload-banner"]')).not.toBeNull();
+      const staleBadges = mounted.host.querySelectorAll(
+        '[data-testid="coach-workout-stale-badge"]',
+      );
+      expect(staleBadges).toHaveLength(1);
+      expect(
+        mounted.host.querySelectorAll('[data-testid="coach-deload-adjusted-notice"]'),
+      ).toHaveLength(1);
+      // Only the non-stale workout renders "Open in Train Tab"
+      expect(mounted.text.match(/Open in Train Tab/g)).toHaveLength(1);
+    } finally {
+      mockViewModel.isDeloadActive.value = false;
+      mockViewModel.chatMessages.value = initialMessages;
       mounted.unmount();
     }
   });

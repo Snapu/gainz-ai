@@ -454,6 +454,35 @@ describe("parseCoachingAdviceResponse", () => {
 
     expect(parsed.trainingPlan?.sessions[0]?.exercises[0]?.isMetabolicProtocol).toBe(true);
   });
+
+  it("exposes and validates PrescriptionMode on recommendedWorkout exercises", () => {
+    const schema = createCoachingAdviceJsonSchema(["Chest"], "execution");
+    const recItems = (
+      schema as {
+        properties: {
+          recommendedWorkout: { items: { properties: Record<string, { enum?: string[] }> } };
+        };
+      }
+    ).properties.recommendedWorkout.items.properties;
+    expect(recItems.prescriptionMode?.enum).toEqual(["standard", "pain_modified", "user_override"]);
+
+    const parsed = parseCoachingAdviceResponse(
+      {
+        coachMessage: "Adjusted for shoulder comfort.",
+        recommendedWorkout: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetReps: "8-10",
+            targetWeight: "50kg",
+            prescriptionMode: "pain_modified",
+          },
+        ],
+      },
+      "execution",
+    );
+    expect(parsed.recommendedWorkout?.[0]?.prescriptionMode).toBe("pain_modified");
+  });
 });
 
 describe("extractCoachMessageSoFar", () => {

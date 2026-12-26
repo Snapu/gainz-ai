@@ -101,6 +101,9 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: {
         "@": fileURLToPath(new URL("./src", import.meta.url)),
+        "@shared-edge/deloadMath": fileURLToPath(
+          new URL("./supabase/functions/_shared/deloadMath.ts", import.meta.url),
+        ),
       },
     },
     test: {

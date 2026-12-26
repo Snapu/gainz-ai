@@ -8,25 +8,22 @@ import {
   parseFirstRep,
   parseWeight,
   resolveTodaysCoachWorkoutWithMeta,
+  resolveTrainingPhaseSnapshot,
   useAiOrchestratorStore,
   useCoachChatStore,
   useTrainingPlanStore,
 } from "@/modules/aiCoach/presentation";
 import { useBillingStore } from "@/modules/billing/presentation";
-import { useDeloadStore } from "@/modules/deload/presentation";
+import { resolveDeloadPhaseContext, useDeloadStore } from "@/modules/deload/presentation";
 import { useExerciseMuscleMapStore, useRestTimerStore } from "@/modules/platform/presentation";
-import { exerciseNameKey, isoDateString } from "@/modules/sharedKernel/presentation";
+import { exerciseNameKey } from "@/modules/sharedKernel/presentation";
 import {
-  getMuscleActivation,
-  normalizeExerciseName,
-  projectDeloadWorkout,
   resolveDeloadRecommendationKind,
   useTrainingInsightsStore,
 } from "@/modules/trainingInsights/presentation";
 import type { ExerciseLog } from "@/modules/trainingLogs/presentation";
 import {
   buildExerciseProgression,
-  getSessionStartBoundary,
   resolveCurrentSession,
   useExerciseLogsStore,
 } from "@/modules/trainingLogs/presentation";
@@ -119,96 +116,53 @@ export function useHomeWorkoutViewModel() {
   // ---------------------------------------------------------------------------
   const currentReactiveTime = useNow({ scheduler: (cb) => useTimeoutPoll(cb, 60000) });
 
-  const currentSession = computed(() =>
-    resolveCurrentSession(logsStore.exerciseLogs, currentReactiveTime.value.getTime()),
+  const effectiveNow = computed(() =>
+    currentReactiveTime.value.getTime() >= deloadStore.clockNow.getTime()
+      ? currentReactiveTime.value
+      : deloadStore.clockNow,
   );
 
-  const currentSessionDateIso = computed(() => {
-    if (currentSession.value) {
-      return isoDateString(currentSession.value.startTime);
-    }
-    return isoDateString(currentReactiveTime.value);
-  });
+  const deloadContext = computed(() =>
+    resolveDeloadPhaseContext(deloadStore.history, effectiveNow.value),
+  );
 
-  const todaysLogs = computed<ExerciseLog[]>(() => {
-    const boundary = getSessionStartBoundary(
-      currentSession.value,
-      currentReactiveTime.value.getTime(),
-    );
-    return logsStore.exerciseLogs.filter((log) => log.loggedAt.getTime() >= boundary);
-  });
-
-  const todayTargetSession = computed(() => {
-    if (!planStore.activePlan) return undefined;
-    const resolveMuscle = (name: string) =>
-      getMuscleActivation(name, exerciseMuscleMapStore.learnedMap)?.primaryMuscle;
-    return planStore.activePlan.getTodayTargetSession(
-      planStore.completedSessions,
-      todaysLogs.value,
-      normalizeExerciseName,
-      resolveMuscle,
-    );
-  });
-
-  const planDerivedWorkout = computed<DisplayExercise[] | null>(() => {
-    const session =
-      todayTargetSession.value ??
-      (planStore.activePlan?.isFullyCompleted(planStore.completedSessions)
-        ? planStore.activePlan.sessions[0]
-        : undefined);
-    return (session?.exercises as DisplayExercise[]) ?? null;
-  });
-
-  /**
-   * Today's latest coach-prescribed workout. An empty array means the coach explicitly
-   * prescribed a rest day; `undefined` means no coach message set a workout today
-   * (e.g. mid-workout Q&A omits the field), so callers should fall back to the plan.
-   */
-  const todaysCoachWorkoutMeta = computed(() =>
-    resolveTodaysCoachWorkoutWithMeta({
-      messages: chatStore.messages,
-      todayIso: currentSessionDateIso.value,
+  const phaseSnapshot = computed(() =>
+    resolveTrainingPhaseSnapshot({
       plan: planStore.activePlan,
-      completedSessions: planStore.completedSessions,
-      targetSession: todayTargetSession.value,
-      ignoredWindows: deloadStore.closedDeloadWindows,
+      baseCompletedSessions: planStore.completedSessions,
+      deloadContext: deloadContext.value,
+      logs: logsStore.exerciseLogs,
+      learnedMuscleMap: exerciseMuscleMapStore.learnedMap,
+      resolveCoachCard: ({ todayIso, completedSessions, targetSession, isTimestampStale }) =>
+        resolveTodaysCoachWorkoutWithMeta({
+          messages: chatStore.messages,
+          todayIso,
+          plan: planStore.activePlan,
+          completedSessions,
+          targetSession,
+          isTimestampStale,
+        }),
     }),
   );
 
-  const todaysCoachWorkout = computed<DisplayExercise[] | undefined>(
-    () => todaysCoachWorkoutMeta.value?.workout,
+  const currentSession = computed(() => phaseSnapshot.value.currentSession);
+  const todaysLogs = computed<ExerciseLog[]>(() => [...phaseSnapshot.value.todaysLogs]);
+
+  const isCoachRestDay = computed<boolean>(
+    () => phaseSnapshot.value.effectiveCoachWorkout?.length === 0,
   );
 
-  const isCoachRestDay = computed<boolean>(() => todaysCoachWorkout.value?.length === 0);
+  const activeWorkout = computed<DisplayExercise[] | null>(
+    () => (phaseSnapshot.value.activeWorkout as DisplayExercise[] | null) ?? null,
+  );
 
-  const activeWorkout = computed<DisplayExercise[] | null>(() => {
-    const coachMeta = todaysCoachWorkoutMeta.value;
-    const raw = coachMeta?.workout ?? planDerivedWorkout.value;
-    if (!raw || !deloadStore.active) return raw;
-
-    // Never double-discount a Coach workout already generated during the active deload.
-    if (coachMeta && deloadStore.isTimestampInActiveDeload(coachMeta.timestamp)) {
-      return raw;
-    }
-
-    return projectDeloadWorkout(raw, {
-      logs: logsStore.exerciseLogs,
-      excludeRanges: deloadStore.excludeRanges,
-      overrideMap: exerciseMuscleMapStore.learnedMap,
-      sessionStartBoundaryMs: getSessionStartBoundary(
-        currentSession.value,
-        currentReactiveTime.value.getTime(),
-      ),
-    });
-  });
-
-  const isDeloadActive = computed(() => deloadStore.active);
-  const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
-  const deloadProgressPercent = computed(() => deloadStore.progressPercent ?? 0);
-  const deloadEndsAt = computed(() => deloadStore.targetEndsAt);
-  const deloadCurrentDay = computed(() => deloadStore.currentDay);
-  const isDeloadReadyToComplete = computed(() => deloadStore.isReadyToComplete);
-  const canCompleteDeloadEarly = computed(() => deloadStore.canCompleteEarly);
+  const isDeloadActive = computed(() => deloadContext.value.isActive);
+  const deloadDaysRemaining = computed(() => deloadContext.value.daysRemaining ?? 0);
+  const deloadProgressPercent = computed(() => deloadContext.value.progressPercent ?? 0);
+  const deloadEndsAt = computed(() => deloadContext.value.targetEndsAt);
+  const deloadCurrentDay = computed(() => deloadContext.value.currentDay ?? 1);
+  const isDeloadReadyToComplete = computed(() => deloadContext.value.isReadyToComplete);
+  const canCompleteDeloadEarly = computed(() => deloadContext.value.canCompleteEarly);
 
   const deloadRecommendationKind = computed(() => {
     if (isDeloadPromptDismissed.value) return null;
@@ -248,11 +202,6 @@ export function useHomeWorkoutViewModel() {
 
   function cancelDeload() {
     deloadStore.cancelDeload();
-  }
-
-  function continueCurrentPlanFromTransition() {
-    planStore.restartCycle();
-    deloadStore.dismissPostDeloadTransition();
   }
 
   function buildNewMesocycleWithCoach() {
@@ -319,10 +268,10 @@ export function useHomeWorkoutViewModel() {
   );
 
   const isRestDay = computed<boolean>(() => {
-    if (todaysCoachWorkout.value !== undefined) {
+    if (phaseSnapshot.value.effectiveCoachWorkout !== undefined) {
       return isCoachRestDay.value;
     }
-    return hasActivePlan.value && !planDerivedWorkout.value?.length;
+    return hasActivePlan.value && !phaseSnapshot.value.activeWorkout?.length;
   });
 
   function isHighlighted(gIndex: number, exIndex: number) {
@@ -337,14 +286,14 @@ export function useHomeWorkoutViewModel() {
   }
 
   function getLastSessionSummary(exerciseName: string): string | null {
-    const sessionBoundary = getSessionStartBoundary(
-      currentSession.value,
-      currentReactiveTime.value.getTime(),
-    );
+    const sessionBoundary = phaseSnapshot.value.sessionStartBoundaryMs;
     const key = exerciseNameKey(exerciseName);
 
     const pastLogs = logsStore.exerciseLogs.filter(
-      (l) => exerciseNameKey(l.exerciseName) === key && l.loggedAt.getTime() < sessionBoundary,
+      (l) =>
+        !l.isDeload &&
+        exerciseNameKey(l.exerciseName) === key &&
+        l.loggedAt.getTime() < sessionBoundary,
     );
 
     if (!pastLogs.length) return null;
@@ -406,7 +355,7 @@ export function useHomeWorkoutViewModel() {
     }
 
     for (const [exerciseKey, pastLogs] of byExercise.entries()) {
-      const sessions = buildExerciseProgression(pastLogs);
+      const sessions = buildExerciseProgression(pastLogs, 24);
       if (sessions.length > 0) {
         map.set(exerciseKey, sessions);
       }
@@ -421,29 +370,14 @@ export function useHomeWorkoutViewModel() {
 
   function getTodaysLogsForExercise(exerciseName: string): ExerciseLog[] {
     const key = exerciseNameKey(exerciseName);
-    const currentSession = resolveCurrentSession(
-      logsStore.exerciseLogs,
-      currentReactiveTime.value.getTime(),
-    );
-    if (currentSession) {
-      return currentSession.logs
-        .filter((l) => exerciseNameKey(l.exerciseName) === key)
-        .sort((a, b) => a.loggedAt.getTime() - b.loggedAt.getTime());
-    }
-
-    const today = new Date(currentReactiveTime.value);
-    today.setHours(0, 0, 0, 0);
-
-    return logsStore.exerciseLogs
-      .filter(
-        (l) => exerciseNameKey(l.exerciseName) === key && l.loggedAt.getTime() >= today.getTime(),
-      )
+    return todaysLogs.value
+      .filter((l) => exerciseNameKey(l.exerciseName) === key)
       .sort((a, b) => a.loggedAt.getTime() - b.loggedAt.getTime());
   }
 
   function handleLogExercise(exercise: DisplayExercise) {
-    const todaysLogs = getTodaysLogsForExercise(exercise.exerciseName);
-    const lastLog = todaysLogs[todaysLogs.length - 1];
+    const todaysExerciseLogs = getTodaysLogsForExercise(exercise.exerciseName);
+    const lastLog = todaysExerciseLogs[todaysExerciseLogs.length - 1];
     const metrics = resolvePrefillMetrics(exercise, lastLog);
 
     const planned = chatStore.currentWorkoutPlan?.find(
@@ -475,10 +409,7 @@ export function useHomeWorkoutViewModel() {
   }
 
   const currentSessionElapsedText = computed<string | null>(() => {
-    const session = resolveCurrentSession(
-      logsStore.exerciseLogs,
-      currentReactiveTime.value.getTime(),
-    );
+    const session = currentSession.value;
     if (!session) return null;
 
     const diffMs = Math.max(0, currentReactiveTime.value.getTime() - session.startTime.getTime());
@@ -595,7 +526,6 @@ export function useHomeWorkoutViewModel() {
     dismissDeloadPrompt,
     completeDeloadEarly,
     cancelDeload,
-    continueCurrentPlanFromTransition,
     buildNewMesocycleWithCoach,
     dismissPostDeloadTransition,
   };

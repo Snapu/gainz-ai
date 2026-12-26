@@ -26,6 +26,8 @@ const USER_PROFILE_HEADERS = [
   "workoutDurationMinutes",
   "workoutLocation",
   "equipmentAccess",
+  "avatarGender",
+  "avatarStartBuild",
   "freeUserInput",
 ] as const;
 
@@ -41,6 +43,8 @@ function serializeForSheet(profile: UserProfile): Record<string, string> {
       parsePositiveOptionalNumber(profile.workoutDurationMinutes)?.toString() ?? "",
     workoutLocation: profile.workoutLocation ?? "",
     equipmentAccess: (normalizeEquipmentList(profile.equipmentAccess) ?? []).join(","),
+    avatarGender: profile.avatarGender ?? "",
+    avatarStartBuild: profile.avatarStartBuild ?? "",
     freeUserInput: profile.freeUserInput ?? "",
   };
 }

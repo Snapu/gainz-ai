@@ -1,5 +1,9 @@
-import { computed, getCurrentInstance, onMounted, ref } from "vue";
-import { type PlannedSession, TrainingPlan } from "@/modules/aiCoach/domain";
+import { computed, getCurrentInstance, onMounted, ref, watch } from "vue";
+import {
+  type PlanSessionDisplayState,
+  type ProjectedPlanSession,
+  resolveTrainingPhaseSnapshot,
+} from "@/modules/aiCoach/domain";
 import {
   formatTrainingPlanForShare,
   getAiErrorDescription,
@@ -10,10 +14,12 @@ import {
 import { useBillingStore } from "@/modules/billing/presentation";
 import { useDeloadStore } from "@/modules/deload/presentation";
 import { useExerciseMuscleMapStore } from "@/modules/platform/presentation";
-import { projectDeloadWorkout } from "@/modules/trainingInsights/presentation";
 import { useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
 import { useToast } from "@/shared/presentation/composables/useToast";
 import { t } from "@/shared/presentation/i18n";
+
+export type { PlanSessionDisplayState };
+export type DisplayedPlanSession = ProjectedPlanSession;
 
 export function usePlanTabViewModel() {
   const orchestratorStore = useAiOrchestratorStore();
@@ -26,19 +32,33 @@ export function usePlanTabViewModel() {
   const { toast } = useToast();
 
   const activePlan = computed(() => planStore.activePlan);
-  const displayedSessions = computed<PlannedSession[]>(() => {
-    const plan = planStore.activePlan;
-    if (!plan) return [];
-    if (!deloadStore.active) return plan.sessions;
-    return plan.sessions.map((session) => ({
-      ...session,
-      exercises: projectDeloadWorkout(session.exercises, {
-        logs: logsStore.exerciseLogs,
-        excludeRanges: deloadStore.excludeRanges,
-        overrideMap: muscleMapStore.learnedMap,
-      }),
-    }));
-  });
+  const planViewMode = ref<"deload" | "base">("deload");
+  watch(
+    () => deloadStore.active,
+    (active) => {
+      if (active) {
+        planViewMode.value = "deload";
+      }
+    },
+  );
+
+  const phaseSnapshot = computed(() =>
+    resolveTrainingPhaseSnapshot({
+      plan: planStore.activePlan,
+      baseCompletedSessions: planStore.completedSessions,
+      deloadContext: deloadStore.phaseContext,
+      logs: logsStore.exerciseLogs,
+      learnedMuscleMap: muscleMapStore.learnedMap,
+      planViewMode: planViewMode.value,
+      deloadSessionFocusDescription: t("deload.planSessionFocus"),
+    }),
+  );
+
+  const isShowingDeloadOverlay = computed(() => phaseSnapshot.value.isDeloadOverlayActive);
+  const activeSessionIndex = computed<number>(() => phaseSnapshot.value.activeSessionIndex);
+  const displayedSessions = computed<DisplayedPlanSession[]>(() => [
+    ...phaseSnapshot.value.displayedSessions,
+  ]);
   const isDeloadActive = computed(() => deloadStore.active);
   const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
   const deloadEndsAt = computed(() => deloadStore.targetEndsAt);
@@ -58,21 +78,6 @@ export function usePlanTabViewModel() {
   const isCoachLocked = computed<boolean>(() => !billingStore.canUseCoach);
   const isInPastDueGrace = computed<boolean>(() => billingStore.isInPastDueGrace);
   const isPollingCheckout = computed<boolean>(() => billingStore.isPollingCheckout);
-
-  const activeSessionIndex = computed<number>(() => {
-    if (!planStore.activePlan) return -1;
-
-    const session = planStore.activePlan.getNextUncompletedSession(planStore.completedSessions);
-    if (!session) return -1;
-
-    return planStore.activePlan.sessions.findIndex(
-      (s) => s.dayOfWeek === session.dayOfWeek && s.weekNumber === session.weekNumber,
-    );
-  });
-
-  const isPlanSessionCompleted = (weekNumber: number, dayOfWeek: number) => {
-    return planStore.completedSessions.has(TrainingPlan.sessionKey(weekNumber, dayOfWeek));
-  };
 
   const isRegenerating = ref(false);
 
@@ -131,11 +136,6 @@ export function usePlanTabViewModel() {
     deloadStore.cancelDeload();
   }
 
-  function continueCurrentPlan() {
-    planStore.restartCycle();
-    deloadStore.dismissPostDeloadTransition();
-  }
-
   async function buildNewMesocycle() {
     deloadStore.dismissPostDeloadTransition();
     await regeneratePlan();
@@ -163,11 +163,12 @@ export function usePlanTabViewModel() {
     isCoachLocked,
     isInPastDueGrace,
     isPollingCheckout,
-    isPlanSessionCompleted,
     isRegenerating,
     regeneratePlan,
     copyPlan,
     isDeloadActive,
+    planViewMode,
+    isShowingDeloadOverlay,
     deloadDaysRemaining,
     deloadEndsAt,
     deloadProgressPercent,
@@ -177,7 +178,6 @@ export function usePlanTabViewModel() {
     showPostDeloadTransition,
     completeDeloadEarly,
     cancelDeload,
-    continueCurrentPlan,
     buildNewMesocycle,
     dismissPostDeloadTransition,
   };
