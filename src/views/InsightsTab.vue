@@ -10,6 +10,7 @@ import UserProgressCard from "@/shared/presentation/components/UserProgressCard.
 import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiBottomSheet from "@/shared/presentation/components/ui/UiBottomSheet.vue";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
+import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
 import { t } from "@/shared/presentation/i18n";
 import { formatMediumDate, formatNumber } from "@/shared/presentation/i18n/formatters";
 
@@ -56,283 +57,289 @@ const isEndDeloadSheetOpen = ref(false);
         />
       </section>
 
-      <!-- ── Section: Training Load & Fatigue (Editorial flow on bg-background) ── -->
-      <section class="w-full flex flex-col gap-4">
-        <!-- Header -->
-        <div class="flex items-start justify-between gap-2">
-          <div>
-            <h3 class="text-sm font-bold text-foreground">{{ t("insights.trainingLoadTitle") }}</h3>
-            <p class="text-xs font-medium text-muted-foreground mt-0.5">{{ t("insights.trainingLoadSubtitle") }}</p>
-          </div>
-          <UiBadge
-            class="uppercase tracking-wider"
-            :variant="insights.phase === 'Deload' ? 'warning' : insights.phase === 'Build' ? 'info' : insights.phase === 'Maintain' ? 'success' : 'neutral'"
-          >
-            {{ t(`insights.phases.${insights.phase.toLowerCase()}`) }}
-          </UiBadge>
-        </div>
-
-        <!-- 4-Week EWMA Load Trend Chart -->
-        <LoadTrendChart
-          :points="fatigueWeekRows"
-          :has-sufficient-history="insights.fatigue.hasSufficientHistory"
-        />
-
-        <!-- Unified Fatigue & Deload Footer Slot -->
-        <div
-          v-if="deloadFooterState === 'ready'"
-          data-testid="insights-deload-ready-banner"
-          class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-2"
-        >
-          <div class="min-w-0">
-            <p class="text-micro text-emerald-400 font-bold uppercase tracking-wider">
-              {{ t("deload.readyToCompleteTitle", { day: deloadCurrentDay }) }}
-            </p>
-            <p class="text-xs font-medium text-foreground/80 mt-0.5">
-              {{ t("deload.readyToCompleteDesc") }}
-            </p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <UiButton
-              variant="default"
-              size="xs"
-              data-testid="insights-complete-deload-btn"
-              class="active:scale-95"
-              @click="completeDeloadEarly"
-            >
-              {{ t("deload.completeButton") }}
-            </UiButton>
-            <UiButton
-              variant="ghost"
-              size="xs"
-              data-testid="insights-discard-deload-btn"
-              class="text-muted-foreground active:scale-95"
-              @click="isEndDeloadSheetOpen = true"
-            >
-              {{ t("deload.discardDeload") }}
-            </UiButton>
-          </div>
-        </div>
-
-        <div
-          v-else-if="deloadFooterState === 'active'"
-          data-testid="insights-active-deload-banner"
-          class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3"
-        >
-          <div class="flex justify-between items-center mb-2 gap-2">
-            <div class="min-w-0">
-              <p class="text-micro text-orange-400 font-bold uppercase tracking-wider">{{ t("deload.activeTitle") }}</p>
-              <p class="text-xs font-medium text-foreground/80 mt-0.5">
-                {{
-                  t("deload.daysRemaining", {
-                    days: deloadDaysRemaining,
-                    date: insights.deloadEndsAt
-                      ? formatMediumDate(new Date(insights.deloadEndsAt))
-                      : t("common.notAvailable"),
-                  })
-                }}
-              </p>
+      <!-- ── Section: Training Load & Fatigue ── -->
+      <section class="w-full">
+        <UiCard class="p-4 overflow-visible flex flex-col gap-4">
+          <!-- Header -->
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-foreground">{{ t("insights.trainingLoadTitle") }}</h3>
+              <p class="text-xs font-medium text-muted-foreground mt-0.5">{{ t("insights.trainingLoadSubtitle") }}</p>
             </div>
-            <UiButton
-              variant="ghost"
-              size="sm"
-              data-testid="insights-end-deload-btn"
-              class="text-xs text-orange-400 border border-orange-500/20 hover:bg-white/10 h-7 px-2.5 active:scale-95 shrink-0"
-              @click="isEndDeloadSheetOpen = true"
+            <UiBadge
+              class="uppercase tracking-wider"
+              :variant="insights.phase === 'Deload' ? 'warning' : insights.phase === 'Build' ? 'info' : insights.phase === 'Maintain' ? 'success' : 'neutral'"
             >
-              {{ t("deload.endButton") }}
-            </UiButton>
-          </div>
-          <div class="h-1.5 rounded-full bg-orange-900/30 overflow-hidden">
-            <div class="h-full rounded-full bg-orange-400/80 transition-all duration-300" :style="{ width: `${deloadProgressPercent}%` }"></div>
-          </div>
-        </div>
-
-        <div
-          v-else-if="deloadFooterState === 'reactive'"
-          data-testid="insights-reactive-deload-banner"
-          class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3 flex flex-col gap-3"
-        >
-          <div class="flex items-start justify-between gap-3">
-            <div class="flex flex-col">
-              <span class="text-micro text-orange-400 font-bold uppercase tracking-wider">{{ t("deload.reactiveAlertTitle") }}</span>
-              <span class="text-xs font-medium text-foreground/80 mt-0.5">{{ t("deload.reactiveAlertDesc") }}</span>
-            </div>
-            <UiBadge variant="warning" class="uppercase tracking-wider shrink-0">
-              {{ t("insights.highLoad") }}
+              {{ t(`insights.phases.${insights.phase.toLowerCase()}`) }}
             </UiBadge>
           </div>
-          <div class="flex items-center gap-2">
-            <UiButton
-              variant="default"
-              size="xs"
-              data-testid="insights-start-reactive-deload-btn"
-              class="active:scale-95"
-              @click="startReactiveDeload"
-            >
-              {{ t("deload.startDeload") }}
-            </UiButton>
-          </div>
-        </div>
 
-        <div
-          v-else-if="deloadFooterState === 'proactive'"
-          data-testid="insights-proactive-deload-banner"
-          class="rounded-xl border border-primary/20 bg-primary/10 p-3 flex flex-col gap-3"
-        >
-          <div class="flex flex-col">
-            <span class="text-micro text-primary font-bold uppercase tracking-wider">
-              {{ t("deload.proactiveCheckInTitle", { weeks: accumulatedWeeks }) }}
-            </span>
-            <span class="text-xs font-medium text-foreground/80 mt-0.5">
-              {{ t("deload.proactiveCheckInDesc", { weeks: accumulatedWeeks, threshold: thresholdWeeks }) }}
-            </span>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <UiButton
-              variant="default"
-              size="xs"
-              data-testid="insights-start-proactive-deload-btn"
-              class="active:scale-95"
-              @click="startProactiveDeload"
-            >
-              {{ t("deload.startDeload") }}
-            </UiButton>
-            <UiButton
-              variant="secondary"
-              size="xs"
-              data-testid="insights-snooze-deload-btn"
-              class="active:scale-95"
-              @click="snoozeDeloadCheckIn"
-            >
-              {{ t("deload.snoozeCheckIn") }}
-            </UiButton>
-          </div>
-        </div>
+          <!-- 4-Week EWMA Load Trend Chart -->
+          <LoadTrendChart
+            :points="fatigueWeekRows"
+            :has-sufficient-history="insights.fatigue.hasSufficientHistory"
+          />
 
-        <div
-          v-else-if="deloadFooterState === 'post-deload'"
-          data-testid="insights-post-deload-transition"
-          class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-3"
-        >
-          <div class="flex items-start justify-between gap-2">
+          <!-- Unified Fatigue & Deload Footer Slot -->
+          <div
+            v-if="deloadFooterState === 'ready'"
+            data-testid="insights-deload-ready-banner"
+            class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-2"
+          >
             <div class="min-w-0">
               <p class="text-micro text-emerald-400 font-bold uppercase tracking-wider">
-                {{ t("deload.transitionTitle") }}
+                {{ t("deload.readyToCompleteTitle", { day: deloadCurrentDay }) }}
               </p>
               <p class="text-xs font-medium text-foreground/80 mt-0.5">
-                {{ t("deload.transitionDesc") }}
+                {{ t("deload.readyToCompleteDesc") }}
               </p>
             </div>
-            <button
-              type="button"
-              :aria-label="t('common.close')"
-              class="rounded-full p-2.5 bg-white/5 hover:bg-white/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95 text-muted-foreground shrink-0"
-              @click="dismissPostDeloadTransition"
-            >
-              <X class="w-3.5 h-3.5" />
-            </button>
+            <div class="flex flex-wrap items-center gap-2">
+              <UiButton
+                variant="default"
+                size="xs"
+                data-testid="insights-complete-deload-btn"
+                class="active:scale-95"
+                @click="completeDeloadEarly"
+              >
+                {{ t("deload.completeButton") }}
+              </UiButton>
+              <UiButton
+                variant="ghost"
+                size="xs"
+                data-testid="insights-discard-deload-btn"
+                class="text-muted-foreground active:scale-95"
+                @click="isEndDeloadSheetOpen = true"
+              >
+                {{ t("deload.discardDeload") }}
+              </UiButton>
+            </div>
           </div>
-          <div class="flex flex-wrap items-center gap-2">
+
+          <div
+            v-else-if="deloadFooterState === 'active'"
+            data-testid="insights-active-deload-banner"
+            class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3"
+          >
+            <div class="flex justify-between items-center mb-2 gap-2">
+              <div class="min-w-0">
+                <p class="text-micro text-orange-400 font-bold uppercase tracking-wider">{{ t("deload.activeTitle") }}</p>
+                <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                  {{
+                    t("deload.daysRemaining", {
+                      days: deloadDaysRemaining,
+                      date: insights.deloadEndsAt
+                        ? formatMediumDate(new Date(insights.deloadEndsAt))
+                        : t("common.notAvailable"),
+                    })
+                  }}
+                </p>
+              </div>
+              <UiButton
+                variant="ghost"
+                size="sm"
+                data-testid="insights-end-deload-btn"
+                class="text-xs text-orange-400 border border-orange-500/20 hover:bg-white/10 h-7 px-2.5 active:scale-95 shrink-0"
+                @click="isEndDeloadSheetOpen = true"
+              >
+                {{ t("deload.endButton") }}
+              </UiButton>
+            </div>
+            <div class="h-1.5 rounded-full bg-orange-900/30 overflow-hidden">
+              <div class="h-full rounded-full bg-orange-400/80 transition-all duration-300" :style="{ width: `${deloadProgressPercent}%` }"></div>
+            </div>
+          </div>
+
+          <div
+            v-else-if="deloadFooterState === 'reactive'"
+            data-testid="insights-reactive-deload-banner"
+            class="rounded-xl border border-orange-500/20 bg-orange-500/10 p-3 flex flex-col gap-3"
+          >
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex flex-col">
+                <span class="text-micro text-orange-400 font-bold uppercase tracking-wider">{{ t("deload.reactiveAlertTitle") }}</span>
+                <span class="text-xs font-medium text-foreground/80 mt-0.5">{{ t("deload.reactiveAlertDesc") }}</span>
+              </div>
+              <UiBadge variant="warning" class="uppercase tracking-wider shrink-0">
+                {{ t("insights.highLoad") }}
+              </UiBadge>
+            </div>
+            <div class="flex items-center gap-2">
+              <UiButton
+                variant="default"
+                size="xs"
+                data-testid="insights-start-reactive-deload-btn"
+                class="active:scale-95"
+                @click="startReactiveDeload"
+              >
+                {{ t("deload.startDeload") }}
+              </UiButton>
+            </div>
+          </div>
+
+          <div
+            v-else-if="deloadFooterState === 'proactive'"
+            data-testid="insights-proactive-deload-banner"
+            class="rounded-xl border border-primary/20 bg-primary/10 p-3 flex flex-col gap-3"
+          >
+            <div class="flex flex-col">
+              <span class="text-micro text-primary font-bold uppercase tracking-wider">
+                {{ t("deload.proactiveCheckInTitle", { weeks: accumulatedWeeks }) }}
+              </span>
+              <span class="text-xs font-medium text-foreground/80 mt-0.5">
+                {{ t("deload.proactiveCheckInDesc", { weeks: accumulatedWeeks, threshold: thresholdWeeks }) }}
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <UiButton
+                variant="default"
+                size="xs"
+                data-testid="insights-start-proactive-deload-btn"
+                class="active:scale-95"
+                @click="startProactiveDeload"
+              >
+                {{ t("deload.startDeload") }}
+              </UiButton>
+              <UiButton
+                variant="secondary"
+                size="xs"
+                data-testid="insights-snooze-deload-btn"
+                class="active:scale-95"
+                @click="snoozeDeloadCheckIn"
+              >
+                {{ t("deload.snoozeCheckIn") }}
+              </UiButton>
+            </div>
+          </div>
+
+          <div
+            v-else-if="deloadFooterState === 'post-deload'"
+            data-testid="insights-post-deload-transition"
+            class="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 flex flex-col gap-3"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <p class="text-micro text-emerald-400 font-bold uppercase tracking-wider">
+                  {{ t("deload.transitionTitle") }}
+                </p>
+                <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                  {{ t("deload.transitionDesc") }}
+                </p>
+              </div>
+              <button
+                type="button"
+                :aria-label="t('common.close')"
+                class="rounded-full p-2.5 bg-white/5 hover:bg-white/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95 text-muted-foreground shrink-0"
+                @click="dismissPostDeloadTransition"
+              >
+                <X class="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <UiButton
+                variant="secondary"
+                size="xs"
+                class="active:scale-95"
+                @click="buildNewMesocycleWithCoach"
+              >
+                {{ t("deload.buildNewMesocycle") }}
+              </UiButton>
+            </div>
+          </div>
+
+          <div
+            v-else
+            data-testid="insights-fatigue-footer"
+            class="pt-3 border-t border-white/5 flex items-center justify-between gap-3"
+          >
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-2 h-2 rounded-full shrink-0" :class="fatigueStatus.dotClass"></span>
+              <span class="text-xs font-semibold text-muted-foreground truncate">
+                {{ t("insights.fatigueLabel") }}:
+                <span class="font-bold ml-1" :class="fatigueStatus.toneClass">{{ fatigueStatus.label }}</span>
+              </span>
+            </div>
             <UiButton
-              variant="secondary"
+              variant="ghost"
               size="xs"
-              class="active:scale-95"
-              @click="buildNewMesocycleWithCoach"
+              data-testid="insights-manual-deload-btn"
+              class="text-muted-foreground shrink-0"
+              @click="startManualDeload"
             >
-              {{ t("deload.buildNewMesocycle") }}
+              {{ t("deload.startDeload") }}
             </UiButton>
           </div>
-        </div>
-
-        <div
-          v-else
-          data-testid="insights-fatigue-footer"
-          class="pt-1 flex items-center justify-between gap-3"
-        >
-          <div class="flex items-center gap-2 min-w-0">
-            <span class="w-2 h-2 rounded-full shrink-0" :class="fatigueStatus.dotClass"></span>
-            <span class="text-xs font-semibold text-muted-foreground truncate">
-              {{ t("insights.fatigueLabel") }}:
-              <span class="font-bold ml-1" :class="fatigueStatus.toneClass">{{ fatigueStatus.label }}</span>
-            </span>
-          </div>
-          <UiButton
-            variant="secondary"
-            size="xs"
-            data-testid="insights-manual-deload-btn"
-            class="active:scale-95 shrink-0"
-            @click="startManualDeload"
-          >
-            {{ t("deload.startDeload") }}
-          </UiButton>
-        </div>
+        </UiCard>
       </section>
 
       <!-- ── Section: Muscle Groups ── -->
-      <section class="w-full pt-5 border-t border-white/5">
-        <MuscleActivationMap :muscle-groups="insights.muscleGroups" />
+      <section class="w-full">
+        <UiCard class="p-4 overflow-visible">
+          <MuscleActivationMap :muscle-groups="insights.muscleGroups" />
+        </UiCard>
       </section>
 
       <!-- ── Section: Exercise Highlights ── -->
-      <section class="w-full pt-5 border-t border-white/5">
-        <div class="flex items-center justify-between mb-3">
-          <div>
-            <h3 class="text-sm font-bold text-foreground">{{ t("insights.strengthTrendsTitle") }}</h3>
-            <p class="text-xs font-medium text-muted-foreground mt-0.5 line-clamp-1">{{ t("insights.strengthTrendsSubtitle") }}</p>
+      <section class="w-full">
+        <UiCard class="p-4 overflow-visible">
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <h3 class="text-sm font-bold text-foreground">{{ t("insights.strengthTrendsTitle") }}</h3>
+              <p class="text-xs font-medium text-muted-foreground mt-0.5 line-clamp-1">{{ t("insights.strengthTrendsSubtitle") }}</p>
+            </div>
+            <UiButton variant="secondary" size="xs" @click="isAllExercisesOpen = true">
+              {{ t("insights.viewAll", { count: allExerciseMetrics.length }) }}
+            </UiButton>
           </div>
-          <UiButton variant="secondary" size="xs" @click="isAllExercisesOpen = true">
-            {{ t("insights.viewAll", { count: allExerciseMetrics.length }) }}
-          </UiButton>
-        </div>
 
-        <!-- Highlight Lists -->
-        <div class="flex flex-col gap-4">
-          <div v-if="topImprovingExercises.length > 0" class="flex flex-col gap-2">
-            <h4 class="text-micro text-muted-foreground tracking-widest px-1">{{ t("insights.topProgress") }}</h4>
-            <div class="flex flex-col divide-y divide-white/5">
-              <div v-for="metric in topImprovingExercises" :key="metric.name" class="flex items-center justify-between py-2.5 px-1 hover:bg-white/5 transition-colors">
-                <div class="flex flex-col min-w-0 mr-3">
-                  <p class="text-sm font-semibold text-foreground/90 truncate">{{ metric.name }}</p>
-                  <div class="flex items-center gap-2 mt-0.5">
-                    <span class="text-micro text-muted-foreground/60">{{ metric.unit === 'reps' ? t('insights.estMaxReps') : t('insights.est1RM') }}</span>
-                    <span class="text-xs font-bold text-foreground tabular-nums">{{ metric.unit === 'reps' ? Math.round(metric.e1rm) : formatNumber(metric.e1rm, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) }}</span>
+          <!-- Highlight Lists -->
+          <div class="flex flex-col gap-4">
+            <div v-if="topImprovingExercises.length > 0" class="flex flex-col gap-2">
+              <h4 class="text-micro text-muted-foreground tracking-widest px-1">{{ t("insights.topProgress") }}</h4>
+              <div class="flex flex-col divide-y divide-white/5">
+                <div v-for="metric in topImprovingExercises" :key="metric.name" class="flex items-center justify-between py-2.5 px-1 hover:bg-white/5 transition-colors">
+                  <div class="flex flex-col min-w-0 mr-3">
+                    <p class="text-sm font-semibold text-foreground/90 truncate">{{ metric.name }}</p>
+                    <div class="flex items-center gap-2 mt-0.5">
+                      <span class="text-micro text-muted-foreground/60">{{ metric.unit === 'reps' ? t('insights.estMaxReps') : t('insights.est1RM') }}</span>
+                      <span class="text-xs font-bold text-foreground tabular-nums">{{ metric.unit === 'reps' ? Math.round(metric.e1rm) : formatNumber(metric.e1rm, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) }}</span>
+                    </div>
                   </div>
+                  <UiBadge variant="success" class="flex items-center gap-1 tabular-nums font-bold">
+                    <TrendingUp class="w-3 h-3" />
+                    +{{ metric.deltaPct }}%
+                  </UiBadge>
                 </div>
-                <UiBadge variant="success" class="flex items-center gap-1 tabular-nums font-bold">
-                  <TrendingUp class="w-3 h-3" />
-                  +{{ metric.deltaPct }}%
-                </UiBadge>
               </div>
             </div>
-          </div>
 
-          <div v-if="attentionRequiredExercises.length > 0" class="flex flex-col gap-2">
-            <h4 class="text-micro text-muted-foreground tracking-widest px-1">{{ t("insights.needsAttention") }}</h4>
-            <div class="flex flex-col divide-y divide-white/5">
-              <div v-for="metric in attentionRequiredExercises" :key="metric.name" class="flex items-center justify-between py-2.5 px-1 hover:bg-white/5 transition-colors">
-                <div class="flex flex-col min-w-0 mr-3">
-                  <p class="text-sm font-semibold text-foreground/90 truncate">{{ metric.name }}</p>
-                  <div class="flex items-center gap-2 mt-0.5">
-                    <span class="text-micro text-muted-foreground/60">{{ metric.unit === 'reps' ? t('insights.estMaxReps') : t('insights.est1RM') }}</span>
-                    <span class="text-xs font-bold text-foreground tabular-nums">{{ metric.unit === 'reps' ? Math.round(metric.e1rm) : formatNumber(metric.e1rm, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) }}</span>
+            <div v-if="attentionRequiredExercises.length > 0" class="flex flex-col gap-2">
+              <h4 class="text-micro text-muted-foreground tracking-widest px-1">{{ t("insights.needsAttention") }}</h4>
+              <div class="flex flex-col divide-y divide-white/5">
+                <div v-for="metric in attentionRequiredExercises" :key="metric.name" class="flex items-center justify-between py-2.5 px-1 hover:bg-white/5 transition-colors">
+                  <div class="flex flex-col min-w-0 mr-3">
+                    <p class="text-sm font-semibold text-foreground/90 truncate">{{ metric.name }}</p>
+                    <div class="flex items-center gap-2 mt-0.5">
+                      <span class="text-micro text-muted-foreground/60">{{ metric.unit === 'reps' ? t('insights.estMaxReps') : t('insights.est1RM') }}</span>
+                      <span class="text-xs font-bold text-foreground tabular-nums">{{ metric.unit === 'reps' ? Math.round(metric.e1rm) : formatNumber(metric.e1rm, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) }}</span>
+                    </div>
                   </div>
+                  <UiBadge :variant="metric.status === 'plateau' ? 'warning' : 'danger'" class="flex items-center gap-1 tabular-nums font-bold">
+                    <ArrowRight v-if="metric.status === 'plateau'" class="w-3 h-3" />
+                    <TrendingDown v-else class="w-3 h-3" />
+                    {{ metric.status === 'plateau' ? t('insights.plateau') : metric.deltaPct + '%' }}
+                  </UiBadge>
                 </div>
-                <UiBadge :variant="metric.status === 'plateau' ? 'warning' : 'danger'" class="flex items-center gap-1 tabular-nums font-bold">
-                  <ArrowRight v-if="metric.status === 'plateau'" class="w-3 h-3" />
-                  <TrendingDown v-else class="w-3 h-3" />
-                  {{ metric.status === 'plateau' ? t('insights.plateau') : metric.deltaPct + '%' }}
-                </UiBadge>
               </div>
             </div>
-          </div>
 
-          <EmptyState
-            v-if="topImprovingExercises.length === 0 && attentionRequiredExercises.length === 0"
-            :title="t('insights.noTrendsYet')"
-            compact
-          />
-        </div>
+            <EmptyState
+              v-if="topImprovingExercises.length === 0 && attentionRequiredExercises.length === 0"
+              :title="t('insights.noTrendsYet')"
+              compact
+            />
+          </div>
+        </UiCard>
       </section>
 
     </main>

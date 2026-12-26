@@ -179,7 +179,7 @@ Single-context repository layout centered around `GLOSSARY.md` and strict DDD bo
 ### Surfaces & Status Colors
 
 - **Surfaces**:
-  - Level 1 (Cards): Always wrap standalone content blocks in `<UiCard>`. _(Intentional exception in `InsightsTab`: below the hero `UserProgressCard`, sections flow directly on `bg-background` separated by hairline dividers `border-t border-white/5` so the load chart, `mix-blend-screen` muscle map, and strength list get full width without stacked boxes.)_
+  - Level 1 (Cards): Always wrap standalone content blocks in `<UiCard>`.
   - Level 2 (Nested insets/rows): Use `bg-white/5 border border-white/5 rounded-xl`.
   - Training Plans: Use dense, structured row lists / flex rows with hairline dividers (`divide-white/5`), uppercase micro-headers, and continuous vertical superset indicator lines for mobile-optimized high-density scanning. (Do not use rigid HTML `<table>` elements).
 - **Status Surfaces (Dark Mode)**:

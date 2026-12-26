@@ -297,11 +297,7 @@ useSwipe(mapContainerRef, {
         </p>
       </div>
       <div class="shrink-0">
-        <UiSegmentedControl
-          :options="viewOptions"
-          v-model="currentViewIndex"
-          variant="secondary"
-        />
+        <UiSegmentedControl :options="viewOptions" v-model="currentViewIndex" />
       </div>
     </div>
 
