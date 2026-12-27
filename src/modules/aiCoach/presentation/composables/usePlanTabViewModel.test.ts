@@ -2,7 +2,11 @@ import { errAsync, okAsync } from "neverthrow";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TrainingPlan } from "@/modules/aiCoach/domain";
-import { useAiOrchestratorStore, useTrainingPlanStore } from "@/modules/aiCoach/presentation";
+import {
+  useAiOrchestratorStore,
+  useCoachChatStore,
+  useTrainingPlanStore,
+} from "@/modules/aiCoach/presentation";
 import { useAuthStore } from "@/modules/auth/presentation";
 import { useBillingStore } from "@/modules/billing/presentation";
 import { useDeloadStore } from "@/modules/deload/presentation";
@@ -11,6 +15,13 @@ import { getCurrentLocale, setLocale } from "@/shared/presentation/i18n";
 import { usePlanTabViewModel } from "./usePlanTabViewModel";
 
 const mockToast = vi.fn();
+const mockRouterPush = vi.fn();
+
+vi.mock("vue-router", () => ({
+  useRouter: () => ({
+    push: mockRouterPush,
+  }),
+}));
 
 vi.mock("@/shared/presentation/composables/useToast", () => ({
   useToast: () => ({
@@ -115,7 +126,6 @@ describe("usePlanTabViewModel", () => {
       TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Upper A",
           focusDescription: "Push & Pull",
           exercises: [
@@ -167,7 +177,6 @@ describe("usePlanTabViewModel", () => {
       TrainingPlan.create("2026-11-15T00:00:00.000Z", 1, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Full Body",
           focusDescription: "",
           exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
@@ -229,7 +238,6 @@ describe("usePlanTabViewModel", () => {
       TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Upper A",
           focusDescription: "Push & Pull",
           exercises: [
@@ -277,7 +285,6 @@ describe("usePlanTabViewModel", () => {
       TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Upper A",
           focusDescription: "Push & Pull",
           exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
@@ -376,7 +383,6 @@ describe("usePlanTabViewModel", () => {
       TrainingPlan.create(new Date(now.getTime() - 11 * 86_400_000).toISOString(), 2, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Einheit 3",
           focusDescription: "Pre-deload done",
           exercises: [
@@ -391,7 +397,6 @@ describe("usePlanTabViewModel", () => {
         },
         {
           weekNumber: 2,
-          dayOfWeek: 1,
           sessionLabel: "Einheit 4",
           focusDescription: "Deload done",
           exercises: [
@@ -406,7 +411,6 @@ describe("usePlanTabViewModel", () => {
         },
         {
           weekNumber: 2,
-          dayOfWeek: 3,
           sessionLabel: "Einheit 5",
           focusDescription: "Up next",
           exercises: [
@@ -420,7 +424,27 @@ describe("usePlanTabViewModel", () => {
         },
       ]),
     );
-    planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+    planStore.setCompletedSessions([
+      {
+        sessionId: "W1-S1",
+        completedTrainingDay: "1970-01-01",
+        completedAt: "1970-01-01T10:00:00.000Z",
+        source: "auto",
+      },
+    ]);
+    planStore.setDeloadCompletions({
+      deloadStartedAt: deloadStart.toISOString(),
+      planCreatedAt: planStore.activePlan!.createdAt,
+      hasWrapped: false,
+      records: [
+        {
+          sessionId: "W2-S1",
+          completedTrainingDay: "1970-01-01",
+          completedAt: new Date(now.getTime() - 2 * 86_400_000).toISOString(),
+          source: "auto",
+        },
+      ],
+    });
 
     deloadStore.history = [
       {
@@ -485,7 +509,6 @@ describe("usePlanTabViewModel", () => {
       TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 1, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Einheit 1",
           focusDescription: "Heavy Progressive Overload",
           exercises: [
@@ -500,7 +523,14 @@ describe("usePlanTabViewModel", () => {
         },
       ]),
     );
-    planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+    planStore.setCompletedSessions([
+      {
+        sessionId: "W1-S1",
+        completedTrainingDay: "1970-01-01",
+        completedAt: "1970-01-01T10:00:00.000Z",
+        source: "auto",
+      },
+    ]);
     deloadStore.history = [
       {
         startedAt: new Date(now.getTime() - 86_400_000).toISOString(),
@@ -590,21 +620,45 @@ describe("usePlanTabViewModel", () => {
       TrainingPlan.create(new Date(now.getTime() - 12 * 86_400_000).toISOString(), 1, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Einheit 1",
           focusDescription: "Push",
           exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
         },
         {
           weekNumber: 1,
-          dayOfWeek: 3,
           sessionLabel: "Einheit 2",
           focusDescription: "Legs",
           exercises: [{ exerciseName: "Squat", targetSets: 2, targetReps: "6" }],
         },
       ]),
     );
-    planStore.setCompletedSessions(new Set(["W1-D1", "W1-D3"]));
+    planStore.setCompletedSessions([
+      {
+        sessionId: "W1-S1",
+        completedTrainingDay: "1970-01-01",
+        completedAt: "1970-01-01T10:00:00.000Z",
+        source: "auto",
+      },
+      {
+        sessionId: "W1-S2",
+        completedTrainingDay: "1970-01-01",
+        completedAt: "1970-01-01T11:00:00.000Z",
+        source: "auto",
+      },
+    ]);
+    planStore.setDeloadCompletions({
+      deloadStartedAt: deloadStart.toISOString(),
+      planCreatedAt: planStore.activePlan!.createdAt,
+      hasWrapped: true,
+      records: [
+        {
+          sessionId: "W1-S1",
+          completedTrainingDay: "1970-01-01",
+          completedAt: new Date(now.getTime() - 2 * 86_400_000).toISOString(),
+          source: "auto",
+        },
+      ],
+    });
     deloadStore.history = [
       {
         startedAt: deloadStart.toISOString(),
@@ -622,5 +676,138 @@ describe("usePlanTabViewModel", () => {
     if (!s0 || !s1) return;
     expect(s0.displayState).toBe("deload_done");
     expect(s1.displayState).toBe("up_next");
+  });
+
+  it("supports 1-tap trainSessionToday, manual markSessionDone/reopenSession, and strict read-only base preview during active deload", () => {
+    setLocale("en");
+    const planStore = useTrainingPlanStore();
+    const deloadStore = useDeloadStore();
+    const now = new Date();
+    planStore.setPlan(
+      TrainingPlan.create(new Date(now.getTime() - 5 * 86_400_000).toISOString(), 1, [
+        {
+          weekNumber: 1,
+          sessionLabel: "Push A",
+          focusDescription: "Chest",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+        },
+        {
+          weekNumber: 1,
+          sessionLabel: "Pull A",
+          focusDescription: "Back",
+          exercises: [{ exerciseName: "Barbell Row", targetSets: 3 }],
+        },
+      ]),
+    );
+
+    const vm = usePlanTabViewModel();
+    expect(vm.activeSessionIndex.value).toBe(0);
+    expect(vm.isSwappedSession.value).toBe(false);
+    expect(vm.isReadOnlyBasePreview.value).toBe(false);
+
+    // 1. Train Today swaps in 0ms and navigates directly to HomeTab
+    vm.trainSessionToday("W1-S2");
+    expect(vm.isSwappedSession.value).toBe(true);
+    expect(vm.activeSessionIndex.value).toBe(1);
+    expect(mockRouterPush).toHaveBeenCalledWith({ name: "home" });
+
+    // 2. Manual Mark Done on W1-S2 clears the matching selection and advances back to open W1-S1
+    vm.markSessionDone("W1-S2");
+    expect(vm.isSwappedSession.value).toBe(false);
+    expect(vm.activeSessionIndex.value).toBe(0);
+    expect(vm.displayedSessions.value[1]?.displayState).toBe("base_done");
+
+    // 3. Reopen restores W1-S2 to open status
+    vm.reopenSession("W1-S2");
+    expect(vm.displayedSessions.value[1]?.displayState).toBe("normal");
+
+    // 4. During active deload with planViewMode === "base", all mutations are strictly blocked
+    deloadStore.history = [
+      {
+        startedAt: new Date(now.getTime() - 86_400_000).toISOString(),
+        endsAt: new Date(now.getTime() + 6 * 86_400_000).toISOString(),
+        fatigueRiskScore: 3,
+        triggeredBy: ["manual"],
+      },
+    ];
+    vm.planViewMode.value = "base";
+    expect(vm.isReadOnlyBasePreview.value).toBe(true);
+
+    mockRouterPush.mockClear();
+    vm.trainSessionToday("W1-S2");
+    vm.markSessionDone("W1-S1");
+    vm.reopenSession("W1-S1");
+    expect(mockRouterPush).not.toHaveBeenCalled();
+    expect(planStore.dailySelection).toBeNull();
+    expect(planStore.completedSessions).toEqual([]);
+  });
+
+  it("exposes isOffPlanMode when dailySelection is off_plan and passes resolveCoachCard for live Coach-substituted evaluation", () => {
+    setLocale("en");
+    const planStore = useTrainingPlanStore();
+    const chatStore = useCoachChatStore();
+    const logsStore = useExerciseLogsStore();
+    const now = new Date();
+    const plan = TrainingPlan.create(new Date(now.getTime() - 2 * 86_400_000).toISOString(), 1, [
+      {
+        weekNumber: 1,
+        sessionLabel: "Push A",
+        focusDescription: "Chest",
+        exercises: [
+          { exerciseName: "Bench Press", targetSets: 3 },
+          { exerciseName: "Overhead Press", targetSets: 3 },
+        ],
+      },
+      {
+        weekNumber: 1,
+        sessionLabel: "Pull A",
+        focusDescription: "Back",
+        exercises: [{ exerciseName: "Barbell Row", targetSets: 3 }],
+      },
+    ]);
+    planStore.setPlan(plan);
+
+    // Coach adapted today's W1-S1 to Cable Fly + Cable Row
+    chatStore.addMessage({
+      id: "coach-sub",
+      role: "coach",
+      content: JSON.stringify({
+        coachMessage: "Substituted due to shoulder stiffness.",
+        recommendedWorkout: [
+          { exerciseName: "Cable Fly", targetSets: 3, targetReps: "12" },
+          { exerciseName: "Cable Row", targetSets: 3, targetReps: "12" },
+        ],
+      }),
+      timestamp: now.toISOString(),
+      sessionId: chatStore.currentSessionId,
+      logsCount: 0,
+      workoutContext: {
+        trainingDay: chatStore.currentSessionId,
+        planCreatedAt: plan.createdAt,
+        sessionId: "W1-S1",
+      },
+    });
+    logsStore.exerciseLogs = [1, 2, 3].map((i) => ({
+      id: `cf-${i}`,
+      exerciseName: "Cable Fly",
+      weight: 20,
+      reps: 12,
+      loggedAt: new Date(now.getTime() - (5 - i) * 60_000),
+    }));
+
+    const vm = usePlanTabViewModel();
+    expect(vm.isOffPlanMode.value).toBe(false);
+    expect(vm.activeSessionIndex.value).toBe(0);
+
+    // Switching to off_plan flips isOffPlanMode to true while keeping UP NEXT anchored to W1-S1
+    planStore.selectSessionForToday({ kind: "off_plan" }, now);
+    expect(vm.isOffPlanMode.value).toBe(true);
+    expect(vm.isSwappedSession.value).toBe(false);
+    expect(vm.displayedSessions.value[0]?.displayState).toBe("up_next");
+
+    // 1-tap Train Today from off_plan restores W1-S1 and clears off_plan mode
+    vm.trainSessionToday("W1-S1");
+    expect(vm.isOffPlanMode.value).toBe(false);
+    expect(mockRouterPush).toHaveBeenCalledWith({ name: "home" });
   });
 });

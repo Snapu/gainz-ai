@@ -2,7 +2,6 @@ import {
   exerciseNameKey,
   formatDurationMinutes,
   formatDurationSeconds,
-  isoDateString,
 } from "@/modules/sharedKernel/domain";
 import { t } from "@/shared/presentation/i18n";
 import { formatNextUtcMidnightLocalTime } from "@/shared/presentation/i18n/formatters";
@@ -10,8 +9,10 @@ import {
   type CoachingAdvice,
   type CoachingAdviceError,
   type CoachingMessage,
+  type CoachWorkoutContext,
   extractUserQuestion,
   isDuration,
+  matchesCoachWorkoutContext,
   type PlannedSession,
   parseFirstRep,
   sanitizeSuggestedFollowUps,
@@ -88,99 +89,45 @@ export function getAiErrorDescription(error: CoachingAdviceError | string): stri
   return t("coach.genericErrorDesc");
 }
 
-function isStaleAutomatedWorkout(
-  workout: DisplayExercise[],
-  prevMsg: CoachingMessage | undefined,
-  plan: TrainingPlan | null | undefined,
-  completedSessions: ReadonlySet<string>,
-  targetSession: PlannedSession | undefined,
-): boolean {
-  const isAutomated = prevMsg?.role === "user" && extractUserQuestion(prevMsg.content) === null;
-  if (!isAutomated || !plan) return false;
-  return plan.isWorkoutFromCompletedSession(workout, completedSessions, targetSession);
-}
-
-interface TodayCoachWorkoutEntry {
-  msg: CoachingMessage;
-  prevMsg?: CoachingMessage;
-  workout: DisplayExercise[];
-  isStale: boolean;
-}
-
-function* iterateTodayCoachWorkouts(options: {
+/**
+ * Extracts today's latest valid coach-prescribed workout and creation metadata,
+ * matching the current TrainingDay and workoutContext while skipping deload-stale cards.
+ */
+export function resolveTodaysCoachWorkoutWithMeta(options: {
   messages: readonly CoachingMessage[];
-  todayIso: string;
-  plan?: TrainingPlan | null;
-  completedSessions: ReadonlySet<string>;
-  targetSession?: PlannedSession;
+  trainingDay: string;
+  planCreatedAt?: string;
+  activeSessionId?: string | "off_plan";
   isTimestampStale?: (timestamp: string) => boolean;
-}): Generator<TodayCoachWorkoutEntry> {
-  const { messages, todayIso, plan, completedSessions, targetSession, isTimestampStale } = options;
+}):
+  | { workout: DisplayExercise[]; timestamp: string; workoutContext?: CoachWorkoutContext }
+  | undefined {
+  const { messages, trainingDay, planCreatedAt, activeSessionId, isTimestampStale } = options;
 
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     if (msg?.role !== "coach") continue;
-    if (isoDateString(new Date(msg.timestamp)) !== todayIso) break;
     if (isTimestampStale?.(msg.timestamp)) continue;
+    if (
+      !matchesCoachWorkoutContext(msg.workoutContext, {
+        trainingDay,
+        planCreatedAt,
+        sessionId: activeSessionId,
+      })
+    ) {
+      continue;
+    }
 
     const workout = tryParseCoachingAdvice(msg.content)?.recommendedWorkout as
       | DisplayExercise[]
       | undefined;
     if (!Array.isArray(workout)) continue;
 
-    const prevMsg = messages[i - 1];
-    const isStale = isStaleAutomatedWorkout(
+    return {
       workout,
-      prevMsg,
-      plan,
-      completedSessions,
-      targetSession,
-    );
-    yield { msg, prevMsg, workout, isStale };
-  }
-}
-
-/**
- * Returns the IDs of any automated user/coach message pairs from today whose prescribed
- * workout belongs to an already-completed session rather than the current target session.
- */
-export function findStaleTodayMessageIds(options: {
-  messages: readonly CoachingMessage[];
-  todayIso: string;
-  plan?: TrainingPlan | null;
-  completedSessions: ReadonlySet<string>;
-  targetSession?: PlannedSession;
-}): string[] {
-  const staleIds: string[] = [];
-
-  for (const { msg, prevMsg, isStale } of iterateTodayCoachWorkouts(options)) {
-    if (isStale) {
-      staleIds.push(msg.id);
-      if (prevMsg?.role === "user") {
-        staleIds.push(prevMsg.id);
-      }
-    }
-  }
-
-  return staleIds;
-}
-
-/**
- * Extracts today's latest valid coach-prescribed workout and creation timestamp,
- * skipping stale completed sessions and deload-stale coach messages.
- */
-export function resolveTodaysCoachWorkoutWithMeta(options: {
-  messages: readonly CoachingMessage[];
-  todayIso: string;
-  plan?: TrainingPlan | null;
-  completedSessions: ReadonlySet<string>;
-  targetSession?: PlannedSession;
-  isTimestampStale?: (timestamp: string) => boolean;
-}): { workout: DisplayExercise[]; timestamp: string } | undefined {
-  for (const { msg, workout, isStale } of iterateTodayCoachWorkouts(options)) {
-    if (!isStale) {
-      return { workout, timestamp: msg.timestamp };
-    }
+      timestamp: msg.timestamp,
+      ...(msg.workoutContext ? { workoutContext: msg.workoutContext } : {}),
+    };
   }
   return undefined;
 }

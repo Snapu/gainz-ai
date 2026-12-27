@@ -15,6 +15,8 @@ import {
 } from "../../../../supabase/functions/_shared/deloadMath";
 import {
   isDuration as edgeIsDuration,
+  isStructuralReplacement as edgeIsStructuralReplacement,
+  normalizePlanSessions as edgeNormalizePlanSessions,
   parseFirstRep as edgeParseFirstRep,
   splitReps as edgeSplitReps,
   upcastLegacyExercise as edgeUpcastLegacyExercise,
@@ -25,6 +27,7 @@ import {
   parseFirstRep,
   sanitizeSuggestedFollowUps,
   splitReps,
+  TrainingPlan,
   upcastLegacyExercise,
 } from "./index";
 
@@ -172,5 +175,108 @@ describe("aiCoach Client & Edge cross-boundary contract parity", () => {
     const edgeProjectedKg = edgeComputeFallbackDeloadLoadKg("Barbell Row", parsedEdgeKg ?? 0);
     expect(edgeProjectedKg).toBe(72.5);
     expect(clientProjected?.targetWeight).toBe(`${edgeProjectedKg}kg`);
+  });
+
+  it("maintains 100% parity between TrainingPlan.isStructuralReplacementFor and Edge isStructuralReplacement", () => {
+    const baseSessions = [
+      {
+        weekNumber: 1,
+        sessionLabel: "Push",
+        focusDescription: "Chest",
+        exercises: [
+          { exerciseName: "Bench Press", targetSets: 4 },
+          { exerciseName: "Overhead Press", targetSets: 3 },
+          { exerciseName: "Incline DB Press", targetSets: 3 },
+          { exerciseName: "Lateral Raise", targetSets: 3 },
+        ],
+      },
+      {
+        weekNumber: 1,
+        sessionLabel: "Pull",
+        focusDescription: "Back",
+        exercises: [
+          { exerciseName: "Barbell Row", targetSets: 4 },
+          { exerciseName: "Pull-Up", targetSets: 3 },
+          { exerciseName: "Face Pull", targetSets: 3 },
+          { exerciseName: "Bicep Curl", targetSets: 3 },
+        ],
+      },
+    ];
+    const baseClientPlan = TrainingPlan.create("2026-11-01T08:00:00.000Z", 2, baseSessions);
+    const baseEdgePlan = {
+      createdAt: baseClientPlan.createdAt,
+      cycleWeeks: baseClientPlan.cycleWeeks,
+      currentWeekNumber: 1,
+      sessions: baseClientPlan.sessions,
+    };
+
+    const cases = [
+      {
+        name: "minor in-place edit (preserves progress)",
+        cycleWeeks: 2,
+        sessions: [
+          {
+            ...baseSessions[0]!,
+            exercises: [
+              { exerciseName: "Bench Press", targetSets: 4 },
+              { exerciseName: "Overhead Press", targetSets: 3 },
+              { exerciseName: "Cable Fly", targetSets: 3 },
+              { exerciseName: "Lateral Raise", targetSets: 3 },
+            ],
+          },
+          { ...baseSessions[1]! },
+        ],
+        expected: false,
+      },
+      {
+        name: "same-frequency split redesign PPL -> Full Body (< 0.5 overlap resets)",
+        cycleWeeks: 2,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "FB A",
+            focusDescription: "Full",
+            exercises: [
+              { exerciseName: "Back Squat", targetSets: 4 },
+              { exerciseName: "Bench Press", targetSets: 3 },
+              { exerciseName: "Romanian Deadlift", targetSets: 3 },
+              { exerciseName: "Plank", targetSets: 3 },
+            ],
+          },
+          {
+            weekNumber: 1,
+            sessionLabel: "FB B",
+            focusDescription: "Full",
+            exercises: [
+              { exerciseName: "Front Squat", targetSets: 4 },
+              { exerciseName: "Weighted Dip", targetSets: 3 },
+              { exerciseName: "Hip Thrust", targetSets: 3 },
+              { exerciseName: "Calf Raise", targetSets: 3 },
+            ],
+          },
+        ],
+        expected: true,
+      },
+      {
+        name: "cycleWeeks change resets",
+        cycleWeeks: 3,
+        sessions: baseSessions,
+        expected: true,
+      },
+    ];
+
+    for (const tc of cases) {
+      const candidateClient = TrainingPlan.create(
+        "2026-11-10T08:00:00.000Z",
+        tc.cycleWeeks,
+        tc.sessions,
+      );
+      const normalizedEdge = edgeNormalizePlanSessions(tc.sessions);
+      const clientResult = candidateClient.isStructuralReplacementFor(baseClientPlan);
+      const edgeResult = edgeIsStructuralReplacement(tc.cycleWeeks, normalizedEdge, baseEdgePlan);
+
+      expect(clientResult).toBe(tc.expected);
+      expect(edgeResult).toBe(clientResult);
+    }
   });
 });

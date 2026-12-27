@@ -4,7 +4,6 @@ import { TrainingPlan } from "./trainingPlan";
 
 const activePlan = TrainingPlan.create("2026-10-20T08:00:00.000Z", 2, [
   {
-    dayOfWeek: 1,
     weekNumber: 1,
     sessionLabel: "Push",
     focusDescription: "Chest",

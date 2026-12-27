@@ -315,15 +315,14 @@ describe("parseCoachingAdviceResponse", () => {
     expect(parsed.recommendedWorkout?.[0]?.targetDurationSeconds).toBe(45);
   });
 
-  it("normalizes dayOfWeek 7 to 0 and rejects out-of-range days or planning without trainingPlan", () => {
-    const sundayPlan = parseCoachingAdviceResponse(
+  it("validates planning responses with trainingPlan and rejects out-of-range weekNumber or planning without trainingPlan", () => {
+    const validPlan = parseCoachingAdviceResponse(
       {
         coachMessage: "New plan!",
         trainingPlan: {
           cycleWeeks: 2,
           sessions: [
             {
-              dayOfWeek: 7,
               weekNumber: 1,
               sessionLabel: "Unit A",
               focusDescription: "Push",
@@ -334,7 +333,7 @@ describe("parseCoachingAdviceResponse", () => {
       },
       "planning",
     );
-    expect(sundayPlan.trainingPlan?.sessions[0]?.dayOfWeek).toBe(0);
+    expect(validPlan.trainingPlan?.sessions[0]?.weekNumber).toBe(1);
 
     expect(() =>
       parseCoachingAdviceResponse(
@@ -349,13 +348,12 @@ describe("parseCoachingAdviceResponse", () => {
     expect(() =>
       parseCoachingAdviceResponse(
         {
-          coachMessage: "Bad day",
+          coachMessage: "Bad week",
           trainingPlan: {
             cycleWeeks: 2,
             sessions: [
               {
-                dayOfWeek: 8,
-                weekNumber: 1,
+                weekNumber: 8,
                 sessionLabel: "Unit A",
                 focusDescription: "Push",
                 exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],

@@ -17,12 +17,10 @@ import {
   getDeloadTargetEndsAt,
   getLastCompletedDeloadPhase,
   getLatestDeloadPhase,
-  isDateInDeloadRanges,
   isDeloadActive,
   isDeloadReadyToComplete,
   isInPostDeloadReentry,
   isTimestampDuringActiveDeload,
-  resolveActiveExcludeRange,
   resolveDeloadTimestampStaleReason,
 } from "./deloadPhase";
 
@@ -105,62 +103,6 @@ export function resolveDeloadPhaseContext(
     },
     clampSessionBoundary(baseBoundaryMs: number): number {
       return clampSessionBoundaryToDeloadPhase(baseBoundaryMs, activeRange, excludeRanges, nowMs);
-    },
-  };
-}
-
-/**
- * Fallback adapter when only summary deload status + exclusion ranges are available
- * (e.g. DTO builders without raw DeloadPhase history).
- */
-export function resolveDeloadPhaseContextFromRanges(
-  deloadStatus: DeloadStatus,
-  excludeRanges: readonly DeloadExcludeRange[] | undefined,
-  now: Date = new Date(),
-  isInPostDeloadReentryFlag = false,
-): DeloadPhaseContext {
-  const ranges = excludeRanges ? [...excludeRanges] : [];
-  const active = deloadStatus === "active";
-  const nowMs = now.getTime();
-  const activeRange = resolveActiveExcludeRange(ranges, nowMs, active) ?? null;
-
-  return {
-    now,
-    status: deloadStatus,
-    isActive: active,
-    latestPhase: null,
-    activePhase: null,
-    lastCompletedPhase: null,
-    activeRange,
-    excludeRanges: ranges,
-    allDeloadWindows: ranges,
-    isInPostDeloadReentry: !active && isInPostDeloadReentryFlag,
-    daysSinceDeloadEnd: null,
-    currentDay: null,
-    daysRemaining: null,
-    progressPercent: null,
-    targetEndsAt: activeRange ? activeRange.end.toISOString() : null,
-    isReadyToComplete: false,
-    canCompleteEarly: false,
-    defaultRpe: active ? 6.5 : 8.5,
-    filterPhaseLogs<T extends { loggedAt: Date; isDeload?: boolean }>(logs: readonly T[]): T[] {
-      return filterLogsForDeloadPhase(logs, activeRange);
-    },
-    isTimestampInActiveDeload(timestampIso: string): boolean {
-      if (!active || !activeRange) return false;
-      const ms = Date.parse(timestampIso);
-      return Number.isFinite(ms) && ms >= activeRange.start.getTime();
-    },
-    getTimestampStaleReason(timestampIso: string): DeloadTimestampStaleReason | null {
-      const ms = Date.parse(timestampIso);
-      if (!Number.isFinite(ms)) return null;
-      if (active && activeRange) {
-        return ms >= activeRange.start.getTime() ? null : "before_deload";
-      }
-      return isDateInDeloadRanges(new Date(ms), ranges) ? "ended_deload" : null;
-    },
-    clampSessionBoundary(baseBoundaryMs: number): number {
-      return clampSessionBoundaryToDeloadPhase(baseBoundaryMs, activeRange, ranges, nowMs);
     },
   };
 }

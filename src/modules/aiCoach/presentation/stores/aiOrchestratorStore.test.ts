@@ -140,6 +140,7 @@ vi.mock("@/modules/events/presentation", () => ({
 }));
 
 const mockDeloadActive = ref(false);
+const mockDeloadStatusOverride = ref<"active" | "completed" | "canceled" | "none" | null>(null);
 const mockDeloadLoading = ref(false);
 const mockShowPostDeloadTransition = ref(false);
 const mockDeloadExcludeRanges = ref<Array<{ start: Date; end: Date }>>([]);
@@ -186,6 +187,9 @@ vi.mock("@/modules/deload/presentation", () => {
 
   return {
     useDeloadStore: () => ({
+      get status() {
+        return mockDeloadStatusOverride.value ?? (mockDeloadActive.value ? "active" : "none");
+      },
       get active() {
         return mockDeloadActive.value;
       },
@@ -312,7 +316,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     const plan = TrainingPlan.create(planCreatedAt, 1, [
       {
         weekNumber: 1,
-        dayOfWeek: 1,
         sessionLabel: "Push Day",
         focusDescription: "Chest & Triceps",
         exercises: [
@@ -326,7 +329,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       },
       {
         weekNumber: 1,
-        dayOfWeek: 3,
         sessionLabel: "Pull Day",
         focusDescription: "Back & Biceps",
         exercises: [
@@ -361,28 +363,30 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     const planStore = useTrainingPlanStore();
     // Instantiate orchestrator store while activePlan is still null
     useAiOrchestratorStore();
-    expect(planStore.completedSessions.size).toBe(0);
+    expect(planStore.completedSessions).toHaveLength(0);
 
+    // Set system time to the same TrainingDay as the logged sets so live evaluation marks W1-S1 done
+    vi.setSystemTime(new Date("2026-10-26T10:15:00.000Z"));
     // Now set the plan (as initialize() does) without mutating exerciseLogs
     planStore.setPlan(plan);
     await nextTick();
 
-    expect(planStore.completedSessions.has(TrainingPlan.sessionKey(1, 1))).toBe(true);
+    expect(planStore.completedSessions.some((c) => c.sessionId === "W1-S1")).toBe(true);
     vi.useRealTimers();
   });
 
-  it("reactively updates coachChatStore currentSessionId and hasTodayCoachMessage across midnight rollover", () => {
+  it("reactively updates coachChatStore currentSessionId and hasTodayCoachMessage across 04:00 TrainingDay rollover", () => {
     vi.useFakeTimers();
     try {
-      const justBeforeMidnight = new Date(2026, 9, 28, 23, 59, 30);
-      vi.setSystemTime(justBeforeMidnight);
+      const justBeforeRollover = new Date(2026, 9, 29, 3, 59, 30);
+      vi.setSystemTime(justBeforeRollover);
       const chatStore = useCoachChatStore();
 
       chatStore.addMessage({
         id: "m1",
         role: "coach",
-        content: "Evening advice",
-        timestamp: justBeforeMidnight.toISOString(),
+        content: "Late-night advice",
+        timestamp: justBeforeRollover.toISOString(),
         sessionId: chatStore.currentSessionId,
         logsCount: 0,
       });
@@ -390,7 +394,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       expect(chatStore.hasTodayCoachMessage).toBe(true);
       const day1SessionId = chatStore.currentSessionId;
 
-      // Advance past midnight (1 minute interval on useNow)
+      // Advance past 04:00 cutoff (1 minute interval on useNow)
       vi.advanceTimersByTime(60_000);
 
       expect(chatStore.currentSessionId).not.toBe(day1SessionId);
@@ -443,14 +447,12 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const plan = TrainingPlan.create("2026-10-26T08:00:00.000Z", 1, [
         {
           weekNumber: 1,
-          dayOfWeek: 1, // Monday
           sessionLabel: "Einheit A",
           focusDescription: "Chest",
           exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
         },
         {
           weekNumber: 1,
-          dayOfWeek: 3, // Wednesday
           sessionLabel: "Einheit C",
           focusDescription: "Back",
           exercises: [{ exerciseName: "Barbell Row", targetSets: 2, targetReps: "8" }],
@@ -459,7 +461,14 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
 
       const planStore = useTrainingPlanStore();
       planStore.setPlan(plan);
-      planStore.setCompletedSessions(new Set(["W1-D1"]));
+      planStore.setCompletedSessions([
+        {
+          sessionId: "W1-S1",
+          completedTrainingDay: "2026-10-26",
+          completedAt: "2026-10-26T10:05:00.000Z",
+          source: "auto",
+        },
+      ]);
 
       mockAsk.mockReturnValue(
         okAsync({
@@ -476,7 +485,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       await nextTick();
 
       // While logs are still loading, persisted completedSessions must NOT be wiped to empty
-      expect(planStore.completedSessions.has("W1-D1")).toBe(true);
+      expect(planStore.completedSessions.some((c) => c.sessionId === "W1-S1")).toBe(true);
       // And AI request must NOT be sent prematurely with empty logs
       expect(mockAsk).not.toHaveBeenCalled();
 
@@ -504,17 +513,17 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         await Promise.resolve();
       }
 
-      // Now AI request is dispatched with W1-D1 marked completed and loaded logs present
+      // Now AI request is dispatched with W1-S1 marked completed and loaded logs present
       expect(mockAsk).toHaveBeenCalledTimes(1);
       const callOptions = mockAsk.mock.calls[0]?.[0];
-      expect(callOptions?.completedSessionKeys.has("W1-D1")).toBe(true);
+      expect(callOptions?.phaseSnapshot.effectiveCompletedSessions.has("W1-S1")).toBe(true);
       expect(callOptions?.exerciseLogs).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("prunes stale automated message pairs from chatStore before re-requesting in ensureSessionAdvice", async () => {
+  it("keeps chat history intact without deleting stale messages and does not re-trigger ensureSessionAdvice when a today coach message already exists", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-10-28T08:29:00.000Z"));
@@ -524,14 +533,12 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const plan = TrainingPlan.create("2026-10-26T08:00:00.000Z", 1, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Einheit A",
           focusDescription: "Chest",
           exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
         },
         {
           weekNumber: 1,
-          dayOfWeek: 3,
           sessionLabel: "Einheit C",
           focusDescription: "Back",
           exercises: [{ exerciseName: "Barbell Row", targetSets: 2, targetReps: "8" }],
@@ -541,7 +548,14 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const planStore = useTrainingPlanStore();
       planStore.initialize();
       planStore.setPlan(plan);
-      planStore.setCompletedSessions(new Set(["W1-D1"]));
+      planStore.setCompletedSessions([
+        {
+          sessionId: "W1-S1",
+          completedTrainingDay: "2026-10-26",
+          completedAt: "2026-10-26T10:05:00.000Z",
+          source: "auto",
+        },
+      ]);
 
       const chatStore = useCoachChatStore();
       chatStore.initialize();
@@ -565,39 +579,24 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         logsCount: 0,
       });
 
-      mockAsk.mockReturnValue(
-        okAsync({
-          advice: {
-            coachMessage: "Updated advice without workout",
-          },
-          requestPayload: "# session\n...",
-        }),
-      );
-
       const orchestrator = useAiOrchestratorStore();
       await orchestrator.ensureSessionAdvice();
 
-      expect(mockAsk).toHaveBeenCalledTimes(1);
-      // Stale pair was removed before calling ask(), so previousMessages is empty
-      expect(mockAsk.mock.calls[0]?.[0]?.previousMessages).toEqual([]);
-      expect(chatStore.messages.some((m) => m.id === "stale-coach")).toBe(false);
-
-      // Calling ensureSessionAdvice() again must NOT re-trigger requestAdvice()
-      await orchestrator.ensureSessionAdvice();
-      expect(mockAsk).toHaveBeenCalledTimes(1);
+      expect(chatStore.messages.some((m) => m.id === "stale-coach")).toBe(true);
+      expect(mockAsk).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("synchronously evaluates completed sessions from pre-loaded logs before sending ensureSessionAdvice", async () => {
+  it("synchronously evaluates today's completed session from pre-loaded logs before sending ensureSessionAdvice", async () => {
     vi.useFakeTimers();
     try {
-      vi.setSystemTime(new Date("2026-10-28T08:29:00.000Z"));
+      vi.setSystemTime(new Date("2026-10-26T11:30:00.000Z"));
       mockAccessToken.value = "test-access-token";
       mockIsLogsLoading.value = false;
 
-      // Logs from Monday (Bench Press) are already loaded in exerciseLogsStore
+      // Logs from earlier today (Bench Press) are already loaded in exerciseLogsStore
       mockExerciseLogs.value = [
         {
           id: "log-1",
@@ -618,14 +617,12 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const plan = TrainingPlan.create("2026-10-26T08:00:00.000Z", 1, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Einheit A",
           focusDescription: "Chest",
           exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
         },
         {
           weekNumber: 1,
-          dayOfWeek: 3,
           sessionLabel: "Einheit C",
           focusDescription: "Back",
           exercises: [{ exerciseName: "Barbell Row", targetSets: 2, targetReps: "8" }],
@@ -639,8 +636,8 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       mockAsk.mockReturnValue(
         okAsync({
           advice: {
-            coachMessage: "Focus on Einheit C",
-            recommendedWorkout: [{ exerciseName: "Barbell Row", targetSets: 2, targetReps: "8" }],
+            coachMessage: "Focus on Einheit A debrief",
+            recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
           },
           requestPayload: "# session\n...",
         }),
@@ -652,13 +649,13 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       // EnsureSessionAdvice runs for the first time without waiting for nextTick
       await orchestrator.ensureSessionAdvice();
 
-      // CompletedSessions must already contain W1-D1 synchronously
-      expect(planStore.completedSessions.has("W1-D1")).toBe(true);
+      // CompletedSessions must already contain W1-S1 synchronously
+      expect(planStore.completedSessions.some((c) => c.sessionId === "W1-S1")).toBe(true);
 
-      // And mockAsk should have been called with W1-D1 in completedSessionKeys
+      // And mockAsk should have been called with W1-S1 in phaseSnapshot.effectiveCompletedSessions
       expect(mockAsk).toHaveBeenCalledTimes(1);
       const callOptions = mockAsk.mock.calls[0]?.[0];
-      expect(callOptions?.completedSessionKeys.has("W1-D1")).toBe(true);
+      expect(callOptions?.phaseSnapshot.effectiveCompletedSessions.has("W1-S1")).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -675,7 +672,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const plan = TrainingPlan.create("2026-10-26T08:00:00.000Z", 1, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Einheit A",
           focusDescription: "Chest",
           exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
@@ -765,7 +761,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const plan = TrainingPlan.create("2026-11-01T00:00:00.000Z", 1, [
         {
           weekNumber: 1,
-          dayOfWeek: 4, // Thursday
           sessionLabel: "Legs",
           focusDescription: "Quads",
           exercises: [{ exerciseName: "Squat", targetSets: 2 }],
@@ -823,7 +818,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
                 sessions: [
                   {
                     weekNumber: 1,
-                    dayOfWeek: 1,
                     sessionLabel: "Upper",
                     focusDescription: "Push & Pull",
                     exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
@@ -839,7 +833,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const plan = TrainingPlan.create("2026-11-01T00:00:00.000Z", 1, [
         {
           weekNumber: 1,
-          dayOfWeek: 4, // Thursday
           sessionLabel: "Legs",
           focusDescription: "Quads",
           exercises: [{ exerciseName: "Squat", targetSets: 2 }],
@@ -872,10 +865,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       expect(planStore.activePlan).not.toBeNull();
       expect(mockAsk).not.toHaveBeenCalled();
 
-      // Time advances past inactivity window (55 minutes after last log at 00:05 -> 01:00)
+      // Same TrainingDay (01:00 is still 2026-11-05 TrainingDay, < 04:00 cutoff): must NOT overwrite plan
       vi.setSystemTime(new Date("2026-11-06T01:00:00"));
+      await orchestrator.ensureSessionAdvice();
+      expect(mockAsk).not.toHaveBeenCalled();
 
-      // Trigger ensureSessionAdvice after workout ended
+      // Next TrainingDay + >= 4h cooldown after 00:05 last set -> 04:10 triggers regeneration
+      vi.setSystemTime(new Date("2026-11-06T04:10:00"));
+
+      // Trigger ensureSessionAdvice on next TrainingDay after cooldown
       await orchestrator.ensureSessionAdvice();
       for (let i = 0; i < 40; i++) {
         await Promise.resolve();
@@ -895,7 +893,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
 
       expect(mockAsk).toHaveBeenCalledTimes(2);
       expect(planStore.activePlan?.sessions[0]?.sessionLabel).toBe("Upper");
-      expect(planStore.completedSessions.size).toBe(0);
+      expect(planStore.completedSessions).toHaveLength(0);
     } finally {
       vi.useRealTimers();
     }
@@ -1193,7 +1191,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
                 sessions: [
                   {
                     weekNumber: 1,
-                    dayOfWeek: 1,
                     sessionLabel: "Push A",
                     focusDescription: "Chest",
                     exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
@@ -1228,6 +1225,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         "sessionId",
         "startedAt",
         "userMessageId",
+        "workoutContext",
       ]);
 
       // Simulate phone lock + socket abort while hidden
@@ -1729,7 +1727,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
             sessions: [
               {
                 weekNumber: 1,
-                dayOfWeek: 1,
                 sessionLabel: "Upper A",
                 focusDescription: "Chest",
                 exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
@@ -1803,7 +1800,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         trainingPlan?: {
           cycleWeeks: number;
           sessions: Array<{
-            dayOfWeek: number;
             weekNumber: number;
             sessionLabel: string;
             focusDescription: string;
@@ -1849,7 +1845,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           cycleWeeks: 2,
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 1,
               sessionLabel: "Push A",
               focusDescription: "Chest",
@@ -2074,13 +2069,20 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const plan = TrainingPlan.create("2026-11-01T00:00:00.000Z", 2, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Push",
           focusDescription: "Chest",
           exercises: [{ exerciseName: "Bench Press", targetSets: 2 }],
         },
       ]);
       planStore.setPlan(plan);
+      planStore.setCompletedSessions([
+        {
+          sessionId: "W1-S1",
+          completedTrainingDay: "2026-11-02",
+          completedAt: "2026-11-02T10:05:00.000Z",
+          source: "auto",
+        },
+      ]);
 
       mockExerciseLogs.value = [
         {
@@ -2107,7 +2109,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
 
       expect(mockAsk).toHaveBeenCalledTimes(1);
       expect(planStore.activePlan?.createdAt).toBe("2026-11-01T00:00:00.000Z");
-      expect(planStore.completedSessions.has(TrainingPlan.sessionKey(1, 1))).toBe(true);
+      expect(planStore.completedSessions.some((c) => c.sessionId === "W1-S1")).toBe(true);
       expect(useCoachChatStore().isLoading).toBe(false);
 
       // Subsequent reactive update (e.g. learnedMap or logs update) must not spam regeneration
@@ -2141,7 +2143,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
               sessions: [
                 {
                   weekNumber: 1,
-                  dayOfWeek: 1,
                   sessionLabel: "Push",
                   focusDescription: "Chest & Triceps",
                   exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetWeight: "85kg" }],
@@ -2157,7 +2158,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         TrainingPlan.create("2026-11-01T00:00:00.000Z", 2, [
           {
             weekNumber: 1,
-            dayOfWeek: 1,
             sessionLabel: "Push",
             focusDescription: "Chest",
             exercises: [{ exerciseName: "Bench Press", targetSets: 2 }],
@@ -2214,7 +2214,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const plan = TrainingPlan.create(new Date().toISOString(), 2, [
         {
           weekNumber: 1,
-          dayOfWeek: new Date().getDay(),
           sessionLabel: "Full Body",
           focusDescription: "Compound lifts",
           exercises: [{ exerciseName: "Mystery Cable Pull", targetSets: 3 }],
@@ -2262,7 +2261,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     }
   });
 
-  it("regenerates an expired 2-week plan online while keeping it intact if regeneration fails", async () => {
+  it("keeps an older unfinished 2-week plan intact without silently expiring by calendar age", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-11-30T12:00:00"));
@@ -2270,16 +2269,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       mockAsk.mockReturnValue(errAsync("coaching-request-failed" as const));
 
       const planStore = useTrainingPlanStore();
-      const expiredPlan = TrainingPlan.create("2026-11-01T00:00:00.000Z", 2, [
+      const olderPlan = TrainingPlan.create("2026-11-01T00:00:00.000Z", 2, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Old Push",
           focusDescription: "Chest",
           exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
         },
       ]);
-      planStore.setPlan(expiredPlan);
+      planStore.setPlan(olderPlan);
 
       const orchestrator = useAiOrchestratorStore();
       await orchestrator.ensureSessionAdvice();
@@ -2287,14 +2285,10 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         await Promise.resolve();
       }
 
+      // Purely progress-driven: stays in execution mode instead of triggering a silent age-based planning reset
       expect(mockAsk).toHaveBeenCalledTimes(1);
-      expect(mockAsk.mock.calls[0]?.[0]).toMatchObject({ mode: "planning" });
+      expect(mockAsk.mock.calls[0]?.[0]).toMatchObject({ mode: "execution" });
       expect(planStore.activePlan?.createdAt).toBe("2026-11-01T00:00:00.000Z");
-
-      // Subsequent ensureSessionAdvice does not fall back to execution mode on expired plan
-      await orchestrator.ensureSessionAdvice();
-      for (let i = 0; i < 80; i++) await Promise.resolve();
-      expect(mockAsk).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
@@ -2325,7 +2319,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
             sessions: [
               {
                 weekNumber: 1,
-                dayOfWeek: 1,
                 sessionLabel: "Day 1",
                 focusDescription: "Push",
                 exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
@@ -2365,7 +2358,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       TrainingPlan.create(new Date().toISOString(), 2, [
         {
           weekNumber: 1,
-          dayOfWeek: new Date().getDay(),
           sessionLabel: "Upper",
           focusDescription: "Push/Pull",
           exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
@@ -2406,7 +2398,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       TrainingPlan.create(new Date().toISOString(), 2, [
         {
           weekNumber: 1,
-          dayOfWeek: new Date().getDay(),
           sessionLabel: "Push",
           focusDescription: "Chest",
           exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
@@ -2536,7 +2527,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     const expiredPlan = TrainingPlan.create("2026-01-01T00:00:00.000Z", 2, [
       {
         weekNumber: 1,
-        dayOfWeek: 1,
         sessionLabel: "Upper",
         focusDescription: "Chest",
         exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
@@ -2607,14 +2597,12 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 2, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Einheit 4",
           focusDescription: "Push",
           exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
         },
         {
           weekNumber: 1,
-          dayOfWeek: 3,
           sessionLabel: "Einheit 5",
           focusDescription: "Legs",
           exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "8" }],
@@ -2625,6 +2613,19 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     mockDeloadActive.value = true;
     mockDeloadExcludeRanges.value = [{ start: deloadStart, end: deloadEnd }];
     mockDeloadActiveRange.value = { start: deloadStart, end: deloadEnd };
+    planStore.setDeloadCompletions({
+      deloadStartedAt: deloadStart.toISOString(),
+      planCreatedAt: planStore.activePlan?.createdAt ?? "",
+      hasWrapped: false,
+      records: [
+        {
+          sessionId: "W1-S1",
+          completedTrainingDay: "1970-01-01",
+          completedAt: yesterday.toISOString(),
+          source: "auto",
+        },
+      ],
+    });
     mockExerciseLogs.value = [
       {
         id: "dl-1",
@@ -2633,6 +2634,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         weight: 60,
         rpe: 6.5,
         loggedAt: yesterday,
+        isDeload: true,
       },
       {
         id: "dl-2",
@@ -2641,29 +2643,9 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         weight: 60,
         rpe: 6.5,
         loggedAt: new Date(yesterday.getTime() + 180_000),
+        isDeload: true,
       },
     ];
-
-    // Stale automated message today prescribing Einheit 4 (already completed in deload)
-    chatStore.addMessage({
-      id: "auto-u",
-      role: "user",
-      content: "AI request",
-      timestamp: now.toISOString(),
-      sessionId: chatStore.currentSessionId,
-      logsCount: 0,
-    });
-    chatStore.addMessage({
-      id: "auto-c",
-      role: "coach",
-      content: JSON.stringify({
-        coachMessage: "Heute Einheit 4.",
-        recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
-      }),
-      timestamp: now.toISOString(),
-      sessionId: chatStore.currentSessionId,
-      logsCount: 0,
-    });
 
     mockAsk.mockReturnValueOnce(
       okAsync({
@@ -2678,10 +2660,11 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const orchestrator = useAiOrchestratorStore();
       await orchestrator.ensureSessionAdvice();
 
-      expect(chatStore.messages.some((m) => m.id === "auto-c")).toBe(false);
       expect(mockAsk).toHaveBeenCalledTimes(1);
-      const req = mockAsk.mock.calls[0]?.[0] as { completedSessionKeys?: Set<string> };
-      expect(req.completedSessionKeys?.has("W1-D1")).toBe(true);
+      const req = mockAsk.mock.calls[0]?.[0] as {
+        phaseSnapshot?: { effectiveCompletedSessions?: ReadonlySet<string> };
+      };
+      expect(req.phaseSnapshot?.effectiveCompletedSessions?.has("W1-S1")).toBe(true);
     } finally {
       mockDeloadActive.value = false;
       mockDeloadExcludeRanges.value = [];
@@ -2697,7 +2680,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       TrainingPlan.create(new Date(now.getTime() - 3 * 86_400_000).toISOString(), 2, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Einheit 1",
           focusDescription: "Push",
           exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
@@ -2737,20 +2719,26 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       TrainingPlan.create(dec1.toISOString(), 2, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Einheit 1",
           focusDescription: "Push",
           exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
         },
       ]),
     );
-    planStore.setCompletedSessions(new Set(["W1-D1"]));
+    planStore.setCompletedSessions([
+      {
+        sessionId: "W1-S1",
+        completedTrainingDay: "2026-12-05",
+        completedAt: "2026-12-05T10:00:00.000Z",
+        source: "auto",
+      },
+    ]);
 
     try {
       const orchestrator = useAiOrchestratorStore();
       void orchestrator;
       // Canceled deload (lastCompletedPhase null) preserves pre-deload progress
-      expect(planStore.completedSessions.has("W1-D1")).toBe(true);
+      expect(planStore.completedSessions.some((c) => c.sessionId === "W1-S1")).toBe(true);
 
       // Completed deload auto-restarts plan anchored to lastCompletedPhase.endsAt
       mockLastCompletedPhase.value = {
@@ -2762,7 +2750,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       await nextTick();
 
       expect(planStore.activePlan?.createdAt).toBe(deloadEnd.toISOString());
-      expect(planStore.completedSessions.size).toBe(0);
+      expect(planStore.completedSessions).toHaveLength(0);
     } finally {
       mockLastCompletedPhase.value = null;
       mockDeloadExcludeRanges.value = [];
@@ -2784,7 +2772,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       TrainingPlan.create(new Date(now.getTime() - 5 * 86_400_000).toISOString(), 2, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Einheit 1",
           focusDescription: "Push",
           exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
@@ -2889,14 +2876,20 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     const plan = TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 1, [
       {
         weekNumber: 1,
-        dayOfWeek: 1,
         sessionLabel: "Upper A",
         focusDescription: "Push",
         exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
       },
     ]);
     planStore.setPlan(plan);
-    planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+    planStore.setCompletedSessions([
+      {
+        sessionId: "W1-S1",
+        completedTrainingDay: "1970-01-01",
+        completedAt: "1970-01-01T10:00:00.000Z",
+        source: "auto",
+      },
+    ]);
 
     const deloadStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
     const deloadEnd = new Date(now.getTime() + 6 * 86_400_000);
@@ -2948,6 +2941,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       timestamp: inDeloadCoachTime.toISOString(),
       sessionId: chatStore.currentSessionId,
       logsCount: 0,
+      workoutContext: { trainingDay: chatStore.currentSessionId },
     });
     chatStore.addMessage({
       id: "current-normal-msg",
@@ -2961,6 +2955,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       timestamp: postCancelCoachTime.toISOString(),
       sessionId: chatStore.currentSessionId,
       logsCount: 0,
+      workoutContext: { trainingDay: chatStore.currentSessionId },
     });
 
     mockDeloadActive.value = false;
@@ -3009,7 +3004,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 1, [
         {
           weekNumber: 1,
-          dayOfWeek: now.getDay(),
           sessionLabel: "Upper A",
           focusDescription: "Push",
           exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
@@ -3047,5 +3041,256 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       mockDeloadExcludeRanges.value = [];
       mockExerciseLogs.value = [];
     }
+  });
+
+  it("defers ensureSessionAdvice while Sheets sync is refreshing even when cached local logs are non-empty, then flushes once sync settles", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 9, 28, 9, 0, 0));
+      mockAccessToken.value = "test-access-token";
+      mockIsLogsRefreshing.value = true;
+      mockExerciseLogs.value = [
+        {
+          id: "cached-1",
+          exerciseName: "Bench Press",
+          reps: 8,
+          weight: 80,
+          loggedAt: new Date(2026, 9, 25, 10, 0, 0),
+        },
+      ];
+
+      const planStore = useTrainingPlanStore();
+      planStore.setPlan(
+        TrainingPlan.create("2026-10-20T08:00:00.000Z", 1, [
+          {
+            weekNumber: 1,
+            sessionLabel: "Upper",
+            focusDescription: "Push",
+            exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+          },
+        ]),
+      );
+
+      mockAsk.mockReturnValue(
+        okAsync({
+          advice: {
+            coachMessage: "Synced briefing",
+            recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3 }],
+          },
+        }),
+      );
+
+      const orchestrator = useAiOrchestratorStore();
+      await orchestrator.ensureSessionAdvice();
+      expect(mockAsk).not.toHaveBeenCalled();
+
+      // Sheets refresh settles
+      mockIsLogsRefreshing.value = false;
+      await nextTick();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      expect(mockAsk).toHaveBeenCalledTimes(1);
+    } finally {
+      mockIsLogsRefreshing.value = false;
+      vi.useRealTimers();
+    }
+  });
+
+  it("gates ensureSessionAdvice on sessionSelection === 'default' (zero surprise AI calls when swapped or off_plan)", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = new Date(2026, 9, 28, 9, 0, 0);
+      vi.setSystemTime(now);
+      mockAccessToken.value = "test-access-token";
+
+      const planStore = useTrainingPlanStore();
+      planStore.setPlan(
+        TrainingPlan.create("2026-10-20T08:00:00.000Z", 1, [
+          {
+            weekNumber: 1,
+            sessionLabel: "Push",
+            focusDescription: "Chest",
+            exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+          },
+          {
+            weekNumber: 1,
+            sessionLabel: "Pull",
+            focusDescription: "Back",
+            exercises: [{ exerciseName: "Barbell Row", targetSets: 3 }],
+          },
+        ]),
+      );
+
+      const orchestrator = useAiOrchestratorStore();
+
+      // Swapped session: ensureSessionAdvice must NOT fire an automatic AI call
+      planStore.selectSessionForToday({ kind: "planned", sessionId: "W1-S2" }, now);
+      await orchestrator.ensureSessionAdvice();
+      expect(mockAsk).not.toHaveBeenCalled();
+
+      // Off-plan mode: ensureSessionAdvice must NOT fire an automatic AI call
+      planStore.selectSessionForToday({ kind: "off_plan" }, now);
+      await orchestrator.ensureSessionAdvice();
+      expect(mockAsk).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stamps workoutContext (dispatch-time vs post-apply for new trainingPlan) and strips mismatched workoutContext cards from previousMessages", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = new Date(2026, 9, 28, 9, 0, 0);
+      vi.setSystemTime(now);
+      mockAccessToken.value = "test-access-token";
+
+      const planStore = useTrainingPlanStore();
+      const chatStore = useCoachChatStore();
+      const plan = TrainingPlan.create("2026-10-20T08:00:00.000Z", 1, [
+        {
+          weekNumber: 1,
+          sessionLabel: "Push",
+          focusDescription: "Chest",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+        },
+        {
+          weekNumber: 1,
+          sessionLabel: "Pull",
+          focusDescription: "Back",
+          exercises: [{ exerciseName: "Barbell Row", targetSets: 3 }],
+        },
+      ]);
+      planStore.setPlan(plan);
+
+      // 1. Default session briefing stamps W1-S1 workoutContext
+      mockAsk.mockReturnValueOnce(
+        okAsync({
+          advice: {
+            coachMessage: "Push day ready",
+            recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3 }],
+          },
+        }),
+      );
+
+      const orchestrator = useAiOrchestratorStore();
+      await orchestrator.requestAdvice(undefined, "execution");
+      const firstCoachMsg = chatStore.messages.find((m) => m.role === "coach");
+      expect(firstCoachMsg?.workoutContext).toEqual({
+        trainingDay: "2026-10-28",
+        planCreatedAt: plan.createdAt,
+        sessionId: "W1-S1",
+      });
+
+      // 2. Swap to W1-S2 and ask Coach -> W1-S1 card's recommendedWorkout is stripped from previousMessages,
+      // while chat history in chatStore remains intact
+      planStore.selectSessionForToday({ kind: "planned", sessionId: "W1-S2" }, now);
+      mockAsk.mockReturnValueOnce(
+        okAsync({
+          advice: {
+            coachMessage: "Pull day ready",
+            recommendedWorkout: [{ exerciseName: "Barbell Row", targetSets: 3 }],
+          },
+        }),
+      );
+      await orchestrator.requestAdvice("Let's do Pull today", "execution");
+
+      const secondCallPrev = mockAsk.mock.calls[1]?.[0]?.previousMessages as Array<{
+        role: string;
+        content: string;
+      }>;
+      const sanitizedPush = secondCallPrev.find((m) => m.role === "coach");
+      expect(JSON.parse(sanitizedPush?.content ?? "{}")).toEqual({
+        coachMessage: "Push day ready",
+      });
+      // Stored chat history still retains the original card for reading
+      expect(JSON.parse(firstCoachMsg?.content ?? "{}").recommendedWorkout).toHaveLength(1);
+
+      // 3. Planning mode returning a NEW trainingPlan stamps POST-APPLY plan.createdAt and W1-S1
+      vi.setSystemTime(new Date(2026, 9, 28, 9, 10, 0));
+      mockAsk.mockReturnValueOnce(
+        okAsync({
+          advice: {
+            coachMessage: "Brand new plan!",
+            trainingPlan: {
+              cycleWeeks: 2,
+              sessions: [
+                {
+                  weekNumber: 1,
+                  sessionLabel: "New Upper",
+                  focusDescription: "Upper",
+                  exercises: [{ exerciseName: "Overhead Press", targetSets: 3 }],
+                },
+              ],
+            },
+            recommendedWorkout: [{ exerciseName: "Overhead Press", targetSets: 3 }],
+          },
+        }),
+      );
+      await orchestrator.generateNewPlan();
+      const newestCoachMsg = [...chatStore.messages].reverse().find((m) => m.role === "coach");
+      expect(newestCoachMsg?.workoutContext).toEqual({
+        trainingDay: "2026-10-28",
+        planCreatedAt: planStore.activePlan?.createdAt,
+        sessionId: "W1-S1",
+      });
+      expect(newestCoachMsg?.workoutContext?.planCreatedAt).not.toBe(plan.createdAt);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears deloadCompletions and dailySelection when deloadStore.status ends, while preserving dailySelection when deload starts", async () => {
+    const planStore = useTrainingPlanStore();
+    const now = new Date(2026, 9, 28, 9, 0, 0);
+    const plan = TrainingPlan.create("2026-10-20T08:00:00.000Z", 1, [
+      {
+        weekNumber: 1,
+        sessionLabel: "Push",
+        focusDescription: "Chest",
+        exercises: [],
+      },
+      {
+        weekNumber: 1,
+        sessionLabel: "Pull",
+        focusDescription: "Back",
+        exercises: [],
+      },
+    ]);
+    planStore.setPlan(plan);
+    planStore.selectSessionForToday({ kind: "planned", sessionId: "W1-S2" }, now);
+
+    mockDeloadStatusOverride.value = "none";
+    const orchestrator = useAiOrchestratorStore();
+    void orchestrator;
+
+    // Starting deload ("none" -> "active") preserves dailySelection
+    mockDeloadActive.value = true;
+    mockDeloadStatusOverride.value = "active";
+    await nextTick();
+    expect(planStore.dailySelection?.kind).toBe("planned");
+
+    // Seed deloadCompletions
+    planStore.setDeloadCompletions({
+      deloadStartedAt: now.toISOString(),
+      planCreatedAt: plan.createdAt,
+      hasWrapped: false,
+      records: [
+        {
+          sessionId: "W1-S2",
+          completedTrainingDay: "2026-10-28",
+          completedAt: now.toISOString(),
+          source: "auto",
+        },
+      ],
+    });
+
+    // Ending deload ("active" -> "canceled") clears BOTH deloadCompletions and dailySelection
+    mockDeloadActive.value = false;
+    mockDeloadStatusOverride.value = "canceled";
+    await nextTick();
+    expect(planStore.deloadCompletions).toBeNull();
+    expect(planStore.dailySelection).toBeNull();
+
+    mockDeloadStatusOverride.value = null;
   });
 });

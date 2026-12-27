@@ -6,20 +6,20 @@ This glossary establishes the **Ubiquitous Language** for Gainz AI across all Bo
 
 ## 1. Bounded Contexts (`src/modules/`)
 
-| Bounded Context        | Responsibility                                                                                                              | Key Domain Aggregates & Types                                                                                                                                                       |
-| :--------------------- | :-------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`aiCoach`**          | AI-driven mesocycle planning, workout generation, exercise classification, and coaching advice.                             | `TrainingPlan`, `PlannedSession`, `PlannedExercise`, `CoachingAdvice`, `CoachingMode`, `DeloadRotation`, `TrainingPhaseSnapshot`, `PrescriptionMode`                                |
-| **`trainingInsights`** | Exercise science calculations: fatigue detection, ACWR, e1RM, volume landmarks, rest intervals.                             | `SystemicPhase`, `VolumeLandmarks`, `ACWR`, `ExerciseE1RM`, `FatigueInsight`, `DeloadCheckIn`, `ExerciseMuscleMap`, `ProgressionPrescription`, `ExerciseAdherence`, `DeloadOverlay` |
-| **`trainingLogs`**     | Workout recording, set logging (weight, reps, RIR), and exercise history.                                                   | `ExerciseLog`, `WorkoutSession`, `LoggedSet`                                                                                                                                        |
-| **`trainingSummary`**  | Aggregated session stats, weekly training tonnage, and volume rollups.                                                      | `TrainingSummary`, `WeeklySummary`                                                                                                                                                  |
-| **`deload`**           | Fatigue-driven deload lifecycles, volume reduction recommendations, and append-only deload history.                         | `DeloadPhase`, `DeloadStatus`, `DeloadPhaseContext`                                                                                                                                 |
-| **`events`**           | Real-world life and health events affecting training (sickness, travel, injury).                                            | `HealthEvent`, `ScheduleEvent`                                                                                                                                                      |
-| **`profile`**          | Athlete biometrics, lifting experience, equipment access, and API keys.                                                     | `AthleteProfile`, `EquipmentAccess`, `PhysiologicalMetric`                                                                                                                          |
-| **`sharedKernel`**     | Cross-domain domain primitives, muscle group definitions, fatigue triggers, date/time utils, and athlete progression ranks. | `MuscleGroup`, `FatigueTriggerId`, `DateIsoString`, `UserProgress`, `RankTier`, `RankBracket`, `RankAvatar`, `AvatarPreference`                                                     |
-| **`platform`**         | Technical infrastructure adapters: Google Sheets sync, LocalStorage, rest timer, network status.                            | `SheetsClient`, `OfflineQueue`, `RestTimer`                                                                                                                                         |
-| **`auth`**             | Google OAuth authentication, session tokens, and identity state.                                                            | `AuthSession`, `UserIdentity`                                                                                                                                                       |
-| **`billing`**          | Athlete access entitlements, recurring subscriptions, tester invite grants, and AI cost metrics.                            | `Entitlement`, `FreeAllowance`, `Subscription`, `InviteGrant`, `TokenUsage`                                                                                                         |
-| **`migration`**        | Schema upcasters and historical data migrations.                                                                            | `SchemaMigration`, `LegacyExerciseUpcaster`                                                                                                                                         |
+| Bounded Context        | Responsibility                                                                                                              | Key Domain Aggregates & Types                                                                                                                                                                      |
+| :--------------------- | :-------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`aiCoach`**          | AI-driven mesocycle planning, workout generation, exercise classification, and coaching advice.                             | `TrainingPlan`, `PlannedSession`, `PlannedExercise`, `SessionCompletion`, `DailySessionSelection`, `CoachingAdvice`, `CoachingMode`, `DeloadRotation`, `TrainingPhaseSnapshot`, `PrescriptionMode` |
+| **`trainingInsights`** | Exercise science calculations: fatigue detection, ACWR, e1RM, volume landmarks, rest intervals.                             | `SystemicPhase`, `VolumeLandmarks`, `ACWR`, `ExerciseE1RM`, `FatigueInsight`, `DeloadCheckIn`, `ExerciseMuscleMap`, `ProgressionPrescription`, `ExerciseAdherence`, `DeloadOverlay`                |
+| **`trainingLogs`**     | Workout recording, set logging (weight, reps, RIR), and exercise history.                                                   | `ExerciseLog`, `WorkoutSession`, `LoggedSet`                                                                                                                                                       |
+| **`trainingSummary`**  | Aggregated session stats, weekly training tonnage, and volume rollups.                                                      | `TrainingSummary`, `WeeklySummary`                                                                                                                                                                 |
+| **`deload`**           | Fatigue-driven deload lifecycles, volume reduction recommendations, and append-only deload history.                         | `DeloadPhase`, `DeloadStatus`, `DeloadPhaseContext`                                                                                                                                                |
+| **`events`**           | Real-world life and health events affecting training (sickness, travel, injury).                                            | `HealthEvent`, `ScheduleEvent`                                                                                                                                                                     |
+| **`profile`**          | Athlete biometrics, lifting experience, equipment access, and API keys.                                                     | `AthleteProfile`, `EquipmentAccess`, `PhysiologicalMetric`                                                                                                                                         |
+| **`sharedKernel`**     | Cross-domain domain primitives, muscle group definitions, fatigue triggers, date/time utils, and athlete progression ranks. | `MuscleGroup`, `FatigueTriggerId`, `DateIsoString`, `TrainingDay`, `UserProgress`, `RankTier`, `RankBracket`, `RankAvatar`, `AvatarPreference`                                                     |
+| **`platform`**         | Technical infrastructure adapters: Google Sheets sync, LocalStorage, rest timer, network status.                            | `SheetsClient`, `OfflineQueue`, `RestTimer`                                                                                                                                                        |
+| **`auth`**             | Google OAuth authentication, session tokens, and identity state.                                                            | `AuthSession`, `UserIdentity`                                                                                                                                                                      |
+| **`billing`**          | Athlete access entitlements, recurring subscriptions, tester invite grants, and AI cost metrics.                            | `Entitlement`, `FreeAllowance`, `Subscription`, `InviteGrant`, `TokenUsage`                                                                                                                        |
+| **`migration`**        | Schema upcasters and historical data migrations.                                                                            | `SchemaMigration`, `LegacyExerciseUpcaster`                                                                                                                                                        |
 
 ---
 
@@ -27,13 +27,28 @@ This glossary establishes the **Ubiquitous Language** for Gainz AI across all Bo
 
 ### `TrainingPlan`
 
-- **Definition**: The central Aggregate Root in `aiCoach`. Represents a structured mesocycle consisting of 1 to 4 microcycle weeks (`cycleWeeks`) and scheduled sessions (`PlannedSession[]`).
+- **Definition**: The central Aggregate Root in `aiCoach`. Represents a structured training cycle (1 to 4 microcycle weeks, `cycleWeeks`) of ordered sessions (`PlannedSession[]`).
 - **Invariants**:
   - `cycleWeeks` is constrained between 1 and 4 weeks.
-  - Days of the week (`dayOfWeek`) are normalized (0–6) without duplicate scheduling on the same day within a single week.
+  - Each `PlannedSession` is identified by a deterministic weekday-independent week-slot ID (`W{week}-S{n}`), decoupled from calendar days of the week.
   - Next session determination and cycle completion are methods on the aggregate, never recomputed in UI layers.
   - **Base-plan immutability**: A stored `TrainingPlan` always stores regular non-deloaded working targets (full sets, working loads, normal working `RPE`), even when generated or updated during an active `DeloadPhase`. Active deload adjustments are projected transiently via `DeloadOverlay`.
-  - **Pause-aware cycle clock**: Cycle bucketing (`isInCurrentCycle`), expiration (`isExpired`), and current week computation accept `pausedRanges` (derived from `DeloadPhase` exclusion windows) so active deload days do not trigger silent calendar rollovers. Upon completed deload end (`>= 72h`), the plan automatically restarts at fresh Week 1 anchored to `endsAt`; `< 72h` cancelation preserves prior cycle progress.
+  - **Progress-driven sequential lifecycle**: Plan progress is strictly sequential and anchored at `createdAt` — logs belong to the current cycle if logged on or after `createdAt`, with no silent calendar rollover or age-based auto-expiration. The current cycle week derives from the active or next planned session rather than elapsed wall-clock days. Completing the final session holds the completed state for the rest of the `TrainingDay` and transitions to the next cycle only on a subsequent `TrainingDay` after a 4-hour cooldown (auto-regenerating when online and entitled, or offering an explicit Cycle-Complete restart offline/when locked), while manual final completion transitions immediately. Upon completed deload end (`>= 72h`), the plan restarts at fresh Week 1 anchored to `endsAt`; `< 72h` cancelation preserves prior cycle progress.
+
+### `SessionCompletion`
+
+- **Definition**: An explicit persisted record attributing completion of a specific `PlannedSession` (`sessionId`) to a `TrainingDay` (with timestamp and `"auto"` or `"manual"` source). Automatic completion evaluates only the currently active session's exercise list on the current `TrainingDay` using the capped planned working-set ratio (at least 50% of planned working sets across its resistance exercises, excluding pure cardio/mobility finishers when resistance exercises exist), keeps that session pinned across all surfaces during the current `TrainingDay`, and advances `UP NEXT` on the subsequent `TrainingDay`; manual completion advances `UP NEXT` immediately.
+- _Avoid_: completed session key set, historical log replay, muscle-volume heuristic.
+
+### `DailySessionSelection`
+
+- **Definition**: An athlete's explicit session choice for the current `TrainingDay` — either pulling forward a specific open `PlannedSession` (`planned(sessionId)`) or training freely outside the plan (`off_plan`) — scoped to the active `TrainingPlan` and automatically expiring on the next `TrainingDay` or upon plan change, restart, or deload completion/cancelation. In `off_plan` mode, logged sets still contribute 100% of physiological load to `VolumeLandmarks`, `ACWR`, `e1RM`, and `FatigueTrigger` (unless logged under an active `DeloadPhase` where `isDeload === true`), while leaving all `PlannedSession` completions untouched.
+- _Avoid_: permanent plan reorder, temporary tab state, skipped session deletion.
+
+### `TrainingDay`
+
+- **Definition**: An athlete's local training day boundary using a `04:00` local-time cutoff (`00:00–03:59` belongs to the preceding training day), keeping late-night and midnight-crossing workouts anchored to a single coherent training day across cycle transitions and coaching sessions.
+- _Avoid_: calendar midnight cut, UTC day boundary.
 
 ### `VolumeLandmarks` (Dr. Mike Israetel Hypertrophy Model)
 
@@ -110,7 +125,7 @@ Scientific set thresholds per muscle group: landmark tiers (`MEV`/`MAV`/`MRV`) a
 
 ### `DeloadRotation`
 
-- **Definition**: Ephemeral split advancement during an active `DeloadPhase` (`evaluateActiveDeloadCompletedSessions`) that evaluates deload logs against overlaid set counts so `UP NEXT` and Coach `[NEXT_SESSION]` rotate through split days without mutating persisted pre-deload `completedSessions`.
+- **Definition**: Ephemeral split advancement during an active `DeloadPhase` using the same `SessionCompletion` engine via a separate `startedAt`-scoped, wrap-aware deload completion state (`hasWrapped` + records) so `UP NEXT` and Coach `[NEXT_SESSION]` rotate cleanly through split days (surviving reloads after wrap-around) without mutating persisted pre-deload base completions.
 
 ### `DeloadPhaseContext`
 
@@ -119,7 +134,7 @@ Scientific set thresholds per muscle group: landmark tiers (`MEV`/`MAV`/`MRV`) a
 
 ### `TrainingPhaseSnapshot`
 
-- **Definition**: The single authoritative point-in-time view of an athlete's active training state — composing `DeloadPhaseContext`, `TrainingPlan`, base vs. overlaid sessions (`displayedSessions`), next scheduled session, active workout, and coaching card validity across all training surfaces.
+- **Definition**: The single authoritative point-in-time view of an athlete's active training state — composing `TrainingDay`, `DeloadPhaseContext`, `TrainingPlan`, `SessionCompletion` records, `DailySessionSelection`, base vs. overlaid sessions (`displayedSessions`), the single active session shared across `HomeTab`, `PlanTab`, and AI Coach (`[NEXT_SESSION]`), active workout, and explicitly bound coaching card validity across all training surfaces.
 - _Avoid_: tab view state, duplicate plan projection.
 
 ### `PrescriptionMode`

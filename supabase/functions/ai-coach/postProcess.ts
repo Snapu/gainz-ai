@@ -10,14 +10,17 @@ import {
   parseNumericTargetWeightKg,
   resolveFallbackDeloadStepKg,
 } from "../_shared/deloadMath.ts";
-import type {
-  CoachActionRequestDto,
-  CoachingAdvice,
-  DeloadStatus,
-  PlannedExercise,
-  PlannedSession,
-  PrescriptionMode,
-  WorkoutPhase,
+import {
+  type CoachActionRequestDto,
+  type CoachingAdvice,
+  type DeloadStatus,
+  type PlannedExercise,
+  type PlannedSession,
+  type PrescriptionMode,
+  resolveSessionSlotId,
+  type SessionSelectionMode,
+  type WorkoutPhase,
+  withSessionOrdinals,
 } from "./schemas.ts";
 
 export function isDuration(reps?: string): boolean {
@@ -86,6 +89,7 @@ export interface PostProcessContext {
   e1rm?: CoachActionRequestDto["insights"]["e1rm"];
   question?: string;
   isInPostDeloadReentry?: boolean;
+  sessionSelection?: SessionSelectionMode;
   overridesOut?: GuardrailOverride[];
 }
 
@@ -494,38 +498,31 @@ function normalizeExerciseParameters<
   };
 }
 
-function sortSessionsChronologically(sessions: PlannedSession[]): PlannedSession[] {
-  const toIsoDay = (d: number) => (d === 0 ? 7 : d);
-  return [...sessions].sort(
-    (a, b) => a.weekNumber - b.weekNumber || toIsoDay(a.dayOfWeek) - toIsoDay(b.dayOfWeek),
-  );
-}
-
-function normalizePlanSessions(sessions: PlannedSession[]): PlannedSession[] {
-  const usedDaysByWeek = new Map<number, Set<number>>();
+export function normalizePlanSessions(sessions: PlannedSession[]): PlannedSession[] {
+  const countByWeek = new Map<number, number>();
   const normalized: PlannedSession[] = [];
 
   for (const session of sessions) {
-    let usedDays = usedDaysByWeek.get(session.weekNumber);
-    if (!usedDays) {
-      usedDays = new Set<number>();
-      usedDaysByWeek.set(session.weekNumber, usedDays);
-    }
-    if (usedDays.size >= 7) continue;
-
-    let dayOfWeek = ((session.dayOfWeek % 7) + 7) % 7;
-    for (let offset = 0; offset < 7 && usedDays.has(dayOfWeek); offset++) {
-      dayOfWeek = (dayOfWeek + 1) % 7;
-    }
-    usedDays.add(dayOfWeek);
-
-    normalized.push(dayOfWeek === session.dayOfWeek ? session : { ...session, dayOfWeek });
+    const count = countByWeek.get(session.weekNumber) ?? 0;
+    if (count >= 7) continue;
+    countByWeek.set(session.weekNumber, count + 1);
+    normalized.push(session);
   }
 
-  return sortSessionsChronologically(normalized);
+  return normalized.sort((a, b) => a.weekNumber - b.weekNumber);
 }
 
-function isStructuralReplacement(
+function buildSlotMap(sessions: readonly PlannedSession[]): Map<string, PlannedSession> {
+  const map = new Map<string, PlannedSession>();
+  for (const { session, ordinal } of withSessionOrdinals(sessions)) {
+    map.set(resolveSessionSlotId(session, ordinal), session);
+  }
+  return map;
+}
+
+const STRUCTURAL_OVERLAP_THRESHOLD = 0.5;
+
+export function isStructuralReplacement(
   cycleWeeks: number,
   normalizedSessions: PlannedSession[],
   activePlan?: CoachActionRequestDto["activePlan"],
@@ -534,8 +531,34 @@ function isStructuralReplacement(
   if (cycleWeeks !== activePlan.cycleWeeks) return true;
   if (normalizedSessions.length !== activePlan.sessions.length) return true;
 
-  const activeKeys = new Set(activePlan.sessions.map((s) => `W${s.weekNumber}-D${s.dayOfWeek}`));
-  return normalizedSessions.some((s) => !activeKeys.has(`W${s.weekNumber}-D${s.dayOfWeek}`));
+  const nextBySlot = buildSlotMap(normalizedSessions);
+  const activeBySlot = buildSlotMap(activePlan.sessions);
+  if (nextBySlot.size !== activeBySlot.size) return true;
+
+  let matched = 0;
+  let totalMax = 0;
+  for (const [slotId, nextSlot] of nextBySlot.entries()) {
+    const activeSlot = activeBySlot.get(slotId);
+    if (!activeSlot) return true;
+
+    const nextNames = new Set(
+      nextSlot.exercises.map((ex) => normalizeExerciseLookupKey(ex.exerciseName)).filter(Boolean),
+    );
+    const activeNames = new Set(
+      activeSlot.exercises.map((ex) => normalizeExerciseLookupKey(ex.exerciseName)).filter(Boolean),
+    );
+    const slotMax = Math.max(nextNames.size, activeNames.size);
+    if (slotMax === 0) continue;
+
+    let slotMatched = 0;
+    for (const name of nextNames) {
+      if (activeNames.has(name)) slotMatched++;
+    }
+    matched += slotMatched;
+    totalMax += slotMax;
+  }
+
+  return totalMax > 0 && matched / totalMax < STRUCTURAL_OVERLAP_THRESHOLD;
 }
 
 function restoreLeakedBaseWeight(
@@ -617,8 +640,9 @@ function backfillRecommendedWorkout(
     : completedSessionKeys;
 
   const matchingSession =
-    sorted.find((s) => !effectiveCompletedKeys.has(`W${s.weekNumber}-D${s.dayOfWeek}`)) ??
-    sorted[0];
+    withSessionOrdinals(sorted).find(
+      ({ session, ordinal }) => !effectiveCompletedKeys.has(resolveSessionSlotId(session, ordinal)),
+    )?.session ?? sorted[0];
 
   if (!matchingSession || matchingSession.exercises.length === 0) return undefined;
   return matchingSession.exercises.map((ex) => ({ ...ex }));
@@ -652,13 +676,17 @@ function recordPlanLookups(
     recordSession(session);
   }
 
+  const sessionsWithOrdinal = withSessionOrdinals(plan.sessions);
+
   const targetSession =
-    plan.sessions.find(
-      (s) =>
-        plan.nextUncompletedSessionKey &&
-        `W${s.weekNumber}-D${s.dayOfWeek}` === plan.nextUncompletedSessionKey,
-    ) ??
-    plan.sessions.find((s) => !completedSessionKeys.has(`W${s.weekNumber}-D${s.dayOfWeek}`)) ??
+    sessionsWithOrdinal.find(
+      ({ session, ordinal }) =>
+        Boolean(plan.nextUncompletedSessionKey) &&
+        resolveSessionSlotId(session, ordinal) === plan.nextUncompletedSessionKey,
+    )?.session ??
+    sessionsWithOrdinal.find(
+      ({ session, ordinal }) => !completedSessionKeys.has(resolveSessionSlotId(session, ordinal)),
+    )?.session ??
     plan.sessions[0];
 
   if (targetSession) {
@@ -674,13 +702,16 @@ function buildPlannedLookups(
     nextUncompletedSessionKey?: string;
   } | null,
   completedSessionKeys: ReadonlySet<string> = new Set(),
+  sessionSelection?: SessionSelectionMode,
 ): {
   plannedSetsLookup: Map<string, number>;
   plannedWeightLookup: Map<string, PlannedWeightEntry>;
 } {
   const plannedSetsLookup = new Map<string, number>();
   const plannedWeightLookup = new Map<string, PlannedWeightEntry>();
-  recordPlanLookups(activePlan, completedSessionKeys, plannedSetsLookup, plannedWeightLookup);
+  if (sessionSelection !== "off_plan" || overridePlan?.sessions?.length) {
+    recordPlanLookups(activePlan, completedSessionKeys, plannedSetsLookup, plannedWeightLookup);
+  }
   if (overridePlan?.sessions?.length) {
     const validCycleWeeks = Math.max(1, Math.min(4, overridePlan.cycleWeeks || 2));
     const overrideCompletedKeys = isStructuralReplacement(
@@ -797,6 +828,7 @@ export function postProcessCoachingAdvice(
       activePlan,
       cleaned.trainingPlan,
       completedSessionKeys,
+      context?.sessionSelection,
     );
     const deloadAdjustedRef =
       isDeloadTurn && !wasBackfilledFromPlan ? { adjusted: false } : undefined;

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveDeloadPhaseContext } from "@/modules/deload/domain";
+import { trainingDayIso, trainingDayStartMs } from "@/modules/sharedKernel/domain";
 import { calculateTrainingInsights } from "@/modules/trainingInsights/domain";
 import { assembleCoachingPrompt } from "../../../../supabase/functions/ai-coach/prompt";
 import { coachActionRequestDtoSchema } from "../../../../supabase/functions/ai-coach/schemas";
-import { type CoachingAdviceRequest, TrainingPlan } from "../domain";
+import { type CoachingAdviceRequest, resolveTrainingPhaseSnapshot, TrainingPlan } from "../domain";
 
 const { captureMessageMock, captureExceptionMock } = vi.hoisted(() => ({
   captureMessageMock: vi.fn(),
@@ -21,8 +23,21 @@ import {
   requestCoachingAdvice,
 } from "./requestCoachingAdvice";
 
-function createBaseRequest(overrides: Partial<CoachingAdviceRequest> = {}): CoachingAdviceRequest {
-  const insights = calculateTrainingInsights([]);
+function createBaseRequest(
+  overrides: Partial<CoachingAdviceRequest> = {},
+  now: Date = new Date(),
+): CoachingAdviceRequest {
+  const insights =
+    overrides.insights ?? calculateTrainingInsights(overrides.exerciseLogs ?? [], now);
+  const activePlan = overrides.activePlan instanceof TrainingPlan ? overrides.activePlan : null;
+  const phaseSnapshot =
+    overrides.phaseSnapshot ??
+    resolveTrainingPhaseSnapshot({
+      plan: activePlan,
+      baseCompletions: [],
+      deloadContext: resolveDeloadPhaseContext([], now),
+      logs: overrides.exerciseLogs ?? [],
+    });
 
   return {
     accessToken: "test-access-token",
@@ -36,6 +51,7 @@ function createBaseRequest(overrides: Partial<CoachingAdviceRequest> = {}): Coac
     previousMessages: [],
     events: [],
     ...overrides,
+    phaseSnapshot,
   };
 }
 
@@ -150,14 +166,12 @@ describe("requestCoachingAdvice", () => {
   it("strips activePlan on planning mode, preserves pre-computed activePlan in execution mode", () => {
     const existingPlan = TrainingPlan.create("2026-11-01T08:00:00.000Z", 2, [
       {
-        dayOfWeek: 1,
         weekNumber: 1,
         sessionLabel: "Day 1",
         focusDescription: "Squat",
         exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
       },
       {
-        dayOfWeek: 3,
         weekNumber: 1,
         sessionLabel: "Day 2",
         focusDescription: "Bench",
@@ -165,11 +179,27 @@ describe("requestCoachingAdvice", () => {
       },
     ]);
 
+    const planningNow = new Date("2026-11-10T10:00:00.000Z");
+    const completedW1S1 = [
+      {
+        sessionId: "W1-S1",
+        completedTrainingDay: "2026-11-08",
+        completedAt: "2026-11-08T10:00:00.000Z",
+        source: "auto" as const,
+      },
+    ];
+    const snapshotWithW1S1 = resolveTrainingPhaseSnapshot({
+      plan: existingPlan,
+      baseCompletions: completedW1S1,
+      deloadContext: resolveDeloadPhaseContext([], planningNow),
+      logs: [],
+    });
+
     const planningDto = buildCoachActionRequestDto(
       createBaseRequest({
         mode: "planning",
         activePlan: existingPlan,
-        completedSessionKeys: new Set(["W1-D1"]),
+        phaseSnapshot: snapshotWithW1S1,
       }),
     );
     expect(planningDto.activePlan).toBeNull();
@@ -179,15 +209,16 @@ describe("requestCoachingAdvice", () => {
       createBaseRequest({
         mode: "execution",
         activePlan: existingPlan,
-        completedSessionKeys: new Set(["W1-D1"]),
+        phaseSnapshot: snapshotWithW1S1,
       }),
       {},
-      new Date("2026-11-10T10:00:00.000Z"),
+      planningNow,
     );
     expect(executionDto.activePlan).not.toBeNull();
-    expect(executionDto.activePlan?.currentWeekNumber).toBe(2);
-    expect(executionDto.activePlan?.nextUncompletedSessionKey).toBe("W1-D3");
-    expect(executionDto.completedSessionKeys).toEqual(["W1-D1"]);
+    // Progress-derived week number: W1-S2 is still in Week 1
+    expect(executionDto.activePlan?.currentWeekNumber).toBe(1);
+    expect(executionDto.activePlan?.nextUncompletedSessionKey).toBe("W1-S2");
+    expect(executionDto.completedSessionKeys).toEqual(["W1-S1"]);
   });
 
   it("passes strict frontend DTO contract parity with backend coachActionRequestDtoSchema", () => {
@@ -205,7 +236,6 @@ describe("requestCoachingAdvice", () => {
     const insights = calculateTrainingInsights(logs);
     const plan = TrainingPlan.create("2026-11-08T08:00:00.000Z", 2, [
       {
-        dayOfWeek: 1,
         weekNumber: 1,
         sessionLabel: "Push A",
         focusDescription: "Chest",
@@ -224,7 +254,6 @@ describe("requestCoachingAdvice", () => {
         insights,
         exerciseLogs: logs,
         activePlan: plan,
-        completedSessionKeys: new Set(),
         events: [{ id: "e1", type: "travel", dates: ["2026-11-16"] }],
         previousMessages: [
           {
@@ -364,24 +393,27 @@ describe("requestCoachingAdvice", () => {
     const insights = calculateTrainingInsights(logs);
 
     const dto = buildCoachActionRequestDto(
-      createBaseRequest({
-        userProfile: {
-          age: 250,
-          heightCm: 20,
-          weightKg: 999,
-          workoutDaysPerWeek: 12,
-          workoutDurationMinutes: 2,
+      createBaseRequest(
+        {
+          userProfile: {
+            age: 250,
+            heightCm: 20,
+            weightKg: 999,
+            workoutDaysPerWeek: 12,
+            workoutDurationMinutes: 2,
+          },
+          insights,
+          exerciseLogs: logs,
         },
-        insights,
-        exerciseLogs: logs,
-      }),
+        now,
+      ),
       {},
       now,
     );
 
     const parsed = coachActionRequestDtoSchema.parse(dto);
     expect(parsed.workoutPhase).toBe("mid-workout");
-    expect(parsed.sessionStartBoundaryMs).toBe(Date.parse("2026-11-15T10:15:00.000Z"));
+    expect(parsed.sessionStartBoundaryMs).toBe(trainingDayStartMs(trainingDayIso(now)));
     expect(parsed.userProfile.age).toBeUndefined();
     expect(parsed.userProfile.heightCm).toBeUndefined();
     expect(parsed.userProfile.weightKg).toBeUndefined();
@@ -398,7 +430,7 @@ describe("requestCoachingAdvice", () => {
       cycleWeeks: 8,
       sessions: [
         {
-          dayOfWeek: 7,
+          id: "W1-S1",
           weekNumber: 9,
           sessionLabel: "Upper A",
           focusDescription: "Strength",
@@ -425,7 +457,6 @@ describe("requestCoachingAdvice", () => {
     const parsed = coachActionRequestDtoSchema.parse(dto);
     expect(parsed.activePlan?.cycleWeeks).toBe(4);
     expect(parsed.activePlan?.currentWeekNumber).toBe(4);
-    expect(parsed.activePlan?.sessions[0]?.dayOfWeek).toBe(0);
     expect(parsed.activePlan?.sessions[0]?.weekNumber).toBe(4);
     expect(parsed.activePlan?.sessions[0]?.exercises).toHaveLength(1);
     expect(parsed.activePlan?.sessions[0]?.exercises[0]?.targetSets).toBe(20);
@@ -648,7 +679,6 @@ describe("requestCoachingAdvice", () => {
             cycleWeeks: 1,
             sessions: [
               {
-                dayOfWeek: 1,
                 weekNumber: 1,
                 sessionLabel: "Metabolic",
                 focusDescription: "Conditioning",
@@ -983,8 +1013,8 @@ describe("requestCoachingAdvice", () => {
     expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
   });
 
-  it("clamps outlier sheet progression fields to satisfy coachActionRequestDtoSchema and includes earlier completed same-day sessions", () => {
-    const now = new Date("2026-12-03T18:00:00.000Z"); // >45m after 10:00 workout -> post-workout
+  it("clamps outlier sheet progression fields to satisfy coachActionRequestDtoSchema from prior TrainingDay sessions", () => {
+    const now = new Date("2026-12-03T18:00:00.000Z");
     const logs = [
       {
         id: "prior-valid",
@@ -997,7 +1027,7 @@ describe("requestCoachingAdvice", () => {
       ...Array.from({ length: 24 }, (_, idx) => ({
         id: `set-${idx}`,
         exerciseName: "Bankdrücken",
-        loggedAt: new Date(`2026-12-03T10:${String(idx).padStart(2, "0")}:00.000Z`),
+        loggedAt: new Date(`2026-12-02T10:${String(idx).padStart(2, "0")}:00.000Z`),
         weight: 1200,
         reps: 250,
         rpe: 12,
@@ -1108,15 +1138,18 @@ describe("requestCoachingAdvice", () => {
       }),
     );
 
-    const excludeRanges = [
-      { start: new Date(deloadPhase.startedAt), end: new Date(deloadPhase.endsAt) },
-    ];
     const insights = calculateTrainingInsights(logs, now, undefined, undefined, [deloadPhase]);
+    const phaseSnapshot = resolveTrainingPhaseSnapshot({
+      plan: null,
+      baseCompletions: [],
+      deloadContext: resolveDeloadPhaseContext([deloadPhase], now),
+      logs,
+    });
     const dto = buildCoachActionRequestDto(
       createBaseRequest({
         insights,
         exerciseLogs: logs,
-        deloadExcludeRanges: excludeRanges,
+        phaseSnapshot,
       }),
       undefined,
       now,
@@ -1142,14 +1175,12 @@ describe("requestCoachingAdvice", () => {
     const plan = TrainingPlan.create("2026-12-01T10:00:00.000Z", 2, [
       {
         weekNumber: 1,
-        dayOfWeek: 1,
         sessionLabel: "Einheit 1",
         focusDescription: "Upper",
         exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
       },
       {
         weekNumber: 2,
-        dayOfWeek: 3,
         sessionLabel: "Einheit 2",
         focusDescription: "Lower",
         exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "8" }],
@@ -1161,25 +1192,40 @@ describe("requestCoachingAdvice", () => {
       fatigueRiskScore: 3,
       triggeredBy: ["manual" as const],
     };
-    const excludeRanges = [
-      { start: new Date(activePhase.startedAt), end: new Date(activePhase.endsAt) },
-    ];
     const insights = calculateTrainingInsights([], now, undefined, undefined, [activePhase]);
+    const phaseSnapshot = resolveTrainingPhaseSnapshot({
+      plan,
+      baseCompletions: [
+        {
+          sessionId: "W1-S1",
+          completedTrainingDay: "2026-12-03",
+          completedAt: "2026-12-03T10:00:00.000Z",
+          source: "auto",
+        },
+        {
+          sessionId: "W2-S1",
+          completedTrainingDay: "2026-12-08",
+          completedAt: "2026-12-08T10:00:00.000Z",
+          source: "auto",
+        },
+      ],
+      deloadContext: resolveDeloadPhaseContext([activePhase], now),
+      logs: [],
+    });
     const dto = buildCoachActionRequestDto(
       createBaseRequest({
         insights,
         activePlan: plan,
-        completedSessionKeys: new Set(["W1-D1", "W2-D3"]),
-        deloadExcludeRanges: excludeRanges,
+        phaseSnapshot,
       }),
       undefined,
       now,
     );
 
-    // 16 calendar days - 7 paused days -> day 9 -> still Week 2 (not Week 1 of next cycle)
-    expect(dto.activePlan?.currentWeekNumber).toBe(2);
-    // All sessions done during active deload -> wraps cleanly to session 0 (W1-D1)
-    expect(dto.activePlan?.nextUncompletedSessionKey).toBe("W1-D1");
+    // Progress-derived week number follows wrapped active session (W1-S1 -> Week 1)
+    expect(dto.activePlan?.currentWeekNumber).toBe(1);
+    // All sessions done during active deload -> wraps cleanly to session 0 (W1-S1)
+    expect(dto.activePlan?.nextUncompletedSessionKey).toBe("W1-S1");
   });
 
   it("populates progression for weighted timed/distance exercises during active deload and normal training", () => {
@@ -1204,7 +1250,6 @@ describe("requestCoachingAdvice", () => {
     const plan = TrainingPlan.create("2026-12-01T10:00:00.000Z", 2, [
       {
         weekNumber: 1,
-        dayOfWeek: 4,
         sessionLabel: "Core",
         focusDescription: "Core stability",
         exercises: [
@@ -1226,9 +1271,12 @@ describe("requestCoachingAdvice", () => {
         insights: deloadInsights,
         exerciseLogs: logs,
         activePlan: plan,
-        deloadExcludeRanges: [
-          { start: new Date(activePhase.startedAt), end: new Date(activePhase.endsAt) },
-        ],
+        phaseSnapshot: resolveTrainingPhaseSnapshot({
+          plan,
+          baseCompletions: [],
+          deloadContext: resolveDeloadPhaseContext([activePhase], now),
+          logs,
+        }),
       }),
       undefined,
       now,
@@ -1295,7 +1343,12 @@ describe("requestCoachingAdvice", () => {
       createBaseRequest({
         insights,
         exerciseLogs: logs,
-        deloadExcludeRanges: [{ start: deloadStart, end: deloadEnd }],
+        phaseSnapshot: resolveTrainingPhaseSnapshot({
+          plan: null,
+          baseCompletions: [],
+          deloadContext: resolveDeloadPhaseContext([activePhase], deloadStart),
+          logs,
+        }),
       }),
       undefined,
       deloadStart,
@@ -1339,9 +1392,12 @@ describe("requestCoachingAdvice", () => {
       createBaseRequest({
         insights,
         exerciseLogs: logs,
-        deloadExcludeRanges: [
-          { start: new Date(activePhase.startedAt), end: new Date(activePhase.endsAt) },
-        ],
+        phaseSnapshot: resolveTrainingPhaseSnapshot({
+          plan: null,
+          baseCompletions: [],
+          deloadContext: resolveDeloadPhaseContext([activePhase], now),
+          logs,
+        }),
       }),
       undefined,
       now,
@@ -1356,5 +1412,126 @@ describe("requestCoachingAdvice", () => {
       allowWeightIncrease: false,
     });
     expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
+  });
+
+  it("emits W{w}-S{n} session IDs, sessionSelection (default/swapped/off_plan), daysSinceLastLog (>90d), and passes trainingDayIso to extractPriorPrescriptions", () => {
+    const now = new Date(2026, 11, 17, 0, 15, 0); // 00:15 -> TrainingDay 2026-12-16
+    const oldLog = {
+      id: "old-120d",
+      exerciseName: "Bench Press",
+      weight: 80,
+      reps: 8,
+      rpe: 8,
+      loggedAt: new Date(now.getTime() - 120 * 86_400_000),
+    };
+    const plan = TrainingPlan.create("2026-08-01T08:00:00.000Z", 2, [
+      {
+        weekNumber: 1,
+        sessionLabel: "Push",
+        focusDescription: "Chest",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+      },
+      {
+        weekNumber: 1,
+        sessionLabel: "Pull",
+        focusDescription: "Back",
+        exercises: [{ exerciseName: "Barbell Row", targetSets: 3, targetReps: "8" }],
+      },
+    ]);
+
+    // Seed a late-night prescription from 23:30 on 2026-12-16 (same TrainingDay as 00:15 on 2026-12-17)
+    localStorage.setItem(
+      "ai-sessions-v1",
+      JSON.stringify({
+        "2026-12-16": [
+          {
+            id: "late-coach",
+            role: "coach",
+            sessionId: "2026-12-16",
+            timestamp: new Date(2026, 11, 16, 23, 30, 0).toISOString(),
+            logsCount: 0,
+            content: JSON.stringify({
+              coachMessage: "Late bench",
+              recommendedWorkout: [
+                {
+                  exerciseName: "Bench Press",
+                  targetSets: 3,
+                  targetReps: "8",
+                  targetWeight: "95kg",
+                },
+              ],
+            }),
+          },
+        ],
+      }),
+    );
+
+    try {
+      const deloadContext = resolveDeloadPhaseContext([], now);
+
+      // Swapped to W1-S2
+      const swappedSnapshot = resolveTrainingPhaseSnapshot({
+        plan,
+        baseCompletions: [],
+        dailySelection: {
+          kind: "planned",
+          sessionId: "W1-S2",
+          trainingDay: "2026-12-16",
+          planCreatedAt: plan.createdAt,
+          selectedAt: new Date(2026, 11, 16, 23, 0, 0).toISOString(),
+        },
+        deloadContext,
+        logs: [oldLog],
+      });
+
+      const swappedDto = buildCoachActionRequestDto(
+        createBaseRequest({
+          activePlan: plan,
+          exerciseLogs: [oldLog],
+          phaseSnapshot: swappedSnapshot,
+        }),
+        {},
+        now,
+      );
+
+      expect(swappedDto.sessionSelection).toBe("swapped");
+      expect(swappedDto.daysSinceLastLog).toBe(120);
+      expect(swappedDto.recentLogs).toEqual([]); // >90d truncated, yet daysSinceLastLog preserves 120!
+      expect(swappedDto.activePlan?.sessions.map((s) => s.id)).toEqual(["W1-S1", "W1-S2"]);
+      expect(swappedDto.activePlan?.nextUncompletedSessionKey).toBe("W1-S2");
+      // Late-night 2026-12-16 card must NOT leak into prior prescription adherence at 00:15 on 2026-12-17
+      expect(
+        swappedDto.insights.e1rm["Bench Press"]?.progression?.adherence.prescribedWeightKg,
+      ).toBeUndefined();
+      expect(() => coachActionRequestDtoSchema.parse(swappedDto)).not.toThrow();
+
+      // Off-plan mode omits nextUncompletedSessionKey
+      const offPlanSnapshot = resolveTrainingPhaseSnapshot({
+        plan,
+        baseCompletions: [],
+        dailySelection: {
+          kind: "off_plan",
+          trainingDay: "2026-12-16",
+          planCreatedAt: plan.createdAt,
+          selectedAt: new Date(2026, 11, 16, 23, 5, 0).toISOString(),
+        },
+        deloadContext,
+        logs: [oldLog],
+      });
+      const offPlanDto = buildCoachActionRequestDto(
+        createBaseRequest({
+          activePlan: plan,
+          exerciseLogs: [oldLog],
+          phaseSnapshot: offPlanSnapshot,
+        }),
+        {},
+        now,
+      );
+      expect(offPlanDto.sessionSelection).toBe("off_plan");
+      expect(offPlanDto.activePlan?.nextUncompletedSessionKey).toBeUndefined();
+      expect(() => coachActionRequestDtoSchema.parse(offPlanDto)).not.toThrow();
+    } finally {
+      localStorage.removeItem("ai-sessions-v1");
+    }
   });
 });

@@ -10,12 +10,21 @@ import {
 vi.mock("@/shared/presentation/components/TrainInteractionDeck.vue", () => ({
   default: {
     name: "TrainInteractionDeck",
-    props: ["currentExercise", "currentProgress", "isWorkoutComplete"],
-    emits: ["logCurrent", "logCustom", "skipRest"],
+    props: [
+      "currentExercise",
+      "currentProgress",
+      "isWorkoutComplete",
+      "isOffPlan",
+      "isCycleComplete",
+      "lastFreeExerciseName",
+    ],
+    emits: ["logCurrent", "logCustom", "logLastFree", "skipRest"],
     template: `
       <div
         data-testid="train-interaction-deck-stub"
         :data-workout-complete="String(Boolean(isWorkoutComplete))"
+        :data-off-plan="String(Boolean(isOffPlan))"
+        :data-cycle-complete="String(Boolean(isCycleComplete))"
       />
     `,
   },
@@ -32,10 +41,23 @@ vi.mock("@/modules/aiCoach/presentation", async (importOriginal) => {
   };
 });
 vi.mock("@/shared/presentation/components/EmptyState.vue", () => ({
-  default: { template: "<div>EmptyState</div>" },
+  default: {
+    props: ["title", "description"],
+    template: "<div data-testid='empty-state-stub'><span>{{ title }}</span><slot /></div>",
+  },
+}));
+vi.mock("@/shared/presentation/components/ui/UiBottomSheet.vue", () => ({
+  default: {
+    props: ["open", "title"],
+    emits: ["update:open"],
+    template: "<div v-if='open' data-testid='session-picker-sheet'><slot /></div>",
+  },
+}));
+vi.mock("@/shared/presentation/components/ui/UiCard.vue", () => ({
+  default: { template: "<div class='ui-card'><slot /></div>" },
 }));
 vi.mock("@/shared/presentation/components/ui/UiBadge.vue", () => ({
-  default: { template: "<span>Badge</span>" },
+  default: { template: "<span><slot /></span>" },
 }));
 vi.mock("@/shared/presentation/components/ui/UiButton.vue", () => ({
   default: { template: "<button><slot /></button>" },
@@ -61,6 +83,61 @@ const mockIsDeloadActive = ref(false);
 const mockIsDeloadReadyToComplete = ref(false);
 const mockDeloadCurrentDay = ref(1);
 const mockCompleteDeloadEarly = vi.fn();
+const mockHasActivePlan = ref(true);
+const mockIsRestDay = ref(false);
+const mockIsOffPlanMode = ref(false);
+const mockIsSwappedSession = ref(false);
+const mockIsCycleCompleteView = ref(false);
+const mockShowColdReturnReentry = ref(false);
+const mockDaysSinceLastLog = ref<number | null>(null);
+const mockActiveSessionLabel = ref("Upper A");
+const mockSessionPickerWeeks = ref<
+  Array<{
+    weekNumber: number;
+    sessions: Array<{
+      id: string;
+      weekNumber: number;
+      sessionLabel: string;
+      focusDescription: string;
+      isUpNext: boolean;
+      isActive: boolean;
+      recoveryHint: { kind: "recovering" | "above_mrv"; label: string } | null;
+    }>;
+  }>
+>([]);
+const mockCompletedPickerSessions = ref<
+  Array<{
+    id: string;
+    weekNumber: number;
+    sessionLabel: string;
+    focusDescription: string;
+    canReopen: boolean;
+  }>
+>([]);
+const mockCurrentSessionElapsedText = ref<string | null>(null);
+const mockIsOnline = ref(true);
+const mockOtherTodaysLogs = ref<
+  Array<{ id: string; exerciseName: string; reps?: number; weight?: number }>
+>([]);
+const mockShowForgottenSwapHint = ref(false);
+const mockFreeTrainingGroups = ref<
+  Array<{
+    key: string;
+    exerciseName: string;
+    logs: Array<{ id: string; exerciseName: string; reps?: number; weight?: number }>;
+  }>
+>([]);
+const mockLastLoggedFreeExercise = ref<string | null>(null);
+const mockSelectSessionForToday = vi.fn();
+const mockSelectOffPlanForToday = vi.fn();
+const mockResetSessionToDefault = vi.fn();
+const mockOverrideRestDayLocally = vi.fn();
+const mockReopenCompletedSession = vi.fn();
+const mockDismissColdReturnReentry = vi.fn();
+const mockRestartCycleFromHome = vi.fn();
+const mockGenerateNewPlanFromHome = vi.fn();
+const mockHandleAddFreeSet = vi.fn();
+const mockHandleDeckLogLastFree = vi.fn();
 
 vi.mock("@/modules/deload/presentation", () => ({
   DeloadEndSheet: {
@@ -75,12 +152,36 @@ vi.mock("@/views/composables/useHomeWorkoutViewModel", () => ({
     router: { push: vi.fn() },
     editLog: vi.fn(),
     chatStore: mockChatStore,
-    hasActivePlan: ref(true),
-    isRestDay: false,
-    isCoachRestDay: false,
+    hasActivePlan: mockHasActivePlan,
+    isRestDay: mockIsRestDay,
+    isCoachRestDay: ref(false),
     isWorkoutComplete: mockIsWorkoutComplete,
+    sessionSelection: ref("default"),
+    isOffPlanMode: mockIsOffPlanMode,
+    isSwappedSession: mockIsSwappedSession,
+    isCycleCompleted: mockIsCycleCompleteView,
+    isCycleCompleteView: mockIsCycleCompleteView,
+    daysSinceLastLog: mockDaysSinceLastLog,
+    activeSessionLabel: mockActiveSessionLabel,
+    sessionPickerWeeks: mockSessionPickerWeeks,
+    completedPickerSessions: mockCompletedPickerSessions,
+    showColdReturnReentry: mockShowColdReturnReentry,
+    otherTodaysLogs: mockOtherTodaysLogs,
+    showForgottenSwapHint: mockShowForgottenSwapHint,
+    freeTrainingGroups: mockFreeTrainingGroups,
+    lastLoggedFreeExercise: mockLastLoggedFreeExercise,
+    selectSessionForToday: mockSelectSessionForToday,
+    selectOffPlanForToday: mockSelectOffPlanForToday,
+    resetSessionToDefault: mockResetSessionToDefault,
+    overrideRestDayLocally: mockOverrideRestDayLocally,
+    reopenCompletedSession: mockReopenCompletedSession,
+    dismissColdReturnReentry: mockDismissColdReturnReentry,
+    restartCycleFromHome: mockRestartCycleFromHome,
+    generateNewPlanFromHome: mockGenerateNewPlanFromHome,
+    handleAddFreeSet: mockHandleAddFreeSet,
+    handleDeckLogLastFree: mockHandleDeckLogLastFree,
     allWorkoutGroups: mockAllWorkoutGroups,
-    currentSessionElapsedText: null,
+    currentSessionElapsedText: mockCurrentSessionElapsedText,
     getExerciseProgress: (name: string) => ({
       done: mockCompletedMap.value.get(name) ? 3 : 0,
       isCompleted: mockCompletedMap.value.get(name) ?? false,
@@ -100,7 +201,6 @@ vi.mock("@/views/composables/useHomeWorkoutViewModel", () => ({
     handleDeckLogCurrent: vi.fn(),
     openGoogleSearch: vi.fn(),
     restTimerStore: mockRestTimerStore,
-    requestOffDayWorkout: vi.fn(),
     isDeloadActive: mockIsDeloadActive,
     deloadDaysRemaining: ref(0),
     deloadProgressPercent: ref(0),
@@ -113,6 +213,7 @@ vi.mock("@/views/composables/useHomeWorkoutViewModel", () => ({
     thresholdWeeks: ref(6),
     showPostDeloadTransition: ref(false),
     isCoachLocked: ref(false),
+    isOnline: mockIsOnline,
     startDeloadFromHome: vi.fn(),
     snoozeDeloadFromHome: vi.fn(),
     dismissDeloadPrompt: vi.fn(),
@@ -139,6 +240,32 @@ describe("HomeTab Stepper Highlights", () => {
     mockIsDeloadReadyToComplete.value = false;
     mockDeloadCurrentDay.value = 1;
     mockCompleteDeloadEarly.mockClear();
+    mockHasActivePlan.value = true;
+    mockIsRestDay.value = false;
+    mockIsOffPlanMode.value = false;
+    mockIsSwappedSession.value = false;
+    mockIsCycleCompleteView.value = false;
+    mockShowColdReturnReentry.value = false;
+    mockDaysSinceLastLog.value = null;
+    mockActiveSessionLabel.value = "Upper A";
+    mockSessionPickerWeeks.value = [];
+    mockCompletedPickerSessions.value = [];
+    mockCurrentSessionElapsedText.value = null;
+    mockIsOnline.value = true;
+    mockOtherTodaysLogs.value = [];
+    mockShowForgottenSwapHint.value = false;
+    mockFreeTrainingGroups.value = [];
+    mockLastLoggedFreeExercise.value = null;
+    mockSelectSessionForToday.mockClear();
+    mockSelectOffPlanForToday.mockClear();
+    mockResetSessionToDefault.mockClear();
+    mockOverrideRestDayLocally.mockClear();
+    mockReopenCompletedSession.mockClear();
+    mockDismissColdReturnReentry.mockClear();
+    mockRestartCycleFromHome.mockClear();
+    mockGenerateNewPlanFromHome.mockClear();
+    mockHandleAddFreeSet.mockClear();
+    mockHandleDeckLogLastFree.mockClear();
     mockAllWorkoutGroups.value = [
       {
         id: "g-0",
@@ -803,7 +930,7 @@ describe("HomeTab Stepper Highlights", () => {
       app.unmount();
     });
 
-    it("renders Deload badge in sticky workout header only while deload is active", async () => {
+    it("renders Deload badge in sticky workout header only while deload is active and hides it when timers are visible", async () => {
       mockIsDeloadActive.value = false;
       const inactiveContainer = document.createElement("div");
       const inactiveApp = createApp(HomeTab);
@@ -822,7 +949,172 @@ describe("HomeTab Stepper Highlights", () => {
       expect(
         activeContainer.querySelector('[data-testid="home-workout-deload-badge"]'),
       ).not.toBeNull();
+
+      // Elapsed session timer visible -> hides inline deload badge so at most 1 inline badge appears
+      mockCurrentSessionElapsedText.value = "12 min";
+      await nextTick();
+      expect(activeContainer.querySelector('[data-testid="home-workout-deload-badge"]')).toBeNull();
       activeApp.unmount();
+    });
+
+    it("hoists session-switcher trigger across planned, rest-day, off-plan, and cycle-complete states and opens UiBottomSheet picker", async () => {
+      mockSessionPickerWeeks.value = [
+        {
+          weekNumber: 1,
+          sessions: [
+            {
+              id: "W1-S1",
+              weekNumber: 1,
+              sessionLabel: "Upper A",
+              focusDescription: "Chest",
+              isUpNext: true,
+              isActive: true,
+              recoveryHint: { kind: "recovering", label: "Chest recovering" },
+            },
+            {
+              id: "W1-S2",
+              weekNumber: 1,
+              sessionLabel: "Lower A",
+              focusDescription: "Legs",
+              isUpNext: false,
+              isActive: false,
+              recoveryHint: null,
+            },
+          ],
+        },
+      ];
+      mockCompletedPickerSessions.value = [
+        {
+          id: "W1-S3",
+          weekNumber: 1,
+          sessionLabel: "Arms",
+          focusDescription: "Bis/Tris",
+          canReopen: true,
+        },
+        {
+          id: "W1-S0",
+          weekNumber: 1,
+          sessionLabel: "Pre-Deload Locked",
+          focusDescription: "Read-only",
+          canReopen: false,
+        },
+      ];
+
+      const container = document.createElement("div");
+      const app = createApp(HomeTab);
+      app.mount(container);
+      await nextTick();
+
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-testid="home-session-switcher-trigger"]',
+      );
+      expect(trigger).not.toBeNull();
+      expect(trigger?.textContent).toContain("Upper A");
+
+      trigger?.click();
+      await nextTick();
+
+      const sheet = container.querySelector('[data-testid="session-picker-sheet"]');
+      expect(sheet).not.toBeNull();
+      expect(sheet?.textContent).toContain("Chest recovering");
+      expect(sheet?.textContent).toContain("Lower A");
+
+      // Expand completed section: Reopen appears for canReopen=true (W1-S3) and is hidden for canReopen=false (W1-S0)
+      sheet?.querySelector<HTMLButtonElement>('[data-testid="picker-completed-toggle"]')?.click();
+      await nextTick();
+      expect(sheet?.querySelector('[data-testid="picker-reopen-W1-S3"]')).not.toBeNull();
+      expect(sheet?.querySelector('[data-testid="picker-reopen-W1-S0"]')).toBeNull();
+
+      // Pick Lower A -> calls selectSessionForToday("W1-S2") and syncs gallery scrollLeft on same-length swap
+      const gallery = container.querySelector(".overflow-x-auto") as HTMLElement;
+      const scrollToSpy = vi.fn();
+      gallery.scrollTo = scrollToSpy;
+      mockGalleryLayout(gallery);
+      mockVisibleGroupIndex.value = 2;
+
+      const lowerBtn = sheet?.querySelector<HTMLButtonElement>(
+        '[data-testid="picker-session-W1-S2"]',
+      );
+      lowerBtn?.click();
+      mockVisibleGroupIndex.value = 0;
+      mockActiveSessionLabel.value = "Lower A";
+      await nextTick();
+      await nextTick();
+      expect(mockSelectSessionForToday).toHaveBeenCalledWith("W1-S2");
+      expect(scrollToSpy).toHaveBeenCalledWith({ left: 0, behavior: "instant" });
+
+      // Hoisted switcher also remains visible on Rest Day & Cycle Complete
+      mockAllWorkoutGroups.value = null;
+      mockIsRestDay.value = true;
+      await nextTick();
+      expect(
+        container.querySelector('[data-testid="home-session-switcher-trigger"]'),
+      ).not.toBeNull();
+
+      mockIsRestDay.value = false;
+      mockIsCycleCompleteView.value = true;
+      await nextTick();
+      expect(
+        container.querySelector('[data-testid="home-session-switcher-trigger"]'),
+      ).not.toBeNull();
+      expect(container.querySelector('[data-testid="home-cycle-generate-btn"]')).not.toBeNull();
+
+      // Offline: hides online Generate New Plan CTA while keeping 1-tap offline Restart Cycle
+      mockIsOnline.value = false;
+      await nextTick();
+      expect(container.querySelector('[data-testid="home-cycle-generate-btn"]')).toBeNull();
+      const restartBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="home-cycle-restart-btn"]',
+      );
+      expect(restartBtn).not.toBeNull();
+      restartBtn?.click();
+      expect(mockRestartCycleFromHome).toHaveBeenCalledTimes(1);
+
+      app.unmount();
+    });
+
+    it("renders forgotten-swap strip above gallery, off-plan grouped sets, cold-return banner, and deload off-plan footer note", async () => {
+      mockShowForgottenSwapHint.value = true;
+      mockOtherTodaysLogs.value = [
+        { id: "o1", exerciseName: "Barbell Row", reps: 10, weight: 70 },
+        { id: "o2", exerciseName: "Barbell Row", reps: 10, weight: 70 },
+      ];
+      mockShowColdReturnReentry.value = true;
+      mockDaysSinceLastLog.value = 18;
+
+      const container = document.createElement("div");
+      const app = createApp(HomeTab);
+      app.mount(container);
+      await nextTick();
+
+      expect(container.querySelector('[data-testid="home-cold-return-banner"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="home-forgotten-swap-hint"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="home-other-sets-toggle"]')).not.toBeNull();
+
+      // Switch to off_plan with deload active -> reuses home-deload-banner footer note (no second orange box)
+      mockAllWorkoutGroups.value = null;
+      mockIsOffPlanMode.value = true;
+      mockIsDeloadActive.value = true;
+      mockFreeTrainingGroups.value = [
+        {
+          key: "kettlebell swing",
+          exerciseName: "Kettlebell Swing",
+          logs: [{ id: "f1", exerciseName: "Kettlebell Swing", reps: 15, weight: 24 }],
+        },
+      ];
+      await nextTick();
+
+      expect(container.querySelector('[data-testid="home-deload-banner"]')?.textContent).toContain(
+        "Free Training",
+      );
+      const addFreeBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="home-free-add-set-btn"]',
+      );
+      expect(addFreeBtn).not.toBeNull();
+      addFreeBtn?.click();
+      expect(mockHandleAddFreeSet).toHaveBeenCalledWith("Kettlebell Swing");
+
+      app.unmount();
     });
   });
 });

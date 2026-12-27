@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Check, CheckCircle2, Play, Plus, RotateCcw, SkipForward } from "@lucide/vue";
+import { Check, CheckCircle2, ListPlus, Play, Plus, RotateCcw, SkipForward } from "@lucide/vue";
 import { useWakeLock } from "@vueuse/core";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
@@ -31,11 +31,15 @@ const props = defineProps<{
   restElapsed?: number;
   isWorkoutComplete?: boolean;
   isRestDay?: boolean;
+  isOffPlan?: boolean;
+  isCycleComplete?: boolean;
+  lastFreeExerciseName?: string | null;
 }>();
 
 const emit = defineEmits<{
   (e: "logCurrent"): void;
   (e: "logCustom"): void;
+  (e: "logLastFree"): void;
   (e: "skipRest"): void;
 }>();
 
@@ -254,6 +258,8 @@ const holdRingProgressClass = computed(() => {
 });
 
 const emptyDeckLabel = computed(() => {
+  if (props.isOffPlan) return t("home.freeTraining");
+  if (props.isCycleComplete) return t("home.deck.cycleComplete");
   return props.isRestDay ? t("home.restDayTitle") : t("home.deck.noActiveWorkout");
 });
 </script>
@@ -360,7 +366,48 @@ const emptyDeckLabel = computed(() => {
           </UiButton>
         </template>
 
-        <!-- State F / G: Rest Day or No Active Workout -->
+        <!-- State F1: Off-Plan with logged free exercise (1-tap next set + distinct New Exercise action) -->
+        <template v-else-if="isOffPlan && !currentExercise && lastFreeExerciseName">
+          <div class="flex flex-col min-w-0">
+            <span
+              data-testid="deck-mode-eyebrow"
+              class="text-micro leading-tight text-primary"
+            >
+              {{ t("home.deck.freeTrainingEyebrow") }}
+            </span>
+            <span class="text-sm font-bold text-foreground truncate min-w-0 leading-tight">
+              {{ lastFreeExerciseName }}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <UiButton
+              type="button"
+              data-testid="deck-new-exercise"
+              size="icon"
+              variant="secondary"
+              class="active:scale-95 transition-all shrink-0"
+              :aria-label="t('home.deck.newExercise')"
+              @click="emit('logCustom')"
+            >
+              <ListPlus class="w-4 h-4" />
+            </UiButton>
+
+            <UiButton
+              type="button"
+              data-testid="deck-primary-action"
+              size="icon"
+              variant="default"
+              class="h-10 w-10 rounded-full active:scale-95 transition-all shadow-sm shrink-0"
+              :aria-label="t('home.addSet')"
+              @click="emit('logLastFree')"
+            >
+              <Plus class="w-5 h-5" />
+            </UiButton>
+          </div>
+        </template>
+
+        <!-- State F / G: Rest Day, Empty Off-Plan, Cycle Complete, or No Active Workout -->
         <template v-else-if="isRestDay || !currentExercise">
           <span class="text-sm font-bold text-foreground truncate min-w-0">
             {{ emptyDeckLabel }}

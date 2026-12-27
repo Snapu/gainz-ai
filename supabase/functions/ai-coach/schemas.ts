@@ -4,6 +4,7 @@ export type CoachingMode = "planning" | "execution";
 export type WorkoutPhase = "planning" | "mid-workout" | "post-workout";
 export type DeloadStatus = "active" | "completed" | "canceled" | "none";
 export type PrescriptionMode = "standard" | "pain_modified" | "user_override";
+export type SessionSelectionMode = "default" | "swapped" | "off_plan";
 
 export interface SuggestedFollowUp {
   label: string;
@@ -28,11 +29,32 @@ export interface PlannedExercise {
 }
 
 export interface PlannedSession {
-  dayOfWeek: number;
+  id?: string;
   weekNumber: number;
   sessionLabel: string;
   focusDescription: string;
   exercises: PlannedExercise[];
+}
+
+/** Deterministic weekday-independent session slot identity (`W{week}-S{ordinal}`). */
+export function resolveSessionSlotId(
+  session: { id?: string; weekNumber: number },
+  ordinalInWeek: number,
+): string {
+  return session.id && session.id.trim().length > 0
+    ? session.id.trim()
+    : `W${session.weekNumber}-S${ordinalInWeek}`;
+}
+
+export function withSessionOrdinals<T extends { weekNumber: number }>(
+  sessions: readonly T[],
+): Array<{ session: T; ordinal: number }> {
+  const ordinalByWeek = new Map<number, number>();
+  return sessions.map((session) => {
+    const ordinal = (ordinalByWeek.get(session.weekNumber) ?? 0) + 1;
+    ordinalByWeek.set(session.weekNumber, ordinal);
+    return { session, ordinal };
+  });
 }
 
 export interface CoachingAdvice {
@@ -172,7 +194,7 @@ const plannedExerciseDtoSchema = z.object({
 });
 
 const plannedSessionDtoSchema = z.object({
-  dayOfWeek: z.number().int().min(0).max(6),
+  id: z.string().trim().min(1).max(20).optional(),
   weekNumber: z.number().int().min(1).max(4),
   sessionLabel: z.string().max(120),
   focusDescription: z.string().max(200),
@@ -207,6 +229,8 @@ export const coachActionRequestDtoSchema = z.object({
   workoutPhase: z.enum(["planning", "mid-workout", "post-workout"]),
   workoutStatus: z.string().trim().min(1).max(40),
   sessionStartBoundaryMs: z.number().finite().nonnegative(),
+  sessionSelection: z.enum(["default", "swapped", "off_plan"]).optional(),
+  daysSinceLastLog: z.number().int().min(0).max(3650).optional(),
   question: z.string().max(2000).optional(),
   userProfile: z.object({
     age: z.number().finite().min(0).max(120).optional(),
@@ -486,10 +510,6 @@ export function createCoachingAdviceJsonSchema(
         items: {
           type: "object",
           properties: {
-            dayOfWeek: {
-              type: "integer",
-              description: "0=Sun, 1=Mon...6=Sat",
-            },
             weekNumber: {
               type: "integer",
               description: "Week number (1–4, typically 1 or 2).",
@@ -504,7 +524,7 @@ export function createCoachingAdviceJsonSchema(
               items: plannedExerciseSchema,
             },
           },
-          required: ["dayOfWeek", "weekNumber", "sessionLabel", "focusDescription", "exercises"],
+          required: ["weekNumber", "sessionLabel", "focusDescription", "exercises"],
         },
       },
     },
@@ -851,7 +871,6 @@ const validationIntSchemas = {
   duration: roundedInt.pipe(z.number().min(1).max(14400)),
   distance: roundedInt.pipe(z.number().min(1).max(100000)),
   rest: roundedInt.pipe(z.number().min(0).max(600)),
-  dayOfWeek: roundedInt.transform((n) => (n === 7 ? 0 : n)).pipe(z.number().min(0).max(6)),
   weekNumber: roundedInt.pipe(z.number().min(1).max(4)),
   cycleWeeks: roundedInt.pipe(z.number().min(1).max(4)),
 };
@@ -884,7 +903,6 @@ function buildTrainingPlanSchema() {
   const plannedExerciseSchema = z.object(buildExerciseFields());
 
   const plannedSessionSchema = z.object({
-    dayOfWeek: validationIntSchemas.dayOfWeek,
     weekNumber: validationIntSchemas.weekNumber,
     sessionLabel: z.string().trim().min(1),
     focusDescription: z.string().trim().min(1),

@@ -1,10 +1,25 @@
 <script setup lang="ts">
-import { ChevronLeft, ChevronRight, Coffee, Hourglass, Sparkles, Timer, X } from "@lucide/vue";
+import {
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Coffee,
+  Dumbbell,
+  Hourglass,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Timer,
+  X,
+} from "@lucide/vue";
 import { useDebounceFn, useThrottleFn } from "@vueuse/core";
 import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   type DisplayExercise,
   type DisplayWorkoutGroup,
+  SessionSwitcherSheet,
   WorkoutExerciseCard,
 } from "@/modules/aiCoach/presentation";
 import { DeloadEndSheet } from "@/modules/deload/presentation";
@@ -13,6 +28,7 @@ import EmptyState from "@/shared/presentation/components/EmptyState.vue";
 import TrainInteractionDeck from "@/shared/presentation/components/TrainInteractionDeck.vue";
 import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
+import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
 import UiTelemetryLoader from "@/shared/presentation/components/ui/UiTelemetryLoader.vue";
 import { t } from "@/shared/presentation/i18n";
 import { formatMediumDate } from "@/shared/presentation/i18n/formatters";
@@ -23,8 +39,31 @@ const {
   router,
   editLog,
   chatStore,
+  hasActivePlan,
   isRestDay,
   isWorkoutComplete,
+  isOffPlanMode,
+  isSwappedSession,
+  isCycleCompleteView,
+  daysSinceLastLog,
+  activeSessionLabel,
+  sessionPickerWeeks,
+  completedPickerSessions,
+  showColdReturnReentry,
+  otherTodaysLogs,
+  showForgottenSwapHint,
+  freeTrainingGroups,
+  lastLoggedFreeExercise,
+  selectSessionForToday,
+  selectOffPlanForToday,
+  resetSessionToDefault,
+  overrideRestDayLocally,
+  reopenCompletedSession,
+  dismissColdReturnReentry,
+  restartCycleFromHome,
+  generateNewPlanFromHome,
+  handleAddFreeSet,
+  handleDeckLogLastFree,
   allWorkoutGroups,
   currentSessionElapsedText,
   getExerciseProgress,
@@ -42,7 +81,6 @@ const {
   handleDeckLogCurrent,
   openGoogleSearch,
   restTimerStore,
-  requestOffDayWorkout,
   isDeloadActive,
   deloadDaysRemaining,
   deloadProgressPercent,
@@ -54,6 +92,8 @@ const {
   accumulatedWeeks,
   thresholdWeeks,
   showPostDeloadTransition,
+  isCoachLocked,
+  isOnline,
   startDeloadFromHome,
   snoozeDeloadFromHome,
   dismissDeloadPrompt,
@@ -64,6 +104,28 @@ const {
 } = useHomeWorkoutViewModel();
 
 const isEndDeloadSheetOpen = ref(false);
+const isSessionPickerOpen = ref(false);
+const isOtherSetsExpanded = ref(false);
+
+const showInlineHeaderStatusBadge = computed(
+  () => !restTimerStore.isResting && !currentSessionElapsedText.value,
+);
+
+function formatCompactSet(log: {
+  weight?: number;
+  reps?: number;
+  duration?: number;
+  distance?: number;
+  rpe?: number;
+}): string {
+  const parts: string[] = [];
+  if (log.weight != null) parts.push(`${log.weight}${t("common.kg")}`);
+  if (log.reps != null) parts.push(`× ${log.reps}`);
+  else if (log.duration != null) parts.push(`${log.duration} ${t("common.min")}`);
+  else if (log.distance != null) parts.push(`${log.distance} ${t("common.m")}`);
+  if (log.rpe != null) parts.push(`@${log.rpe}`);
+  return parts.join(" ");
+}
 
 const galleryRef = ref<HTMLElement | null>(null);
 const mainScrollRef = ref<HTMLElement | null>(null);
@@ -228,11 +290,14 @@ watch(
   { flush: "post" },
 );
 
-// When workout groups finish loading asynchronously
+// When workout groups finish loading asynchronously or the active session swaps
 watch(
-  () => allWorkoutGroups.value?.length,
-  (length) => {
-    if (length) scrollToGroup(activeGroupIndex.value, false);
+  [() => allWorkoutGroups.value?.length, activeSessionLabel],
+  ([length], [, prevLabel]) => {
+    if (!length) return;
+    const targetIdx =
+      prevLabel !== activeSessionLabel.value ? visibleGroupIndex.value : activeGroupIndex.value;
+    scrollToGroup(targetIdx, false);
   },
   { flush: "post" },
 );
@@ -311,7 +376,9 @@ onActivated(() => {
               {{ t("deload.discardDeload") }}
             </UiButton>
           </div>
-          <p class="text-xs font-medium text-muted-foreground">{{ t("deload.overlayNote") }}</p>
+          <p class="text-xs font-medium text-muted-foreground">
+            {{ isOffPlanMode ? t("home.freeTrainingDeloadNote") : t("deload.overlayNote") }}
+          </p>
         </div>
 
         <div
@@ -351,7 +418,55 @@ onActivated(() => {
               :style="{ width: `${deloadProgressPercent}%` }"
             ></div>
           </div>
-          <p class="text-xs font-medium text-muted-foreground">{{ t("deload.overlayNote") }}</p>
+          <p class="text-xs font-medium text-muted-foreground">
+            {{ isOffPlanMode ? t("home.freeTrainingDeloadNote") : t("deload.overlayNote") }}
+          </p>
+        </div>
+
+        <!-- Cold-Return Re-Entry Card (>= 14 days away mid-cycle, dismissible, suppresses deload recs) -->
+        <div
+          v-else-if="showColdReturnReentry"
+          data-testid="home-cold-return-banner"
+          class="mt-2 rounded-xl border border-primary/20 bg-primary/10 p-3 flex flex-col gap-3"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-micro text-primary font-bold uppercase tracking-wider">
+                {{ t("home.coldReturnTitle", { days: daysSinceLastLog ?? 14 }) }}
+              </p>
+              <p class="text-xs font-medium text-foreground/80 mt-0.5">
+                {{ t("home.coldReturnDesc") }}
+              </p>
+            </div>
+            <button
+              type="button"
+              :aria-label="t('common.close')"
+              class="rounded-full p-2.5 bg-white/5 hover:bg-white/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95 text-muted-foreground shrink-0"
+              @click="dismissColdReturnReentry"
+            >
+              <X class="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <UiButton
+              variant="default"
+              size="xs"
+              data-testid="home-cold-return-continue-btn"
+              class="active:scale-95"
+              @click="dismissColdReturnReentry"
+            >
+              {{ t("home.continueHere") }}
+            </UiButton>
+            <UiButton
+              variant="secondary"
+              size="xs"
+              data-testid="home-cold-return-restart-btn"
+              class="active:scale-95"
+              @click="restartCycleFromHome"
+            >
+              {{ t("home.restartWeek1") }}
+            </UiButton>
+          </div>
         </div>
 
         <!-- Dismissible Deload Recommendation Card (Reactive Fatigue or Proactive Check-In) -->
@@ -457,24 +572,101 @@ onActivated(() => {
           </div>
         </div>
 
+        <!-- Hoisted Session-Switcher Header for non-gallery plan-backed states (Rest Day, Off-Plan, Cycle Complete) -->
+        <div
+          v-if="hasActivePlan && !allWorkoutGroups?.length"
+          class="pt-3 flex items-center justify-between gap-3"
+        >
+          <button
+            type="button"
+            data-testid="home-session-switcher-trigger"
+            :aria-label="t('home.switchSessionAria')"
+            class="flex items-center gap-2 min-w-0 flex-1 text-left rounded-lg py-1 -mx-1 px-1 hover:bg-white/5 active:scale-95 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background cursor-pointer"
+            @click="isSessionPickerOpen = true"
+          >
+            <span class="text-sm font-bold text-foreground truncate">{{ activeSessionLabel }}</span>
+            <ChevronDown class="w-4 h-4 text-muted-foreground shrink-0" />
+            <UiBadge
+              v-if="isDeloadActive && showInlineHeaderStatusBadge"
+              variant="warning"
+              data-testid="home-workout-deload-badge"
+              class="shrink-0"
+            >
+              {{ t("deload.badge") }}
+            </UiBadge>
+            <UiBadge
+              v-else-if="isSwappedSession && showInlineHeaderStatusBadge"
+              variant="info"
+              class="shrink-0 uppercase tracking-wider"
+            >
+              {{ t("home.swappedBadge") }}
+            </UiBadge>
+          </button>
+          <div v-if="restTimerStore.isResting || currentSessionElapsedText" class="flex items-center gap-2 shrink-0">
+            <template v-if="restTimerStore.isResting">
+              <Hourglass
+                class="w-3.5 h-3.5"
+                :class="restTimerStore.isOvertime ? 'text-red-400 animate-pulse' : 'text-emerald-400'"
+              />
+              <span
+                class="text-sm font-bold tabular-nums"
+                :class="restTimerStore.isOvertime ? 'text-red-400' : 'text-emerald-400'"
+              >
+                {{ restTimerStore.formattedTime }}
+              </span>
+            </template>
+            <UiBadge v-if="currentSessionElapsedText" variant="surface" class="uppercase tracking-wider">
+              <Timer class="w-3 h-3 mr-1.5 opacity-70" />
+              {{ currentSessionElapsedText }}
+            </UiBadge>
+          </div>
+        </div>
+
         <div v-if="allWorkoutGroups?.length" class="flex flex-col w-full">
-          <!-- Sticky Heading & Stepper Bar -->
+          <!-- Sticky Heading & Stepper Bar (Hoisted Session Switcher replaces Row 1) -->
           <div
             ref="stickyHeaderRef"
             class="sticky top-0 z-20 bg-background/95 backdrop-blur-md pt-3 pb-1 -mx-4 px-4 mb-2"
           >
-            <div class="mb-2 flex items-center justify-between gap-4">
-              <div class="flex items-center gap-2">
-                <h3 class="text-sm font-bold text-foreground">{{ t("home.todaysWorkout") }}</h3>
+            <div class="mb-2 flex items-center justify-between gap-3">
+              <button
+                v-if="hasActivePlan"
+                type="button"
+                data-testid="home-session-switcher-trigger"
+                :aria-label="t('home.switchSessionAria')"
+                class="flex items-center gap-2 min-w-0 flex-1 text-left rounded-lg py-0.5 -mx-1 px-1 hover:bg-white/5 active:scale-95 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background cursor-pointer"
+                @click="isSessionPickerOpen = true"
+              >
+                <span class="text-sm font-bold text-foreground truncate">{{ activeSessionLabel }}</span>
+                <ChevronDown class="w-4 h-4 text-muted-foreground shrink-0" />
                 <UiBadge
-                  v-if="isDeloadActive"
+                  v-if="isDeloadActive && showInlineHeaderStatusBadge"
                   variant="warning"
                   data-testid="home-workout-deload-badge"
+                  class="shrink-0"
+                >
+                  {{ t("deload.badge") }}
+                </UiBadge>
+                <UiBadge
+                  v-else-if="isSwappedSession && showInlineHeaderStatusBadge"
+                  variant="info"
+                  class="shrink-0 uppercase tracking-wider"
+                >
+                  {{ t("home.swappedBadge") }}
+                </UiBadge>
+              </button>
+              <div v-else class="flex items-center gap-2 min-w-0 flex-1">
+                <h3 class="text-sm font-bold text-foreground truncate">{{ t("home.todaysWorkout") }}</h3>
+                <UiBadge
+                  v-if="isDeloadActive && showInlineHeaderStatusBadge"
+                  variant="warning"
+                  data-testid="home-workout-deload-badge"
+                  class="shrink-0"
                 >
                   {{ t("deload.badge") }}
                 </UiBadge>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-2 shrink-0">
                 <template v-if="restTimerStore.isResting">
                   <Hourglass
                     class="w-3.5 h-3.5"
@@ -592,6 +784,23 @@ onActivated(() => {
             </div>
           </div>
 
+          <!-- Above-the-fold Forgotten-Swap Hint (0 active sets, >=2 off-session sets) -->
+          <button
+            v-if="showForgottenSwapHint"
+            type="button"
+            data-testid="home-forgotten-swap-hint"
+            class="mb-3 w-full rounded-xl border border-primary/20 bg-primary/10 px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-primary/15 active:scale-95 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background cursor-pointer"
+            @click="isSessionPickerOpen = true"
+          >
+            <span class="text-xs font-semibold text-foreground truncate">
+              {{ t("home.forgottenSwapHint") }}
+            </span>
+            <span class="inline-flex items-center gap-2 text-xs font-bold text-primary shrink-0">
+              {{ t("home.forgottenSwapAction") }}
+              <ArrowRight class="w-3.5 h-3.5" />
+            </span>
+          </button>
+
           <!-- Swipe Gallery -->
           <div 
             ref="galleryRef"
@@ -622,9 +831,153 @@ onActivated(() => {
               />
             </div>
           </div>
+
+          <!-- Collapsed Other Sets Today (Off-session log edit/delete visibility) -->
+          <div v-if="otherTodaysLogs.length > 0" class="mt-2">
+            <button
+              type="button"
+              data-testid="home-other-sets-toggle"
+              class="w-full rounded-xl bg-white/5 border border-white/5 px-3 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-muted-foreground hover:bg-white/10 active:scale-95 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background cursor-pointer"
+              @click="isOtherSetsExpanded = !isOtherSetsExpanded"
+            >
+              <span>{{ t("home.otherSetsToday", { count: otherTodaysLogs.length }) }}</span>
+              <ChevronDown
+                class="w-4 h-4 transition-transform duration-200 shrink-0"
+                :class="isOtherSetsExpanded ? 'rotate-180' : ''"
+              />
+            </button>
+            <div v-if="isOtherSetsExpanded" class="mt-2 flex flex-col gap-2">
+              <button
+                v-for="log in otherTodaysLogs"
+                :key="log.id"
+                type="button"
+                class="w-full rounded-xl bg-white/5 border border-white/5 px-3 py-2 flex items-center justify-between gap-3 text-left hover:bg-white/10 active:scale-95 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background cursor-pointer"
+                @click="editLog(log)"
+              >
+                <span class="text-sm font-semibold text-foreground truncate">{{ log.exerciseName }}</span>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="text-xs font-medium text-muted-foreground tabular-nums">
+                    {{ formatCompactSet(log) }}
+                  </span>
+                  <ChevronRight class="w-3.5 h-3.5 text-muted-foreground" />
+                </div>
+              </button>
+            </div>
+          </div>
         </div>
+
+        <!-- Off-Plan / Free Training Mode (when no Coach ad-hoc gallery workout is active) -->
+        <div v-else-if="isOffPlanMode" data-testid="home-off-plan-view" class="flex flex-col gap-4">
+          <template v-if="freeTrainingGroups.length > 0">
+            <UiCard
+              v-for="group in freeTrainingGroups"
+              :key="group.key"
+              class="p-4 flex flex-col gap-3"
+            >
+              <div class="flex items-center justify-between gap-3">
+                <h4 class="text-sm font-bold text-foreground truncate min-w-0">
+                  {{ group.exerciseName }}
+                </h4>
+                <UiButton
+                  variant="secondary"
+                  size="xs"
+                  data-testid="home-free-add-set-btn"
+                  class="shrink-0 active:scale-95"
+                  @click="handleAddFreeSet(group.exerciseName)"
+                >
+                  <Plus class="w-3.5 h-3.5 mr-1" />
+                  {{ t("home.addSet") }}
+                </UiButton>
+              </div>
+              <div class="flex flex-col divide-y divide-white/5">
+                <button
+                  v-for="(log, idx) in group.logs"
+                  :key="log.id"
+                  type="button"
+                  class="py-2 flex items-center justify-between gap-2 text-left hover:bg-white/5 rounded-lg px-2 -mx-2 active:scale-95 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background cursor-pointer"
+                  @click="editLog(log)"
+                >
+                  <span class="text-xs font-semibold text-muted-foreground tabular-nums">
+                    #{{ idx + 1 }}
+                  </span>
+                  <div class="flex items-center gap-2">
+                    <span class="text-sm font-semibold text-foreground tabular-nums">
+                      {{ formatCompactSet(log) }}
+                    </span>
+                    <ChevronRight class="w-3.5 h-3.5 text-muted-foreground" />
+                  </div>
+                </button>
+              </div>
+            </UiCard>
+
+            <UiButton
+              variant="ghost"
+              size="sm"
+              data-testid="home-back-to-plan-btn"
+              class="self-start text-muted-foreground active:scale-95"
+              @click="resetSessionToDefault"
+            >
+              <RotateCcw class="w-3.5 h-3.5 mr-1.5" />
+              {{ t("home.backToPlan") }}
+            </UiButton>
+          </template>
+
+          <EmptyState
+            v-else
+            :icon="Dumbbell"
+            :title="t('home.freeTrainingEmptyTitle')"
+            :description="t('home.freeTrainingEmptyDesc')"
+            class="opacity-100 mt-2"
+          >
+            <div class="flex flex-wrap items-center justify-center gap-2">
+              <UiButton variant="default" size="sm" class="text-xs active:scale-95" @click="handleLogArbitrary">
+                {{ t("home.logExercise") }}
+              </UiButton>
+              <UiButton
+                variant="outline"
+                size="sm"
+                data-testid="home-back-to-plan-btn"
+                class="text-xs active:scale-95"
+                @click="resetSessionToDefault"
+              >
+                {{ t("home.backToPlan") }}
+              </UiButton>
+            </div>
+          </EmptyState>
+        </div>
+
+        <!-- Cycle Complete state (explicit offline restart + optional online regeneration) -->
+        <EmptyState
+          v-else-if="isCycleCompleteView"
+          :icon="CheckCircle2"
+          :title="t('home.cycleCompleteTitle')"
+          :description="t('home.cycleCompleteDesc')"
+          class="opacity-100 mt-4"
+        >
+          <div class="flex flex-wrap items-center justify-center gap-2">
+            <UiButton
+              variant="default"
+              size="sm"
+              data-testid="home-cycle-restart-btn"
+              class="text-xs active:scale-95"
+              @click="restartCycleFromHome"
+            >
+              {{ t("home.restartCycle") }}
+            </UiButton>
+            <UiButton
+              v-if="!isCoachLocked && isOnline"
+              variant="outline"
+              size="sm"
+              data-testid="home-cycle-generate-btn"
+              class="text-xs active:scale-95"
+              @click="generateNewPlanFromHome"
+            >
+              {{ t("plan.generateNewPlan") }}
+            </UiButton>
+          </div>
+        </EmptyState>
         
-        <!-- Rest day state -->
+        <!-- Rest day state (0ms local override) -->
         <EmptyState 
           v-else-if="isRestDay"
           :icon="Coffee"
@@ -633,10 +986,16 @@ onActivated(() => {
           class="opacity-100 mt-4"
         >
           <div class="flex items-center gap-2">
-            <UiButton variant="default" size="sm" class="text-xs" @click="requestOffDayWorkout">
+            <UiButton
+              variant="default"
+              size="sm"
+              data-testid="home-rest-train-anyway-btn"
+              class="text-xs active:scale-95"
+              @click="overrideRestDayLocally"
+            >
               {{ t("home.trainAnyway") }}
             </UiButton>
-            <UiButton variant="outline" size="sm" class="text-xs" @click="handleLogArbitrary">
+            <UiButton variant="outline" size="sm" class="text-xs active:scale-95" @click="handleLogArbitrary">
               {{ t("home.logExercise") }}
             </UiButton>
           </div>
@@ -673,9 +1032,26 @@ onActivated(() => {
       :is-overtime="restTimerStore.isOvertime"
       :is-workout-complete="isWorkoutComplete"
       :is-rest-day="isRestDay"
+      :is-off-plan="isOffPlanMode"
+      :is-cycle-complete="isCycleCompleteView"
+      :last-free-exercise-name="lastLoggedFreeExercise"
       @log-current="handleDeckLogCurrent"
       @log-custom="handleLogArbitrary"
+      @log-last-free="handleDeckLogLastFree"
       @skip-rest="skipRest"
+    />
+
+    <!-- Session Switcher Bottom Sheet -->
+    <SessionSwitcherSheet
+      v-model:open="isSessionPickerOpen"
+      :is-swapped-session="isSwappedSession"
+      :is-off-plan-mode="isOffPlanMode"
+      :week-groups="sessionPickerWeeks"
+      :completed-sessions="completedPickerSessions"
+      @select-session="selectSessionForToday"
+      @select-off-plan="selectOffPlanForToday"
+      @reset-to-default="resetSessionToDefault"
+      @reopen-session="reopenCompletedSession"
     />
 
     <DeloadEndSheet

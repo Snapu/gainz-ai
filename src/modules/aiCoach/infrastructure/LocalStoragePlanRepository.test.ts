@@ -1,6 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DailySessionSelection, DeloadCompletionState, SessionCompletion } from "../domain";
 import { TrainingPlan } from "../domain";
 import { LocalStoragePlanRepository } from "./LocalStoragePlanRepository";
+
+vi.mock("@sentry/vue", () => ({
+  captureMessage: vi.fn(),
+}));
 
 describe("LocalStoragePlanRepository", () => {
   let repository: LocalStoragePlanRepository;
@@ -12,79 +17,169 @@ describe("LocalStoragePlanRepository", () => {
 
   afterEach(() => {
     localStorage.clear();
+    vi.restoreAllMocks();
   });
 
-  it("should return null if no plan is stored", () => {
-    const result = repository.loadPlan();
-    expect(result.isOk()).toBe(true);
-    expect(result._unsafeUnwrap()).toBeNull();
-  });
+  describe("training plan", () => {
+    it("returns null when no plan is stored", () => {
+      const result = repository.loadPlan();
+      expect(result.isOk()).toBe(true);
+      expect(result._unsafeUnwrap()).toBeNull();
+    });
 
-  it("should save and load a valid plan", () => {
-    const plan = TrainingPlan.create(new Date().toISOString(), 2, []);
-    repository.savePlan(plan);
-    const loadedResult = repository.loadPlan();
-    expect(loadedResult.isOk()).toBe(true);
-    expect(loadedResult._unsafeUnwrap()).toEqual(plan);
-  });
+    it("saves and loads a valid plan with stable W{week}-S{n} session IDs", () => {
+      const plan = TrainingPlan.create("2026-06-01T10:00:00.000Z", 2, [
+        {
+          weekNumber: 1,
+          sessionLabel: "Upper",
+          focusDescription: "Push & Pull",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+        },
+      ]);
+      expect(repository.savePlan(plan).isOk()).toBe(true);
 
-  it("should clear the plan on invalid JSON", () => {
-    localStorage.setItem("training-plan-v1", "{invalid json");
-    const result = repository.loadPlan();
-    expect(result.isErr()).toBe(true);
-  });
+      const loaded = repository.loadPlan();
+      expect(loaded.isOk()).toBe(true);
+      expect(loaded._unsafeUnwrap()).toEqual(plan);
+    });
 
-  it("should retain and return a plan even when older than cycleWeeks * 7 + 7 days", () => {
-    const olderDate = new Date();
-    olderDate.setDate(olderDate.getDate() - 22);
+    it("returns storage-error on invalid JSON or Zod schema violation", () => {
+      localStorage.setItem("training-plan-v1", "{invalid json");
+      expect(repository.loadPlan().isErr()).toBe(true);
 
-    const plan = TrainingPlan.create(olderDate.toISOString(), 2, []);
-    repository.savePlan(plan);
+      localStorage.setItem(
+        "training-plan-v1",
+        JSON.stringify({ createdAt: 123, sessions: "nope" }),
+      );
+      expect(repository.loadPlan().isErr()).toBe(true);
+    });
 
-    const result = repository.loadPlan();
-    expect(result.isOk()).toBe(true);
-    expect(result._unsafeUnwrap()).toEqual(plan);
-    expect(localStorage.getItem("training-plan-v1")).not.toBeNull();
-  });
+    it("assigns deterministic W{week}-S{n} IDs when stored sessions omit id and strips unknown fields", () => {
+      localStorage.setItem(
+        "training-plan-v1",
+        JSON.stringify({
+          createdAt: "2026-06-01T10:00:00.000Z",
+          cycleWeeks: 2,
+          sessions: [
+            {
+              weekNumber: 1,
+              sessionLabel: "Push",
+              focusDescription: "Chest",
+              exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
+            },
+          ],
+        }),
+      );
 
-  it("clearPlan should remove the item from localStorage", () => {
-    const plan = TrainingPlan.create(new Date().toISOString(), 2, []);
-    repository.savePlan(plan);
+      const loaded = repository.loadPlan();
+      expect(loaded.isOk()).toBe(true);
+      expect(loaded._unsafeUnwrap()?.sessions[0]?.id).toBe("W1-S1");
+    });
 
-    let result = repository.loadPlan();
-    expect(result._unsafeUnwrap()).not.toBeNull();
-
-    repository.clearPlan();
-
-    result = repository.loadPlan();
-    expect(result._unsafeUnwrap()).toBeNull();
+    it("clears the stored plan", () => {
+      const plan = TrainingPlan.create("2026-06-01T10:00:00.000Z", 2, []);
+      repository.savePlan(plan);
+      expect(repository.clearPlan().isOk()).toBe(true);
+      expect(repository.loadPlan()._unsafeUnwrap()).toBeNull();
+    });
   });
 
   describe("completed sessions", () => {
-    it("should load empty array when no completed sessions exist", () => {
+    it("loads empty array when storage is empty", () => {
       const result = repository.loadCompletedSessions();
       expect(result.isOk()).toBe(true);
       expect(result._unsafeUnwrap()).toEqual([]);
     });
 
-    it("should save and load completed session keys", () => {
-      const keys = ["W1-D1", "W1-D3"];
-      const saveResult = repository.saveCompletedSessions(keys);
-      expect(saveResult.isOk()).toBe(true);
+    it("saves and loads structured SessionCompletion records", () => {
+      const records: SessionCompletion[] = [
+        {
+          sessionId: "W1-S1",
+          completedTrainingDay: "2026-06-10",
+          completedAt: "2026-06-10T10:00:00.000Z",
+          source: "auto",
+        },
+        {
+          sessionId: "W1-S2",
+          completedTrainingDay: "2026-06-11",
+          completedAt: "2026-06-11T09:00:00.000Z",
+          source: "manual",
+        },
+      ];
 
-      const loadResult = repository.loadCompletedSessions();
-      expect(loadResult.isOk()).toBe(true);
-      expect(loadResult._unsafeUnwrap()).toEqual(keys);
+      expect(repository.saveCompletedSessions(records).isOk()).toBe(true);
+      expect(repository.loadCompletedSessions()._unsafeUnwrap()).toEqual(records);
     });
 
-    it("should clear completed sessions", () => {
-      repository.saveCompletedSessions(["W1-D1"]);
-      const clearResult = repository.clearCompletedSessions();
-      expect(clearResult.isOk()).toBe(true);
+    it("rejects non-record completion payloads via Zod", () => {
+      localStorage.setItem("training-plan-completed-v1", JSON.stringify(["W1-D1", "W1-D3"]));
+      expect(repository.loadCompletedSessions().isErr()).toBe(true);
 
-      const loadResult = repository.loadCompletedSessions();
-      expect(loadResult.isOk()).toBe(true);
-      expect(loadResult._unsafeUnwrap()).toEqual([]);
+      localStorage.setItem(
+        "training-plan-completed-v1",
+        JSON.stringify([{ sessionId: "W1-S1", source: "unknown" }]),
+      );
+      expect(repository.loadCompletedSessions().isErr()).toBe(true);
+    });
+  });
+
+  describe("deload completions & daily session selection", () => {
+    it("saves, loads, validates, and clears DeloadCompletionState", () => {
+      const state: DeloadCompletionState = {
+        deloadStartedAt: "2026-06-10T08:00:00.000Z",
+        planCreatedAt: "2026-06-01T10:00:00.000Z",
+        hasWrapped: true,
+        records: [
+          {
+            sessionId: "W1-S1",
+            completedTrainingDay: "2026-06-11",
+            completedAt: "2026-06-11T09:00:00.000Z",
+            source: "auto",
+          },
+        ],
+      };
+
+      expect(repository.saveDeloadCompletions(state).isOk()).toBe(true);
+      expect(repository.loadDeloadCompletions()._unsafeUnwrap()).toEqual(state);
+
+      localStorage.setItem(
+        "training-plan-deload-completed-v1",
+        JSON.stringify({ hasWrapped: "yes" }),
+      );
+      expect(repository.loadDeloadCompletions().isErr()).toBe(true);
+
+      expect(repository.clearDeloadCompletions().isOk()).toBe(true);
+      expect(repository.loadDeloadCompletions()._unsafeUnwrap()).toBeNull();
+    });
+
+    it("saves, loads, validates, and clears DailySessionSelection (planned and off_plan)", () => {
+      const planned: DailySessionSelection = {
+        kind: "planned",
+        sessionId: "W1-S2",
+        trainingDay: "2026-06-10",
+        planCreatedAt: "2026-06-01T10:00:00.000Z",
+        selectedAt: "2026-06-10T09:00:00.000Z",
+      };
+      expect(repository.saveDailySelection(planned).isOk()).toBe(true);
+      expect(repository.loadDailySelection()._unsafeUnwrap()).toEqual(planned);
+
+      const offPlan: DailySessionSelection = {
+        kind: "off_plan",
+        trainingDay: "2026-06-10",
+        planCreatedAt: "2026-06-01T10:00:00.000Z",
+        selectedAt: "2026-06-10T09:05:00.000Z",
+      };
+      expect(repository.saveDailySelection(offPlan).isOk()).toBe(true);
+      expect(repository.loadDailySelection()._unsafeUnwrap()).toEqual(offPlan);
+
+      localStorage.setItem(
+        "training-plan-daily-selection-v1",
+        JSON.stringify({ kind: "planned" }), // missing required fields
+      );
+      expect(repository.loadDailySelection().isErr()).toBe(true);
+
+      expect(repository.clearDailySelection().isOk()).toBe(true);
+      expect(repository.loadDailySelection()._unsafeUnwrap()).toBeNull();
     });
   });
 });

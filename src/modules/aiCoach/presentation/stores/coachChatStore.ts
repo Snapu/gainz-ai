@@ -5,8 +5,7 @@ import { defineStore } from "pinia";
 import { computed, ref, shallowRef, watch } from "vue";
 import type { CoachingAdvice, CoachingMessage } from "@/modules/aiCoach/domain";
 import { LocalStorageMessageRepository } from "@/modules/aiCoach/infrastructure";
-import { isoDateString } from "@/modules/sharedKernel/domain";
-import { resolveCurrentSession, useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
+import { trainingDayIso } from "@/modules/sharedKernel/domain";
 
 export const useCoachChatStore = defineStore("coachChat", () => {
   const messages = ref<CoachingMessage[]>([]);
@@ -15,25 +14,15 @@ export const useCoachChatStore = defineStore("coachChat", () => {
   const hasInitialized = ref(false);
   const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 60000) });
 
-  const lastRequestState = useLocalStorage<{ date: string; checksum: string }>(
-    "ai-coach:last-request-state",
-    { date: "", checksum: "" },
-  );
+  const lastRequestState = useLocalStorage<{
+    trainingDay: string;
+    selectionKey: string;
+    checksum: string;
+  }>("ai-coach:last-request-state", { trainingDay: "", selectionKey: "", checksum: "" });
 
   const messageRepository = new LocalStorageMessageRepository();
-  const exerciseLogsStore = useExerciseLogsStore();
 
-  const activeSession = computed(() =>
-    resolveCurrentSession(exerciseLogsStore.exerciseLogs, now.value.getTime()),
-  );
-
-  const currentSessionId = computed<string>(() => {
-    const session = activeSession.value;
-    const boundary = session
-      ? new Date(session.startTime).setHours(0, 0, 0, 0)
-      : new Date(now.value).setHours(0, 0, 0, 0);
-    return isoDateString(new Date(boundary));
-  });
+  const currentSessionId = computed<string>(() => trainingDayIso(now.value));
 
   watch(currentSessionId, (newSessionId, oldSessionId) => {
     if (!hasInitialized.value || newSessionId === oldSessionId) return;
@@ -89,7 +78,7 @@ export const useCoachChatStore = defineStore("coachChat", () => {
   function resetAllSessions() {
     messages.value = [];
     streamingCoachMessage.value = "";
-    lastRequestState.value = { date: "", checksum: "" };
+    lastRequestState.value = { trainingDay: "", selectionKey: "", checksum: "" };
     messageRepository.clearAllSessions();
   }
 
@@ -117,7 +106,7 @@ export const useCoachChatStore = defineStore("coachChat", () => {
     return messages.value.filter(
       (m) =>
         m.role === "coach" &&
-        (m.sessionId === targetDate || isoDateString(new Date(m.timestamp)) === targetDate),
+        (m.sessionId === targetDate || trainingDayIso(new Date(m.timestamp)) === targetDate),
     );
   });
 

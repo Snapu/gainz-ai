@@ -7,6 +7,8 @@ export type {
   MuscleGroup,
   MuscleGroupInsight,
   ProjectDeloadWorkoutOptions,
+  SessionRecoveryExerciseShape,
+  SessionRecoveryStatus,
   VolumeLandmark,
   VolumeLandmarks,
 } from "@/modules/trainingInsights/domain";
@@ -19,6 +21,7 @@ export {
   resolveDeloadRecommendationKind,
   resolveFatigueRiskLevel,
   resolveManualPhasePrefill,
+  resolveSessionRecoveryStatus,
   resolveVolumeLandmarks,
   VOLUME_LANDMARKS,
 } from "@/modules/trainingInsights/domain";

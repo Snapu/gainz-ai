@@ -518,8 +518,8 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
       cycleWeeks: 2,
       sessions: [
         {
+          id: "W1-S1",
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Upper A",
           focusDescription: "Push & Pull Fokus",
           exercises: [
@@ -548,8 +548,8 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
           ],
         },
         {
+          id: "W2-S1",
           weekNumber: 2,
-          dayOfWeek: 3,
           sessionLabel: "Woche 2 - Conditioning",
           focusDescription: "  ",
           exercises: [
@@ -599,8 +599,8 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
       cycleWeeks: 1,
       sessions: [
         {
+          id: "W1-S1",
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "  ",
           focusDescription: "Strength",
           exercises: [
@@ -643,8 +643,8 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
       cycleWeeks: 1,
       sessions: [
         {
+          id: "W1-S1",
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "*Upper\nHeavy*",
           focusDescription: "_Push_\nFocus",
           exercises: [
@@ -679,8 +679,8 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
           ],
         },
         {
+          id: "W1-S2",
           weekNumber: 1,
-          dayOfWeek: 3,
           sessionLabel: "***",
           focusDescription: "___",
           exercises: [],
@@ -724,6 +724,7 @@ describe("resolveTodaysCoachWorkoutWithMeta", () => {
         timestamp: "2026-12-03T07:00:00.000Z",
         sessionId: "s1",
         logsCount: 0,
+        workoutContext: { trainingDay: todayIso },
       },
       {
         id: "coach-deload",
@@ -735,21 +736,20 @@ describe("resolveTodaysCoachWorkoutWithMeta", () => {
         timestamp: "2026-12-03T09:00:00.000Z",
         sessionId: "s1",
         logsCount: 0,
+        workoutContext: { trainingDay: todayIso },
       },
     ];
 
     const withoutFilter = resolveTodaysCoachWorkoutWithMeta({
       messages,
-      todayIso,
-      completedSessions: new Set(),
+      trainingDay: todayIso,
     });
     expect(withoutFilter?.workout[0]?.targetSets).toBe(2);
     expect(withoutFilter?.timestamp).toBe("2026-12-03T09:00:00.000Z");
 
     const withClosedWindow = resolveTodaysCoachWorkoutWithMeta({
       messages,
-      todayIso,
-      completedSessions: new Set(),
+      trainingDay: todayIso,
       isTimestampStale: (ts) => {
         const ms = Date.parse(ts);
         return ms >= closedStart.getTime() && ms <= closedEnd.getTime();

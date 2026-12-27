@@ -133,6 +133,7 @@ describe("AI application service port", () => {
       value: { responseText: "{}", requestPayload: "payload" },
     });
 
+    const mockPhaseSnapshot = {} as never;
     await requestAdvice(aiService, {
       accessToken: mockAccessToken,
       userProfile: mockUserProfile,
@@ -140,6 +141,7 @@ describe("AI application service port", () => {
       exerciseLogs: mockExerciseLogs,
       trainingSummaries: mockTrainingSummaries,
       previousMessages: mockPreviousMessages,
+      phaseSnapshot: mockPhaseSnapshot,
       events,
     });
 
@@ -151,6 +153,7 @@ describe("AI application service port", () => {
       exerciseLogs: mockExerciseLogs,
       trainingSummaries: mockTrainingSummaries,
       previousMessages: mockPreviousMessages,
+      phaseSnapshot: mockPhaseSnapshot,
       events,
     });
   });

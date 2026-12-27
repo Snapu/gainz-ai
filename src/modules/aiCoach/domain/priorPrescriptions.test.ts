@@ -89,7 +89,6 @@ describe("extractPriorPrescriptions", () => {
   it("falls back to activePlan exercises when no prior chat prescription exists", () => {
     const plan = TrainingPlan.create("2026-11-20T00:00:00Z", 2, [
       {
-        dayOfWeek: 1,
         weekNumber: 1,
         sessionLabel: "Upper",
         focusDescription: "Push/Pull",
