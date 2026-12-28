@@ -164,18 +164,16 @@ describe("postProcessCoachingAdvice", () => {
         cycleWeeks: 1,
         sessions: [
           {
-            dayOfWeek: 3,
-            weekNumber: 1,
-            sessionLabel: "Day 2",
-            focusDescription: "Chest",
-            exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
-          },
-          {
-            dayOfWeek: 1,
             weekNumber: 1,
             sessionLabel: "Day 1",
             focusDescription: "Legs",
             exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+          },
+          {
+            weekNumber: 1,
+            sessionLabel: "Day 2",
+            focusDescription: "Chest",
+            exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
           },
         ],
       },
@@ -188,7 +186,7 @@ describe("postProcessCoachingAdvice", () => {
       planAdvice,
       "planning",
       "none",
-      new Set(["W1-D1"]),
+      new Set(["W1-S1"]),
     );
     expect(nextInQueue.recommendedWorkout?.[0]?.exerciseName).toBe("Bench Press");
 
@@ -198,7 +196,6 @@ describe("postProcessCoachingAdvice", () => {
       currentWeekNumber: 1,
       sessions: [
         {
-          dayOfWeek: 1,
           weekNumber: 1,
           sessionLabel: "Old",
           focusDescription: "Pull",
@@ -210,7 +207,7 @@ describe("postProcessCoachingAdvice", () => {
       planAdvice,
       "planning",
       "none",
-      new Set(["W1-D1"]),
+      new Set(["W1-S1"]),
       oldActivePlan,
     );
     expect(structuralReset.recommendedWorkout?.[0]?.exerciseName).toBe("Squat");
@@ -231,7 +228,6 @@ describe("postProcessCoachingAdvice", () => {
         cycleWeeks: 1,
         sessions: [
           {
-            dayOfWeek: 1,
             weekNumber: 1,
             sessionLabel: "Push",
             focusDescription: "Chest",
@@ -239,7 +235,6 @@ describe("postProcessCoachingAdvice", () => {
           },
           {
             // Collides with dayOfWeek: 1 -> normalized to W1-D2 cleanly
-            dayOfWeek: 1,
             weekNumber: 1,
             sessionLabel: "Pull",
             focusDescription: "Back",
@@ -254,14 +249,12 @@ describe("postProcessCoachingAdvice", () => {
       currentWeekNumber: 1,
       sessions: [
         {
-          dayOfWeek: 1,
           weekNumber: 1,
           sessionLabel: "Push",
           focusDescription: "Chest",
           exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
         },
         {
-          dayOfWeek: 2,
           weekNumber: 1,
           sessionLabel: "Pull",
           focusDescription: "Back",
@@ -270,21 +263,20 @@ describe("postProcessCoachingAdvice", () => {
       ],
     };
 
-    const nextAfterCollisionShift = postProcessCoachingAdvice(
+    const nextAfterSlotShift = postProcessCoachingAdvice(
       collidingPlanAdvice,
       "planning",
       "none",
-      new Set(["W1-D1"]),
+      new Set(["W1-S1"]),
       matchingActivePlan,
     );
-    expect(nextAfterCollisionShift.recommendedWorkout?.[0]?.exerciseName).toBe("Barbell Row");
+    expect(nextAfterSlotShift.recommendedWorkout?.[0]?.exerciseName).toBe("Barbell Row");
 
     const eightSessionWeekAdvice: CoachingAdvice = {
       coachMessage: "Overstuffed week capped cleanly.",
       trainingPlan: {
         cycleWeeks: 9,
         sessions: Array.from({ length: 8 }, (_, idx) => ({
-          dayOfWeek: 1,
           weekNumber: 1,
           sessionLabel: `Day ${idx + 1}`,
           focusDescription: "Full Body",
@@ -295,10 +287,6 @@ describe("postProcessCoachingAdvice", () => {
     const capped = postProcessCoachingAdvice(eightSessionWeekAdvice, "planning", "none");
     expect(capped.recommendedWorkout?.[0]?.exerciseName).toBe("Exercise 1");
     expect(capped.trainingPlan?.sessions).toHaveLength(7);
-    expect(new Set(capped.trainingPlan?.sessions.map((s) => s.dayOfWeek)).size).toBe(7);
-
-    const collidingRestored = postProcessCoachingAdvice(collidingPlanAdvice, "planning", "none");
-    expect(collidingRestored.trainingPlan?.sessions.map((s) => s.dayOfWeek)).toEqual([1, 2]);
   });
 
   it("does not coerce zero duration or zero distance strings into invalid zero targets", () => {
@@ -560,7 +548,6 @@ describe("postProcessCoachingAdvice", () => {
         cycleWeeks: 2,
         sessions: [
           {
-            dayOfWeek: 1,
             weekNumber: 1,
             sessionLabel: "W1",
             focusDescription: "Upper",
@@ -574,7 +561,6 @@ describe("postProcessCoachingAdvice", () => {
             ],
           },
           {
-            dayOfWeek: 1,
             weekNumber: 2,
             sessionLabel: "W2",
             focusDescription: "Upper",
@@ -763,10 +749,9 @@ describe("postProcessCoachingAdvice", () => {
       createdAt: "2026-12-01T00:00:00.000Z",
       cycleWeeks: 2,
       currentWeekNumber: 2,
-      nextUncompletedSessionKey: "W2-D3",
+      nextUncompletedSessionKey: "W2-S1",
       sessions: [
         {
-          dayOfWeek: 3,
           weekNumber: 2,
           sessionLabel: "Einheit 4",
           focusDescription: "Push",
@@ -810,7 +795,6 @@ describe("postProcessCoachingAdvice", () => {
         cycleWeeks: 2,
         sessions: [
           {
-            dayOfWeek: 3,
             weekNumber: 2,
             sessionLabel: "Einheit 4",
             focusDescription: "Push",
@@ -974,10 +958,9 @@ describe("postProcessCoachingAdvice", () => {
       createdAt: "2026-12-01T00:00:00.000Z",
       cycleWeeks: 2,
       currentWeekNumber: 2,
-      nextUncompletedSessionKey: "W2-D1",
+      nextUncompletedSessionKey: "W2-S1",
       sessions: [
         {
-          dayOfWeek: 1,
           weekNumber: 2,
           sessionLabel: "Einheit 4",
           focusDescription: "Push/Pull",
@@ -1120,7 +1103,6 @@ describe("postProcessCoachingAdvice", () => {
           cycleWeeks: 2,
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 1,
               sessionLabel: "Plan A",
               focusDescription: "Build",
@@ -1157,10 +1139,9 @@ describe("postProcessCoachingAdvice", () => {
       createdAt: "2026-12-01T00:00:00.000Z",
       cycleWeeks: 2,
       currentWeekNumber: 2,
-      nextUncompletedSessionKey: "W2-D1",
+      nextUncompletedSessionKey: "W2-S1",
       sessions: [
         {
-          dayOfWeek: 1,
           weekNumber: 2,
           sessionLabel: "Einheit 4",
           focusDescription: "Push",
@@ -1212,7 +1193,6 @@ describe("postProcessCoachingAdvice", () => {
           cycleWeeks: 2,
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 1,
               sessionLabel: "Tag 1",
               focusDescription: "Upper",
@@ -1262,10 +1242,9 @@ describe("postProcessCoachingAdvice", () => {
       createdAt: "2026-12-01T00:00:00.000Z",
       cycleWeeks: 2,
       currentWeekNumber: 2,
-      nextUncompletedSessionKey: "W2-D1",
+      nextUncompletedSessionKey: "W2-S1",
       sessions: [
         {
-          dayOfWeek: 1,
           weekNumber: 2,
           sessionLabel: "Alt A",
           focusDescription: "Push",
@@ -1288,7 +1267,6 @@ describe("postProcessCoachingAdvice", () => {
           cycleWeeks: 2,
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 1,
               sessionLabel: "Neu A",
               focusDescription: "Upper",
@@ -1338,10 +1316,9 @@ describe("postProcessCoachingAdvice", () => {
       createdAt: "2026-12-01T00:00:00.000Z",
       cycleWeeks: 2,
       currentWeekNumber: 2,
-      nextUncompletedSessionKey: "W2-D1",
+      nextUncompletedSessionKey: "W2-S1",
       sessions: [
         {
-          dayOfWeek: 1,
           weekNumber: 2,
           sessionLabel: "Einheit 4",
           focusDescription: "Upper & Carry",
@@ -1466,7 +1443,6 @@ describe("postProcessCoachingAdvice", () => {
       currentWeekNumber: 1,
       sessions: [
         {
-          dayOfWeek: 1,
           weekNumber: 1,
           sessionLabel: "Old W1",
           focusDescription: "Push",
@@ -1475,7 +1451,6 @@ describe("postProcessCoachingAdvice", () => {
           ],
         },
         {
-          dayOfWeek: 3,
           weekNumber: 1,
           sessionLabel: "Old W1B",
           focusDescription: "Pull",
@@ -1493,7 +1468,6 @@ describe("postProcessCoachingAdvice", () => {
           cycleWeeks: 1,
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 1,
               sessionLabel: "Neu S0",
               focusDescription: "Upper A",
@@ -1507,7 +1481,6 @@ describe("postProcessCoachingAdvice", () => {
               ],
             },
             {
-              dayOfWeek: 3,
               weekNumber: 1,
               sessionLabel: "Neu S1",
               focusDescription: "Upper B",
@@ -1534,7 +1507,7 @@ describe("postProcessCoachingAdvice", () => {
       },
       "planning",
       "active",
-      new Set(["W1-D1"]),
+      new Set(["W1-S1"]),
       oldActivePlan,
       { e1rm: {} },
     );
@@ -1555,7 +1528,6 @@ describe("postProcessCoachingAdvice", () => {
       currentWeekNumber: 1,
       sessions: [
         {
-          dayOfWeek: 1,
           weekNumber: 1,
           sessionLabel: "S0",
           focusDescription: "Upper A",
@@ -1569,7 +1541,6 @@ describe("postProcessCoachingAdvice", () => {
           ],
         },
         {
-          dayOfWeek: 3,
           weekNumber: 1,
           sessionLabel: "S1",
           focusDescription: "Upper B",
@@ -1610,7 +1581,7 @@ describe("postProcessCoachingAdvice", () => {
       },
       "planning",
       "active",
-      new Set(["W1-D1", "W1-D3"]),
+      new Set(["W1-S1", "W1-S2"]),
       activePlan,
       { e1rm: {} },
     );
@@ -1770,7 +1741,6 @@ describe("postProcessCoachingAdvice", () => {
           cycleWeeks: 2,
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 1,
               sessionLabel: "Pull A",
               focusDescription: "Back",
@@ -1814,10 +1784,9 @@ describe("postProcessCoachingAdvice", () => {
       createdAt: "2026-12-01T00:00:00.000Z",
       cycleWeeks: 2,
       currentWeekNumber: 2,
-      nextUncompletedSessionKey: "W2-D1",
+      nextUncompletedSessionKey: "W2-S1",
       sessions: [
         {
-          dayOfWeek: 1,
           weekNumber: 2,
           sessionLabel: "Arms",
           focusDescription: "Push",
@@ -1840,7 +1809,6 @@ describe("postProcessCoachingAdvice", () => {
           cycleWeeks: 2,
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 2,
               sessionLabel: "Arms",
               focusDescription: "Push",
@@ -1901,7 +1869,6 @@ describe("postProcessCoachingAdvice", () => {
           cycleWeeks: 2,
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 2,
               sessionLabel: "Arms",
               focusDescription: "Push",
@@ -1937,10 +1904,9 @@ describe("postProcessCoachingAdvice", () => {
       createdAt: "2026-12-01T00:00:00.000Z",
       cycleWeeks: 1,
       currentWeekNumber: 1,
-      nextUncompletedSessionKey: "W1-D1",
+      nextUncompletedSessionKey: "W1-S1",
       sessions: [
         {
-          dayOfWeek: 1,
           weekNumber: 1,
           sessionLabel: "Upper",
           focusDescription: "Push",
@@ -1968,5 +1934,84 @@ describe("postProcessCoachingAdvice", () => {
     );
     expect(omittedBwPlusWeight.deloadAdjusted).toBe(true);
     expect(omittedBwPlusWeight.recommendedWorkout?.[0]?.targetWeight).toBe("BW + 17.5kg");
+  });
+
+  it("guards recordPlanLookups against falling back to W1-S1 during off_plan sessions and matches W{w}-S{n} keys", () => {
+    const activePlan: CoachActionRequestDto["activePlan"] = {
+      createdAt: "2026-12-01T00:00:00.000Z",
+      cycleWeeks: 1,
+      currentWeekNumber: 1,
+      sessions: [
+        {
+          id: "W1-S1",
+          weekNumber: 1,
+          sessionLabel: "Push",
+          focusDescription: "Chest",
+          exercises: [
+            { exerciseName: "Bench Press", targetSets: 5, targetReps: "8", targetWeight: "100kg" },
+          ],
+        },
+        {
+          id: "W1-S2",
+          weekNumber: 1,
+          sessionLabel: "Pull",
+          focusDescription: "Back",
+          exercises: [
+            { exerciseName: "Barbell Row", targetSets: 3, targetReps: "8", targetWeight: "80kg" },
+          ],
+        },
+      ],
+    };
+
+    // During off_plan in active deload, an ad-hoc Bench Press with 2 sets must NOT be forced to W1-S1's 5->3 deload sets
+    const offPlanDeload = postProcessCoachingAdvice(
+      {
+        coachMessage: "Freies Deload-Workout.",
+        recommendedWorkout: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetReps: "8",
+            targetWeight: "90kg",
+            targetRpe: 6.5,
+          },
+        ],
+      },
+      "planning",
+      "active",
+      new Set(),
+      activePlan,
+      { e1rm: {}, sessionSelection: "off_plan" },
+    );
+    expect(offPlanDeload.recommendedWorkout?.[0]?.targetSets).toBe(2);
+
+    // Dual-key backfill matches W1-S1 in completedSessionKeys and picks W1-S2
+    const backfilled = postProcessCoachingAdvice(
+      {
+        coachMessage: "Updated plan",
+        trainingPlan: {
+          cycleWeeks: 1,
+          sessions: [
+            {
+              weekNumber: 1,
+              sessionLabel: "Push",
+              focusDescription: "Chest",
+              exercises: [{ exerciseName: "Bench Press", targetSets: 5, targetReps: "8" }],
+            },
+            {
+              weekNumber: 1,
+              sessionLabel: "Pull",
+              focusDescription: "Back",
+              exercises: [{ exerciseName: "Barbell Row", targetSets: 3, targetReps: "8" }],
+            },
+          ],
+        },
+      },
+      "planning",
+      "none",
+      new Set(["W1-S1"]),
+      activePlan,
+    );
+    expect(backfilled.recommendedWorkout?.[0]?.exerciseName).toBe("Barbell Row");
   });
 });

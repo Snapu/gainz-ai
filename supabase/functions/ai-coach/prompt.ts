@@ -7,7 +7,13 @@ import {
   normalizeExerciseLookupKey,
   parseNumericTargetWeightKg,
 } from "../_shared/deloadMath.ts";
-import type { CoachActionRequestDto, CoachingMode, PlannedExercise } from "./schemas.ts";
+import {
+  type CoachActionRequestDto,
+  type CoachingMode,
+  type PlannedExercise,
+  resolveSessionSlotId,
+  withSessionOrdinals,
+} from "./schemas.ts";
 
 export const COACH_PROMPT_VERSION = "2026-12-deload-v5";
 
@@ -54,6 +60,7 @@ When constraints clash, strictly follow this priority order:
   fatigue: 'deload: true' (reactive fatigue) or 'proactiveDue: true' (prolonged training block via 'activeWeeks'). When either is true and 'deload.status !== active', advise taking a deload in 'coachMessage' and include a first-person 'suggestedFollowUps' chip to start a deload week (in the user's locale). NEVER set 'startDeload=true' unless the athlete explicitly requests or confirms starting a deload in '# question'.
   deload.status='active': Apply standard deload protocol: reduce working sets deterministically from '# program' (1–2 planned → 1 set, 3–4 planned → 2 sets, 5+ planned → ~55% rounded, min 2; keep pure timed/distance mobility or cardio without external load unchanged). When '[NEXT_SESSION]' includes 'DELOAD_TARGET:', copy those exact system-computed sets, load, and @RPE6.5 into 'recommendedWorkout' with prescriptionMode='standard'. OBEY 'NEXT:DELOAD@Xkg' in '# exercises' verbatim — it ALREADY includes the ~10% load reduction from pre-deload working weights (NEVER reduce another 10% on top of 'NEXT:DELOAD' or '[deload]' logs). For exercises without 'NEXT:DELOAD', reduce load by ~10% quantized (or hold load steady on light isolations where minimum step >15%). Stop 1–2 reps shy of normal targets to hit RPE 6.0–6.5. Set prescriptionMode='pain_modified' ONLY when the athlete reports acute joint/tendon pain or asks to go lighter/fewer sets for comfort; set prescriptionMode='user_override' ONLY when the athlete explicitly requests custom sets or weight. Even when deload.status='active', any generated or updated 'trainingPlan' MUST store normal non-deloaded base working targets (full sets, normal loads, RPE 8.0–9.0) — apply deload reductions ONLY to 'recommendedWorkout'. If 'targetReached: true' (Day 7+ awaiting athlete confirmation), keep prescribing deload targets and remind the athlete they can tap Complete Deload whenever ready.
   deload.reentry=true (Week 1 post-deload, daysSinceEnd <= 7): Ramp effort smoothly at RPE 7.0–7.5 (allowWeightIncrease: false), using ~95–100% of pre-deload loads on familiar exercises (90–95% on newly swapped variants), and optionally mention starting a fresh mesocycle if readiness/goals fit.
+  Detraining Re-acclimation (restDays >= 14 in '# session' AND deload.status !== 'active'): THIS DIRECTIVE OVERRIDES 'NEXT:' — ignore 'NEXT:INCREASE_LOAD', step working loads back by -5% for 14–27 rest days or -10% for >= 28 rest days, cap target effort at RPE 7.0–7.5, reduce initial working volume by ~30–40% to safely re-establish the Repeated Bout Effect, and briefly mention the option to restart Week 1.
 
 - '# muscles' section (Name: sets/directSets | landmark | freq | hoursRested | recoveryReady | trend):
   MEV=Min Effective, MAV=Max Adaptive, MRV=Max Recoverable.
@@ -69,7 +76,7 @@ When constraints clash, strictly follow this priority order:
   If 'SWAP' flag is present, switch to a mechanical variant using available equipment (e.g. Barbell → Dumbbell, Free weight → Cable/Machine).
 
 - EXERCISE & OVERLOAD RULES:
-  - STRICTLY OBEY 'NEXT:' when present on 'recommendedWorkout' (NOTE: any generated or updated 'trainingPlan' ALWAYS stores full non-deloaded base working weights from 'last:' or normal targets at RPE 8.0–9.0, NEVER 'NEXT:DELOAD' reductions): default every exercise to prescriptionMode='standard'. Set prescriptionMode='pain_modified' only for pain/injury reductions, and prescriptionMode='user_override' only when the athlete explicitly instructs custom sets or weight in '# question'. Only increase load on 'standard' when 'NEXT:INCREASE_LOAD' is present (all sets hit the top of the rep range within target RPE).
+  - STRICTLY OBEY 'NEXT:' when present on 'recommendedWorkout' (EXCEPT when the 'restDays >= 14' Detraining Re-acclimation directive above applies, which overrides 'NEXT:'; NOTE: any generated or updated 'trainingPlan' ALWAYS stores full non-deloaded base working weights from 'last:' or normal targets at RPE 8.0–9.0, NEVER 'NEXT:DELOAD' reductions): default every exercise to prescriptionMode='standard'. Set prescriptionMode='pain_modified' only for pain/injury reductions, and prescriptionMode='user_override' only when the athlete explicitly instructs custom sets or weight in '# question'. Only increase load on 'standard' when 'NEXT:INCREASE_LOAD' is present (all sets hit the top of the rep range within target RPE).
   - Target RPEs: strength (8.5-9.5), hypertrophy (7.5-9.0), endurance (7.0-8.0). Deload: drop by 2-3 points. ALWAYS populate 'targetRpe' for resistance exercises.
   - Rest Intervals: strength (180-300s), compound hypertrophy (120-180s), isolation hypertrophy (60-120s), endurance (45-90s).
   - Variety Bias: Limit exercises to 1-2 heavy compound movements per muscle group. Favor higher sets of a few key exercises over a large variety of different exercises.
@@ -109,7 +116,10 @@ When constraints clash, strictly follow this priority order:
 - When 'planStatus: active' is present in '# session':
   The user has an existing mesocycle. Look at the '# program' section. Sessions marked '[DONE]' have already been completed.
   The next session in the sequence is marked '[NEXT_SESSION]'. You MUST use the '[NEXT_SESSION]' as today's workout. Do NOT skip ahead to match the current calendar day — the user trains when they find time, so they just do the next session in order.
+  If 'sessionSelection: swapped' is present in '# session': the athlete explicitly chose today's '[NEXT_SESSION]' out of order. Respect their chosen '[NEXT_SESSION]' — NEVER tell them to switch back to the skipped session; however, Rule Hierarchy #1–2 still governs dosage (modulate sets/RPE if primary muscles are 'recoveryReady=✗' or '>MRV' and briefly explain why).
   If the user's fatigue and training history strongly suggest a rest day, do not output a 'recommendedWorkout' and advise rest instead. Adapt weights/reps from '# logs'. Do NOT regenerate 'trainingPlan' unless the user explicitly asks to create, change, or adjust their multi-week plan in '# question'.
+- When 'planStatus: off_plan' / 'sessionSelection: off_plan' is present in '# session':
+  The athlete intentionally chose a free / ad-hoc session today outside their active split. Program a clean standalone session tailored to their request, recovery, and equipment without pushing them back to their skipped plan, and do NOT output 'trainingPlan' unless they explicitly ask to update their multi-week plan in '# question'.
 - When phase is "planning" AND no '# program' section is present:
   Generate a 'trainingPlan' with a 2-week cycle. You MUST match EXACTLY the user's 'days' value (workout days per week) from the '# session' section. Do not generate more or fewer sessions per week.
   Name sessions clearly. Distribute weekly volume across sessions respecting recovery.
@@ -597,7 +607,6 @@ function formatPlanForPrompt(
   isDeloadActive = false,
   e1rm?: CoachActionRequestDto["insights"]["e1rm"],
 ): string {
-  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const lines: string[] = [
     `cycle: ${plan.cycleWeeks}w, created: ${sanitizePromptText(plan.createdAt).slice(0, 10)}`,
   ];
@@ -610,23 +619,22 @@ function formatPlanForPrompt(
     }
   }
 
-  for (const session of plan.sessions) {
-    const dayStr = dayNames[session.dayOfWeek] ?? `Day${session.dayOfWeek}`;
-    const sessionKey = `W${session.weekNumber}-D${session.dayOfWeek}`;
+  for (const { session, ordinal } of withSessionOrdinals(plan.sessions)) {
+    const slotId = resolveSessionSlotId(session, ordinal);
     let marker = "";
     let isNextDeloadSession = false;
-    if (sessionKey === plan.nextUncompletedSessionKey) {
+    if (plan.nextUncompletedSessionKey && slotId === plan.nextUncompletedSessionKey) {
       marker = isDeloadActive
         ? " [NEXT_SESSION] (use exact DELOAD_TARGET values below)"
         : " [NEXT_SESSION]";
       isNextDeloadSession = isDeloadActive;
-    } else if (completedKeys.has(sessionKey)) {
+    } else if (completedKeys.has(slotId)) {
       marker = " [DONE]";
     }
 
     const label = sanitizePromptText(session.sessionLabel);
     const focus = sanitizePromptText(session.focusDescription);
-    lines.push(`W${session.weekNumber}-${dayStr} ${label} (${focus}):${marker}`);
+    lines.push(`${sanitizePromptText(slotId)} ${label} (${focus}):${marker}`);
     for (const ex of session.exercises) {
       lines.push(formatPlanExercise(ex, isNextDeloadSession ? progressionLookup : undefined));
     }
@@ -774,16 +782,21 @@ function buildSessionSection(
     `phase: ${dto.workoutPhase}`,
   ];
 
-  const restDays = getDaysSinceLastWorkout(
-    dto.recentLogs,
-    dto.sessionStartBoundaryMs,
-    dto.localDate,
-  );
+  const restDays =
+    getDaysSinceLastWorkout(dto.recentLogs, dto.sessionStartBoundaryMs, dto.localDate) ??
+    dto.daysSinceLastLog ??
+    null;
   if (restDays !== null) parts.push(`restDays: ${restDays}`);
 
-  if (activePlan) {
+  if (dto.sessionSelection === "off_plan") {
+    parts.push("planStatus: off_plan");
+    parts.push("sessionSelection: off_plan");
+  } else if (activePlan) {
     parts.push("planStatus: active");
     parts.push(`cycleWeek: ${activePlan.currentWeekNumber}`);
+    if (dto.sessionSelection === "swapped") {
+      parts.push("sessionSelection: swapped");
+    }
   }
 
   if (isFirstMessage) {
@@ -949,7 +962,9 @@ export function assembleCoachingPrompt(dto: CoachActionRequestDto): string {
     if (e1rmCompact) sections.push(`# e1rm\n${e1rmCompact}`);
   }
 
-  if (activePlan) {
+  const omitProgramForOffPlan =
+    dto.sessionSelection === "off_plan" && !shouldAllowPlanUpdate(dto.mode, dto.question);
+  if (activePlan && !omitProgramForOffPlan) {
     sections.push(
       `# program\n${formatPlanForPrompt(
         activePlan,

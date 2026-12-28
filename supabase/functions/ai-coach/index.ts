@@ -178,6 +178,7 @@ async function executeCoachAction(
       e1rm: dto.insights.e1rm,
       question: dto.question,
       isInPostDeloadReentry: dto.insights.isInPostDeloadReentry,
+      sessionSelection: dto.sessionSelection,
       overridesOut: guardrailOverrides,
     },
   );

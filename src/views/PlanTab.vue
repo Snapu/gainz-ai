@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { Calendar as CalendarIcon, CheckCircle2, Copy, RotateCw, X } from "@lucide/vue";
+import {
+  ArrowRight,
+  Calendar as CalendarIcon,
+  Check,
+  CheckCircle2,
+  Copy,
+  RotateCcw,
+  RotateCw,
+  X,
+} from "@lucide/vue";
 import {
   computed,
   nextTick,
@@ -37,7 +46,13 @@ const {
   isRegenerating,
   activePlan,
   activeSessionIndex,
+  isSwappedSession,
+  isOffPlanMode,
+  isReadOnlyBasePreview,
   displayedSessions,
+  trainSessionToday,
+  markSessionDone,
+  reopenSession,
   showStarterBadge,
   starterRemainingCount,
   starterLimitCount,
@@ -359,8 +374,8 @@ watch(
             
             <div class="flex flex-col gap-4 w-full">
               <UiCard
-                v-for="({ session, displayState }, sIdx) in displayedSessions"
-                :key="`${session.weekNumber}-${session.dayOfWeek}-${sIdx}`"
+                v-for="({ session, displayState, canMutate }, sIdx) in displayedSessions"
+                :key="session.id"
                 :data-session-index="sIdx"
                 data-testid="plan-session-card"
                 class="p-0 transition-all overflow-hidden"
@@ -408,7 +423,11 @@ watch(
                           {{ t("deload.badge") }}
                         </UiBadge>
                         <UiBadge variant="info">
-                          {{ t("plan.upNext") }}
+                          {{
+                            isSwappedSession && !isOffPlanMode && !isReadOnlyBasePreview
+                              ? t("plan.todayActive")
+                              : t("plan.upNext")
+                          }}
                         </UiBadge>
                       </template>
                       <UiBadge
@@ -426,6 +445,52 @@ watch(
                   
                   <!-- Exercise List matching CoachTab layout -->
                   <WorkoutExerciseList :exercises="session.exercises" show-rest />
+                </div>
+
+                <!-- Card Footer Actions (delegated to domain ProjectedPlanSession.canMutate) -->
+                <div
+                  v-if="canMutate"
+                  class="px-4 py-2.5 border-t border-white/5 flex items-center justify-between gap-2"
+                >
+                  <template
+                    v-if="displayState === 'base_done' || displayState === 'deload_done'"
+                  >
+                    <span />
+                    <UiButton
+                      variant="ghost"
+                      size="xs"
+                      :data-testid="`plan-reopen-${session.id}`"
+                      class="text-muted-foreground active:scale-95"
+                      @click="reopenSession(session.id)"
+                    >
+                      <RotateCcw class="w-3.5 h-3.5 mr-1" />
+                      {{ t("plan.reopen") }}
+                    </UiButton>
+                  </template>
+                  <template v-else>
+                    <UiButton
+                      v-if="displayState !== 'up_next' || isOffPlanMode"
+                      variant="secondary"
+                      size="xs"
+                      :data-testid="`plan-train-today-${session.id}`"
+                      class="active:scale-95"
+                      @click="trainSessionToday(session.id)"
+                    >
+                      {{ t("plan.trainToday") }}
+                      <ArrowRight class="w-3.5 h-3.5 ml-1" />
+                    </UiButton>
+                    <span v-else />
+                    <UiButton
+                      variant="ghost"
+                      size="xs"
+                      :data-testid="`plan-mark-done-${session.id}`"
+                      class="text-muted-foreground active:scale-95"
+                      @click="markSessionDone(session.id)"
+                    >
+                      <Check class="w-3.5 h-3.5 mr-1" />
+                      {{ t("plan.markDone") }}
+                    </UiButton>
+                  </template>
                 </div>
               </UiCard>
             </div>

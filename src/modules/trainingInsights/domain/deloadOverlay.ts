@@ -14,7 +14,7 @@ import {
 } from "./exerciseMuscleMap";
 import { resolveLatestWorkingLoadFromLogs } from "./progression";
 
-export { computeDeloadTargetSets };
+export { computeDeloadTargetSets, isPureCardioOrTimedExercise };
 
 export interface DeloadOverlayExerciseShape {
   exerciseName: string;

@@ -3,7 +3,6 @@ import { errAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 import type { Entitlement } from "@/modules/billing/domain";
 import { parseEntitlement } from "@/modules/billing/infrastructure";
-import { resolveDeloadPhaseContextFromRanges } from "@/modules/deload/domain";
 import { createExerciseMuscleMapRepository } from "@/modules/platform/infrastructure";
 import { normalizeEquipmentList } from "@/modules/profile/domain";
 import {
@@ -16,7 +15,6 @@ import {
   classifyExercise,
   computeNonE1rmExerciseProgression,
   computeProgressionPrescription,
-  type DeloadExcludeRange,
   getMuscleActivation,
   isWeightedExerciseLog,
   type MuscleActivation,
@@ -35,12 +33,13 @@ import {
   type CoachingMode,
   extractPriorPrescriptions,
   extractUserQuestion,
+  type PlannedSession,
   type RecoverCoachingAdviceError,
   type RecoverCoachingAdviceResult,
   resolveCoachingIntent,
-  resolveTrainingPhaseSnapshot,
+  type SessionSelectionMode,
   sanitizeSuggestedFollowUps,
-  TrainingPlan,
+  type TrainingPlan,
 } from "../domain";
 import { AiEdgeHttpError, postAiCoachStream, postAiEdgeFunction } from "./aiEdgeClient";
 import { LocalStorageMessageRepository } from "./LocalStorageMessageRepository";
@@ -81,7 +80,6 @@ const coachAdviceSchema = z.object({
       cycleWeeks: z.number().int().min(1),
       sessions: z.array(
         z.object({
-          dayOfWeek: z.number().int().min(0).max(6),
           weekNumber: z.number().int().min(1),
           sessionLabel: z.string(),
           focusDescription: z.string(),
@@ -124,6 +122,8 @@ export type CoachActionRequestDto = {
   workoutPhase: WorkoutPhase;
   workoutStatus: string;
   sessionStartBoundaryMs: number;
+  sessionSelection?: SessionSelectionMode;
+  daysSinceLastLog?: number;
   question?: string;
   userProfile: {
     age?: number;
@@ -229,7 +229,7 @@ export type CoachActionRequestDto = {
     currentWeekNumber: number;
     nextUncompletedSessionKey?: string;
     sessions: Array<{
-      dayOfWeek: number;
+      id: string;
       weekNumber: number;
       sessionLabel: string;
       focusDescription: string;
@@ -682,39 +682,39 @@ function mapPlannedExerciseDto(
 
 function mapActivePlanDto(
   plan: TrainingPlan | undefined,
-  completedSessionKeys: string[],
-  now: Date,
-  excludeRanges: readonly DeloadExcludeRange[] | undefined,
+  completedSessionIds: ReadonlySet<string>,
   isDeloadActive: boolean,
-  precomputedNextSession?: { weekNumber: number; dayOfWeek: number },
+  sessionSelection: SessionSelectionMode,
+  precomputedNextSession?: PlannedSession,
+  precomputedWeekNumber?: number,
 ): CoachActionRequestDto["activePlan"] {
   if (!plan) return null;
   const nextSession =
-    precomputedNextSession ??
-    plan.getNextSession(new Set(completedSessionKeys), {
-      wrapWhenCompleted: isDeloadActive,
-    });
+    sessionSelection === "off_plan"
+      ? undefined
+      : (precomputedNextSession ??
+        plan.getNextSession(completedSessionIds, {
+          wrapWhenCompleted: isDeloadActive,
+        }));
+  const rawWeek =
+    precomputedWeekNumber ?? plan.getCurrentWeekNumber(completedSessionIds, nextSession);
   return compactObject({
     createdAt: plan.createdAt.slice(0, 40),
     cycleWeeks: clampOptionalInt(plan.cycleWeeks, 1, 4) ?? 2,
-    currentWeekNumber: clampOptionalInt(plan.getCurrentWeekNumber(now, excludeRanges), 1, 4) ?? 1,
-    nextUncompletedSessionKey: nextSession
-      ? TrainingPlan.sessionKey(nextSession.weekNumber, nextSession.dayOfWeek)
-      : undefined,
+    currentWeekNumber: clampOptionalInt(rawWeek, 1, 4) ?? 1,
+    nextUncompletedSessionKey: nextSession ? nextSession.id.slice(0, 20) : undefined,
     sessions: plan.sessions.slice(0, 28).map((sessionItem) => {
-      const normalizedDay = Number.isFinite(sessionItem.dayOfWeek)
-        ? ((Math.round(sessionItem.dayOfWeek) % 7) + 7) % 7
-        : 0;
-      return {
-        dayOfWeek: normalizedDay,
-        weekNumber: clampOptionalInt(sessionItem.weekNumber, 1, 4) ?? 1,
+      const weekNumber = clampOptionalInt(sessionItem.weekNumber, 1, 4) ?? 1;
+      return compactObject({
+        id: sessionItem.id.trim().slice(0, 20),
+        weekNumber,
         sessionLabel: sessionItem.sessionLabel.trim().slice(0, 120),
         focusDescription: sessionItem.focusDescription.trim().slice(0, 200),
         exercises: sessionItem.exercises
           .slice(0, 30)
           .map(mapPlannedExerciseDto)
           .filter((ex): ex is NonNullable<typeof ex> => ex !== null),
-      };
+      });
     }),
   });
 }
@@ -730,30 +730,18 @@ export function buildCoachActionRequestDto(
   now: Date = new Date(),
 ): CoachActionRequestDto {
   const muscleMap = learnedMuscleMap ?? getLearnedMuscleMap(createExerciseMuscleMapRepository());
-  const excludeRanges = options.phaseSnapshot?.deload.excludeRanges ?? options.deloadExcludeRanges;
-  const phaseSnapshot =
-    options.phaseSnapshot ??
-    resolveTrainingPhaseSnapshot({
-      plan: options.activePlan instanceof TrainingPlan ? options.activePlan : null,
-      baseCompletedSessions: options.completedSessionKeys ?? new Set<string>(),
-      deloadContext: resolveDeloadPhaseContextFromRanges(
-        options.insights.deloadStatus,
-        excludeRanges,
-        now,
-        options.insights.isInPostDeloadReentry,
-      ),
-      logs: options.exerciseLogs,
-      learnedMuscleMap: muscleMap,
-    });
+  const { phaseSnapshot } = options;
   const { currentSession: session, sessionStartBoundaryMs, progressionBoundaryMs } = phaseSnapshot;
   const intent = resolveCoachingIntent({
     requestedMode: options.mode,
     activePlan: options.activePlan,
   });
-  const completedSessionKeys =
+  const completedSessionIdSet =
     intent.effectiveMode === "planning"
-      ? []
-      : Array.from(phaseSnapshot.effectiveCompletedSessions).slice(0, 28);
+      ? new Set<string>()
+      : phaseSnapshot.effectiveCompletedSessions;
+  const completedSessionKeys =
+    intent.effectiveMode === "planning" ? [] : Array.from(completedSessionIdSet).slice(0, 28);
 
   const localDate = isoDateString(now);
   const latestLogTimestampMsByExercise = collectLatestLogTimestampMsByExercise(
@@ -764,7 +752,7 @@ export function buildCoachActionRequestDto(
     options.priorPrescriptions ??
     extractPriorPrescriptions(
       new LocalStorageMessageRepository().loadAllSessions().unwrapOr({}),
-      localDate,
+      phaseSnapshot.currentTrainingDay,
       intent.activePlanForPrompt,
       latestLogTimestampMsByExercise,
       phaseSnapshot.deload.allDeloadWindows,
@@ -781,6 +769,11 @@ export function buildCoachActionRequestDto(
     workoutPhase: session?.phase ?? "planning",
     workoutStatus: deriveWorkoutStatus(session),
     sessionStartBoundaryMs,
+    sessionSelection: phaseSnapshot.sessionSelection,
+    daysSinceLastLog:
+      phaseSnapshot.daysSinceLastLog != null
+        ? clampOptionalInt(phaseSnapshot.daysSinceLastLog, 0, 3650)
+        : undefined,
     question: options.question?.slice(0, 2000),
     userProfile: mapUserProfileDto(options.userProfile),
     insights: mapInsightsDto(
@@ -805,11 +798,15 @@ export function buildCoachActionRequestDto(
       : undefined,
     activePlan: mapActivePlanDto(
       intent.activePlanForPrompt,
-      completedSessionKeys,
-      now,
-      excludeRanges,
+      completedSessionIdSet,
       phaseSnapshot.deload.isActive,
-      intent.effectiveMode === "planning" ? undefined : phaseSnapshot.nextSession,
+      phaseSnapshot.sessionSelection,
+      intent.effectiveMode === "planning" ? undefined : phaseSnapshot.todayTargetSession,
+      intent.effectiveMode === "planning"
+        ? 1
+        : phaseSnapshot.basePlan
+          ? phaseSnapshot.currentWeekNumber
+          : undefined,
     ),
     completedSessionKeys,
   });

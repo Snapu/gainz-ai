@@ -50,7 +50,6 @@ describe("useHomeWorkoutViewModel", () => {
       TrainingPlan.create("2026-10-29T00:00:00.000Z", 2, [
         {
           weekNumber: 1,
-          dayOfWeek: new Date().getDay(),
           sessionLabel: "Leg Day",
           focusDescription: "Quads & Glutes",
           exercises: [
@@ -85,6 +84,7 @@ describe("useHomeWorkoutViewModel", () => {
       timestamp: new Date().toISOString(),
       sessionId: chatStore.currentSessionId,
       logsCount: 0,
+      workoutContext: { trainingDay: chatStore.currentSessionId },
     });
 
     expect(vm.isCoachRestDay.value).toBe(true);
@@ -94,15 +94,11 @@ describe("useHomeWorkoutViewModel", () => {
   it("evaluates isRestDay as false when coach prescribes a workout on a scheduled plan off-day", () => {
     const planStore = useTrainingPlanStore();
     const chatStore = useCoachChatStore();
-    const currentDay = new Date().getDay();
-    // Schedule plan session on a different day so today has no planDerivedWorkout
-    const otherDay = (currentDay + 2) % 7;
 
     planStore.setPlan(
       TrainingPlan.create(new Date().toISOString(), 1, [
         {
           weekNumber: 1,
-          dayOfWeek: otherDay,
           sessionLabel: "Leg Day",
           focusDescription: "Quads",
           exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5", restSeconds: 180 }],
@@ -133,13 +129,11 @@ describe("useHomeWorkoutViewModel", () => {
   it("computes isWorkoutComplete when all exercises reach their target sets", () => {
     const planStore = useTrainingPlanStore();
     const logsStore = useExerciseLogsStore();
-    const currentDay = new Date().getDay();
 
     planStore.setPlan(
       TrainingPlan.create(new Date().toISOString(), 1, [
         {
           weekNumber: 1,
-          dayOfWeek: currentDay,
           sessionLabel: "Upper Body",
           focusDescription: "Chest",
           exercises: [
@@ -496,13 +490,11 @@ describe("useHomeWorkoutViewModel", () => {
       const { nextTick } = await import("vue");
       const planStore = useTrainingPlanStore();
       const logsStore = useExerciseLogsStore();
-      const currentDay = new Date().getDay();
 
       planStore.setPlan(
         TrainingPlan.create(new Date().toISOString(), 1, [
           {
             weekNumber: 1,
-            dayOfWeek: currentDay,
             sessionLabel: "Upper Body Superset",
             focusDescription: "Chest & Back",
             exercises: [
@@ -579,77 +571,74 @@ describe("useHomeWorkoutViewModel", () => {
   describe("sequential plan workout & stale coach message protection", () => {
     it("derives Today's Workout from the next uncompleted session (UP NEXT) rather than today's calendar weekday", () => {
       const planStore = useTrainingPlanStore();
-      const currentDay = new Date().getDay();
-      const otherDay = (currentDay + 2) % 7;
 
-      // Session A is scheduled on today's weekday (currentDay), Session C is on another day (otherDay).
       // Session A is already completed! So UP NEXT in the plan is Session C.
       planStore.setPlan(
         TrainingPlan.create(new Date().toISOString(), 1, [
           {
             weekNumber: 1,
-            dayOfWeek: currentDay,
             sessionLabel: "Einheit A",
             focusDescription: "Chest",
             exercises: [{ exerciseName: "Incline DB Press", targetSets: 3, targetReps: "8" }],
           },
           {
             weekNumber: 1,
-            dayOfWeek: otherDay,
             sessionLabel: "Einheit C",
             focusDescription: "Bench & Row",
             exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "6-8" }],
           },
         ]),
       );
-      planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, currentDay)]));
+      const firstSession = planStore.activePlan?.sessions[0];
+      if (!firstSession) throw new Error("Expected firstSession");
+      planStore.setCompletedSessions([
+        {
+          sessionId: firstSession.id,
+          completedTrainingDay: "1970-01-01",
+          completedAt: "1970-01-01T10:00:00.000Z",
+          source: "auto",
+        },
+      ]);
 
       const vm = useHomeWorkoutViewModel();
       expect(vm.isRestDay.value).toBe(false);
       expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.exerciseName).toBe("Bench Press");
     });
 
-    it("ignores a stale automated coach message whose workout matches a previously completed session instead of UP NEXT", () => {
+    it("ignores a coach message whose workoutContext targets a previously completed session instead of UP NEXT", () => {
       const planStore = useTrainingPlanStore();
       const chatStore = useCoachChatStore();
 
-      planStore.setPlan(
-        TrainingPlan.create("2026-11-01T08:00:00.000Z", 1, [
-          {
-            weekNumber: 1,
-            dayOfWeek: 1,
-            sessionLabel: "Einheit A",
-            focusDescription: "Incline & Pull-ups",
-            exercises: [
-              { exerciseName: "Schrägbankdrücken Kurzhanteln", targetSets: 3, targetReps: "6-8" },
-              { exerciseName: "Klimmzüge", targetSets: 3, targetReps: "6-8" },
-            ],
-          },
-          {
-            weekNumber: 1,
-            dayOfWeek: 5,
-            sessionLabel: "Einheit C",
-            focusDescription: "Bench & Row",
-            exercises: [
-              { exerciseName: "Bankdrücken", targetSets: 3, targetReps: "6-8" },
-              { exerciseName: "Seated Cable Row", targetSets: 3, targetReps: "8-10" },
-            ],
-          },
-        ]),
-      );
-      // Einheit A was completed earlier in the week
-      planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+      const plan = TrainingPlan.create("2026-11-01T08:00:00.000Z", 1, [
+        {
+          weekNumber: 1,
+          sessionLabel: "Einheit A",
+          focusDescription: "Incline & Pull-ups",
+          exercises: [
+            { exerciseName: "Schrägbankdrücken Kurzhanteln", targetSets: 3, targetReps: "6-8" },
+            { exerciseName: "Klimmzüge", targetSets: 3, targetReps: "6-8" },
+          ],
+        },
+        {
+          weekNumber: 1,
+          sessionLabel: "Einheit C",
+          focusDescription: "Bench & Row",
+          exercises: [
+            { exerciseName: "Bankdrücken", targetSets: 3, targetReps: "6-8" },
+            { exerciseName: "Seated Cable Row", targetSets: 3, targetReps: "8-10" },
+          ],
+        },
+      ]);
+      planStore.setPlan(plan);
+      planStore.setCompletedSessions([
+        {
+          sessionId: "W1-S1",
+          completedTrainingDay: "1970-01-01",
+          completedAt: "1970-01-01T10:00:00.000Z",
+          source: "auto",
+        },
+      ]);
 
-      // Simulate an automated request message (no user question) followed by a coach message
-      // that prescribed Einheit A due to the startup race condition
-      chatStore.addMessage({
-        id: "user-auto",
-        role: "user",
-        content: "# session\ndate: 2026-11-06 08:29\nstatus: Not started\nphase: planning",
-        timestamp: new Date().toISOString(),
-        sessionId: chatStore.currentSessionId,
-        logsCount: 0,
-      });
       chatStore.addMessage({
         id: "coach-stale",
         role: "coach",
@@ -663,22 +652,26 @@ describe("useHomeWorkoutViewModel", () => {
         timestamp: new Date().toISOString(),
         sessionId: chatStore.currentSessionId,
         logsCount: 0,
+        workoutContext: {
+          trainingDay: chatStore.currentSessionId,
+          planCreatedAt: plan.createdAt,
+          sessionId: "W1-S1",
+        },
       });
 
       const vm = useHomeWorkoutViewModel();
-      // Should fall back to UP NEXT (Einheit C: Bankdrücken) instead of showing stale Einheit A
       expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.exerciseName).toBe("Bankdrücken");
     });
 
-    it("keeps today's session active when satisfied today via substituted exercises (muscle-volume fallback)", () => {
+    it("keeps today's auto-completed session pinned for the rest of today", () => {
       const planStore = useTrainingPlanStore();
       const logsStore = useExerciseLogsStore();
+      const chatStore = useCoachChatStore();
 
       planStore.setPlan(
         TrainingPlan.create("2026-11-01T08:00:00.000Z", 1, [
           {
             weekNumber: 1,
-            dayOfWeek: 1,
             sessionLabel: "Einheit A",
             focusDescription: "Chest & Back",
             exercises: [
@@ -688,7 +681,6 @@ describe("useHomeWorkoutViewModel", () => {
           },
           {
             weekNumber: 1,
-            dayOfWeek: 3,
             sessionLabel: "Einheit B",
             focusDescription: "Legs",
             exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
@@ -696,16 +688,21 @@ describe("useHomeWorkoutViewModel", () => {
         ]),
       );
 
-      // User logged a Chest substitute (Incline Bench Press) today, which satisfies 50% of Einheit A's muscle volume
       const now = new Date();
       logsStore.exerciseLogs = [
-        { id: "1", exerciseName: "Incline Bench Press", reps: 8, weight: 60, loggedAt: now },
-        { id: "2", exerciseName: "Incline Bench Press", reps: 8, weight: 60, loggedAt: now },
+        { id: "1", exerciseName: "Bench Press", reps: 8, weight: 60, loggedAt: now },
+        { id: "2", exerciseName: "Bench Press", reps: 8, weight: 60, loggedAt: now },
       ];
-      planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+      planStore.setCompletedSessions([
+        {
+          sessionId: "W1-S1",
+          completedTrainingDay: chatStore.currentSessionId,
+          completedAt: now.toISOString(),
+          source: "auto",
+        },
+      ]);
 
       const vm = useHomeWorkoutViewModel();
-      // Must stay on Einheit A (Bench Press / Barbell Row) for the rest of today rather than jumping to Squat
       expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.exerciseName).toBe("Bench Press");
     });
 
@@ -727,6 +724,7 @@ describe("useHomeWorkoutViewModel", () => {
         timestamp: new Date("2026-11-05T23:25:00").toISOString(),
         sessionId: "2026-11-05",
         logsCount: 0,
+        workoutContext: { trainingDay: "2026-11-05" },
       });
 
       // User logged 2 sets before midnight on Thursday and 1 set after midnight on Friday
@@ -788,6 +786,7 @@ describe("useHomeWorkoutViewModel", () => {
       timestamp: new Date().toISOString(),
       sessionId: chatStore.currentSessionId,
       logsCount: 0,
+      workoutContext: { trainingDay: chatStore.currentSessionId },
     });
 
     const vm = useHomeWorkoutViewModel();
@@ -830,7 +829,6 @@ describe("useHomeWorkoutViewModel", () => {
       TrainingPlan.create(new Date().toISOString(), 2, [
         {
           weekNumber: 1,
-          dayOfWeek: new Date().getDay(),
           sessionLabel: "Lower Body",
           focusDescription: "Squat focus",
           exercises: [
@@ -864,46 +862,45 @@ describe("useHomeWorkoutViewModel", () => {
     );
   });
 
-  it("falls back to sessions[0] for workout display when all sessions are completed without flagging automated coach workouts for sessions[1+] as stale", () => {
+  it("does not silently wrap to sessions[0] when all sessions are completed past cooldown, while accepting explicit coach workout", () => {
     const planStore = useTrainingPlanStore();
     const chatStore = useCoachChatStore();
     const today = new Date();
 
     planStore.setPlan(
-      TrainingPlan.create(today.toISOString(), 2, [
+      TrainingPlan.create("2026-01-01T08:00:00.000Z", 2, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Upper A",
           focusDescription: "Push",
           exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
         },
         {
           weekNumber: 1,
-          dayOfWeek: 3,
           sessionLabel: "Lower A",
           focusDescription: "Squat",
           exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
         },
       ]),
     );
-    planStore.setCompletedSessions(
-      new Set([TrainingPlan.sessionKey(1, 1), TrainingPlan.sessionKey(1, 3)]),
-    );
+    planStore.setCompletedSessions([
+      {
+        sessionId: "W1-S1",
+        completedTrainingDay: "1970-01-01",
+        completedAt: "1970-01-01T10:00:00.000Z",
+        source: "auto",
+      },
+      {
+        sessionId: "W1-S2",
+        completedTrainingDay: "1970-01-02",
+        completedAt: "1970-01-02T10:00:00.000Z",
+        source: "auto",
+      },
+    ]);
 
     const vm = useHomeWorkoutViewModel();
-    expect(vm.isRestDay.value).toBe(false);
-    expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.exerciseName).toBe("Bench Press");
+    expect(vm.allWorkoutGroups.value).toBeNull();
 
-    // Automated coach workout matching sessions[1] must not be flagged as stale
-    chatStore.addMessage({
-      id: "auto-user",
-      role: "user",
-      content: "AI request",
-      timestamp: today.toISOString(),
-      sessionId: chatStore.currentSessionId,
-      logsCount: 0,
-    });
     chatStore.addMessage({
       id: "auto-coach",
       role: "coach",
@@ -914,6 +911,10 @@ describe("useHomeWorkoutViewModel", () => {
       timestamp: today.toISOString(),
       sessionId: chatStore.currentSessionId,
       logsCount: 0,
+      workoutContext: {
+        trainingDay: chatStore.currentSessionId,
+        planCreatedAt: "2026-01-01T08:00:00.000Z",
+      },
     });
 
     expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.exerciseName).toBe("Squat");
@@ -924,37 +925,38 @@ describe("useHomeWorkoutViewModel", () => {
     const chatStore = useCoachChatStore();
     const today = new Date();
 
-    planStore.setPlan(
-      TrainingPlan.create(today.toISOString(), 2, [
-        {
-          weekNumber: 1,
-          dayOfWeek: 1,
-          sessionLabel: "Full A",
-          focusDescription: "Legs & Bench",
-          exercises: [
-            { exerciseName: "Squat", targetSets: 3, targetReps: "5", restSeconds: 180 },
-            { exerciseName: "Leg Curl", targetSets: 3, targetReps: "10", restSeconds: 90 },
-            { exerciseName: "Bench Press", targetSets: 3, targetReps: "8", restSeconds: 60 },
-          ],
-        },
-        {
-          weekNumber: 1,
-          dayOfWeek: 3,
-          sessionLabel: "Upper B",
-          focusDescription: "Chest & Back",
-          exercises: [
-            { exerciseName: "Bench Press", targetSets: 3, targetReps: "8", restSeconds: 150 },
-            { exerciseName: "Barbell Row", targetSets: 3, targetReps: "8", restSeconds: 120 },
-            { exerciseName: "Pull Up", targetSets: 3, targetReps: "8", restSeconds: 120 },
-          ],
-        },
-      ]),
-    );
-    // Session 1 already completed; target session is session 2 (Bench Press restSeconds: 150)
-    planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+    const plan = TrainingPlan.create(today.toISOString(), 2, [
+      {
+        weekNumber: 1,
+        sessionLabel: "Full A",
+        focusDescription: "Legs & Bench",
+        exercises: [
+          { exerciseName: "Squat", targetSets: 3, targetReps: "5", restSeconds: 180 },
+          { exerciseName: "Leg Curl", targetSets: 3, targetReps: "10", restSeconds: 90 },
+          { exerciseName: "Bench Press", targetSets: 3, targetReps: "8", restSeconds: 60 },
+        ],
+      },
+      {
+        weekNumber: 1,
+        sessionLabel: "Upper B",
+        focusDescription: "Chest & Back",
+        exercises: [
+          { exerciseName: "Bench Press", targetSets: 3, targetReps: "8", restSeconds: 150 },
+          { exerciseName: "Barbell Row", targetSets: 3, targetReps: "8", restSeconds: 120 },
+          { exerciseName: "Pull Up", targetSets: 3, targetReps: "8", restSeconds: 120 },
+        ],
+      },
+    ]);
+    planStore.setPlan(plan);
+    planStore.setCompletedSessions([
+      {
+        sessionId: "W1-S1",
+        completedTrainingDay: "1970-01-01",
+        completedAt: "1970-01-01T10:00:00.000Z",
+        source: "auto",
+      },
+    ]);
 
-    // Stale automated coach workout from session 1 (1/3 overlap < 0.5 with session 2) is skipped
-    // by resolveTodaysCoachWorkout, while chatStore.currentWorkoutPlan still reads the raw message
     chatStore.addMessage({
       id: "stale-user",
       role: "user",
@@ -977,6 +979,11 @@ describe("useHomeWorkoutViewModel", () => {
       timestamp: today.toISOString(),
       sessionId: chatStore.currentSessionId,
       logsCount: 0,
+      workoutContext: {
+        trainingDay: chatStore.currentSessionId,
+        planCreatedAt: plan.createdAt,
+        sessionId: "W1-S1",
+      },
     });
 
     const vm = useHomeWorkoutViewModel();
@@ -1011,7 +1018,6 @@ describe("useHomeWorkoutViewModel", () => {
       TrainingPlan.create("2026-10-29T00:00:00.000Z", 2, [
         {
           weekNumber: 1,
-          dayOfWeek: now.getDay(),
           sessionLabel: "Upper A",
           focusDescription: "Chest & Back",
           exercises: [
@@ -1078,6 +1084,11 @@ describe("useHomeWorkoutViewModel", () => {
       timestamp: new Date(deloadStartMs - 110_000).toISOString(),
       sessionId: chatStore.currentSessionId,
       logsCount: 0,
+      workoutContext: {
+        trainingDay: chatStore.currentSessionId,
+        planCreatedAt: "2026-10-29T00:00:00.000Z",
+        sessionId: "W1-S1",
+      },
     });
 
     bench = vm.allWorkoutGroups.value?.[0]?.exercises[0];
@@ -1112,6 +1123,11 @@ describe("useHomeWorkoutViewModel", () => {
       timestamp: new Date(deloadStartMs + 20_000).toISOString(),
       sessionId: chatStore.currentSessionId,
       logsCount: 0,
+      workoutContext: {
+        trainingDay: chatStore.currentSessionId,
+        planCreatedAt: "2026-10-29T00:00:00.000Z",
+        sessionId: "W1-S1",
+      },
     });
 
     bench = vm.allWorkoutGroups.value?.[0]?.exercises[0];
@@ -1218,7 +1234,6 @@ describe("useHomeWorkoutViewModel", () => {
         TrainingPlan.create("2026-05-20T00:00:00.000Z", 2, [
           {
             weekNumber: 1,
-            dayOfWeek: base.getDay(),
             sessionLabel: "Upper A",
             focusDescription: "Chest & Back",
             exercises: [
@@ -1291,7 +1306,6 @@ describe("useHomeWorkoutViewModel", () => {
         TrainingPlan.create("2026-12-01T00:00:00.000Z", 2, [
           {
             weekNumber: 2,
-            dayOfWeek: 1,
             sessionLabel: "Einheit 4",
             focusDescription: "Push",
             exercises: [
@@ -1306,7 +1320,6 @@ describe("useHomeWorkoutViewModel", () => {
           },
           {
             weekNumber: 2,
-            dayOfWeek: 3,
             sessionLabel: "Einheit 5",
             focusDescription: "Legs",
             exercises: [
@@ -1389,6 +1402,24 @@ describe("useHomeWorkoutViewModel", () => {
       });
       expect(vm.isWorkoutComplete.value).toBe(true);
 
+      // Persist day1's deload completion (as aiOrchestratorStore watcher does in runtime)
+      const activePlanCreatedAt = planStore.activePlan?.createdAt ?? "";
+      const deloadStartedAt = deloadStore.history[0]?.startedAt ?? "";
+      const benchSessionId = planStore.activePlan?.sessions[0]?.id ?? "W2-S1";
+      planStore.setDeloadCompletions({
+        deloadStartedAt,
+        planCreatedAt: activePlanCreatedAt,
+        hasWrapped: false,
+        records: [
+          {
+            sessionId: benchSessionId,
+            completedTrainingDay: "2026-12-13",
+            completedAt: "2026-12-13T09:55:00.000Z",
+            source: "auto",
+          },
+        ],
+      });
+
       // Next day: rotates cleanly to Einheit 5 (Squat) scaled once from pre-deload 100kg -> 90kg
       vi.setSystemTime(new Date("2026-12-14T10:00:00.000Z"));
       vi.advanceTimersByTime(60_000);
@@ -1413,7 +1444,6 @@ describe("useHomeWorkoutViewModel", () => {
       TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 1, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Upper A",
           focusDescription: "Push",
           exercises: [
@@ -1448,6 +1478,11 @@ describe("useHomeWorkoutViewModel", () => {
       timestamp: new Date(now.getTime() - 30_000).toISOString(),
       sessionId: chatStore.currentSessionId,
       logsCount: 0,
+      workoutContext: {
+        trainingDay: chatStore.currentSessionId,
+        planCreatedAt: planStore.activePlan?.createdAt,
+        sessionId: "W1-S1",
+      },
     });
 
     const vm = useHomeWorkoutViewModel();
@@ -1484,7 +1519,6 @@ describe("useHomeWorkoutViewModel", () => {
       TrainingPlan.create(new Date(now.getTime() - 10 * 86_400_000).toISOString(), 1, [
         {
           weekNumber: 1,
-          dayOfWeek: 1,
           sessionLabel: "Session 0",
           focusDescription: "Push",
           exercises: [
@@ -1499,7 +1533,6 @@ describe("useHomeWorkoutViewModel", () => {
         },
         {
           weekNumber: 1,
-          dayOfWeek: 3,
           sessionLabel: "Session 1",
           focusDescription: "Legs",
           exercises: [
@@ -1514,7 +1547,27 @@ describe("useHomeWorkoutViewModel", () => {
         },
       ]),
     );
-    planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, 1)]));
+    planStore.setCompletedSessions([
+      {
+        sessionId: "W1-S1",
+        completedTrainingDay: "1970-01-01",
+        completedAt: "1970-01-01T10:00:00.000Z",
+        source: "auto",
+      },
+    ]);
+    planStore.setDeloadCompletions({
+      deloadStartedAt: deloadStore.history[0]!.startedAt,
+      planCreatedAt: planStore.activePlan!.createdAt,
+      hasWrapped: false,
+      records: [
+        {
+          sessionId: "W1-S2",
+          completedTrainingDay: "1970-01-01",
+          completedAt: yesterday.toISOString(),
+          source: "auto",
+        },
+      ],
+    });
     logsStore.exerciseLogs = [
       {
         id: "deload-squat-1",
@@ -1534,7 +1587,7 @@ describe("useHomeWorkoutViewModel", () => {
       },
     ];
 
-    // Automated Coach workout today still prescribed Session 1 (Squat) before logs wrapped to Session 0
+    // Coach workout today targeted Session 1 (W1-S2) before wrap to Session 0 (W1-S1)
     chatStore.addMessage({
       id: "auto-u",
       role: "user",
@@ -1561,6 +1614,11 @@ describe("useHomeWorkoutViewModel", () => {
       timestamp: now.toISOString(),
       sessionId: chatStore.currentSessionId,
       logsCount: 0,
+      workoutContext: {
+        trainingDay: chatStore.currentSessionId,
+        planCreatedAt: planStore.activePlan!.createdAt,
+        sessionId: "W1-S2",
+      },
     });
 
     const vm = useHomeWorkoutViewModel();
@@ -1590,7 +1648,6 @@ describe("useHomeWorkoutViewModel", () => {
         TrainingPlan.create("2026-12-11T00:00:00.000Z", 2, [
           {
             weekNumber: 1,
-            dayOfWeek: middayStartTime.getDay(),
             sessionLabel: "Upper A",
             focusDescription: "Push",
             exercises: [
@@ -1687,13 +1744,10 @@ describe("useHomeWorkoutViewModel", () => {
       const deloadStore = useDeloadStore();
       const logsStore = useExerciseLogsStore();
 
-      const dayOfWeek = deloadStartTime.getDay();
-      const nextDay = (dayOfWeek + 1) % 7;
       planStore.setPlan(
         TrainingPlan.create("2026-12-11T00:00:00.000Z", 2, [
           {
             weekNumber: 1,
-            dayOfWeek,
             sessionLabel: "Session 1",
             focusDescription: "Push",
             exercises: [
@@ -1708,7 +1762,6 @@ describe("useHomeWorkoutViewModel", () => {
           },
           {
             weekNumber: 1,
-            dayOfWeek: nextDay,
             sessionLabel: "Session 2",
             focusDescription: "Legs",
             exercises: [
@@ -1723,7 +1776,17 @@ describe("useHomeWorkoutViewModel", () => {
           },
         ]),
       );
-      planStore.setCompletedSessions(new Set([TrainingPlan.sessionKey(1, dayOfWeek)]));
+      const activePlan = planStore.activePlan;
+      const firstSession = activePlan?.sessions[0];
+      if (!firstSession) throw new Error("Expected first session");
+      planStore.setCompletedSessions([
+        {
+          sessionId: firstSession.id,
+          completedTrainingDay: "1970-01-01",
+          completedAt: morningTime.toISOString(),
+          source: "auto",
+        },
+      ]);
       logsStore.exerciseLogs = [1, 2, 3, 4].map((idx) => ({
         id: `morning-${idx}`,
         exerciseName: "Bench Press",
@@ -1771,7 +1834,6 @@ describe("useHomeWorkoutViewModel", () => {
         TrainingPlan.create("2026-12-01T00:00:00.000Z", 2, [
           {
             weekNumber: 1,
-            dayOfWeek: completeTime.getDay(),
             sessionLabel: "Session 1",
             focusDescription: "Push",
             exercises: [
@@ -1835,7 +1897,6 @@ describe("useHomeWorkoutViewModel", () => {
         TrainingPlan.create("2026-12-11T00:00:00.000Z", 2, [
           {
             weekNumber: 1,
-            dayOfWeek: deloadStartTime.getDay(),
             sessionLabel: "Upper A",
             focusDescription: "Push",
             exercises: [
@@ -1894,7 +1955,6 @@ describe("useHomeWorkoutViewModel", () => {
         TrainingPlan.create("2026-12-11T00:00:00.000Z", 2, [
           {
             weekNumber: 1,
-            dayOfWeek: startTime.getDay(),
             sessionLabel: "Upper A",
             focusDescription: "Push",
             exercises: [
@@ -1952,5 +2012,458 @@ describe("useHomeWorkoutViewModel", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("TICKET-038 Session Switcher, Local Rest-Day Override, Off-Plan, Cold-Return & Cycle Complete", () => {
+    it("switches sessions locally in 0ms with zero AI calls, resets visibleGroupIndex, and computes prime-mover (>=25%) recovery hints only", async () => {
+      const { nextTick } = await import("vue");
+      const planStore = useTrainingPlanStore();
+      const logsStore = useExerciseLogsStore();
+      const now = new Date(2026, 5, 10, 10, 0, 0);
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(now);
+        // Log heavy chest 6h ago so Chest is recovering (recoveryReady=false) while Legs are fresh
+        logsStore.exerciseLogs = [
+          {
+            id: "c1",
+            exerciseName: "Bench Press",
+            weight: 80,
+            reps: 8,
+            rpe: 9,
+            loggedAt: new Date(2026, 5, 10, 4, 30, 0),
+          },
+          {
+            id: "c2",
+            exerciseName: "Bench Press",
+            weight: 80,
+            reps: 8,
+            rpe: 9,
+            loggedAt: new Date(2026, 5, 10, 4, 35, 0),
+          },
+        ];
+
+        planStore.setPlan(
+          TrainingPlan.create("2026-06-01T08:00:00.000Z", 2, [
+            {
+              weekNumber: 1,
+              sessionLabel: "Push A",
+              focusDescription: "Chest",
+              exercises: [
+                { exerciseName: "Bench Press", targetSets: 4, primaryMuscle: "Chest" },
+                { exerciseName: "Overhead Press", targetSets: 3, primaryMuscle: "Front Delts" },
+                { exerciseName: "Cable Fly", targetSets: 1, primaryMuscle: "Chest" },
+              ],
+            },
+            {
+              weekNumber: 1,
+              sessionLabel: "Pull A",
+              focusDescription: "Back + tiny chest accessory",
+              exercises: [
+                { exerciseName: "Barbell Row", targetSets: 4, primaryMuscle: "Upper Back" },
+                { exerciseName: "Lat Pulldown", targetSets: 4, primaryMuscle: "Lats" },
+                // Only 1/9 = 11% (< 25%) Chest sets -> must NOT trigger a false-alarm Chest recovery hint!
+                { exerciseName: "Push-Up", targetSets: 1, primaryMuscle: "Chest" },
+              ],
+            },
+            {
+              weekNumber: 2,
+              sessionLabel: "Legs B",
+              focusDescription: "Quads",
+              exercises: [{ exerciseName: "Back Squat", targetSets: 4, primaryMuscle: "Quads" }],
+            },
+          ]),
+        );
+
+        const vm = useHomeWorkoutViewModel();
+        expect(vm.activeSessionLabel.value).toBe("Push A");
+        expect(vm.sessionPickerWeeks.value.map((w) => w.weekNumber)).toEqual([1, 2]);
+
+        // Prime-mover recovery pill appears on Push A (Chest = 5/8 = 62.5% >= 25%), NOT on Pull A (Chest = 1/9 = 11% < 25%)
+        const w1Rows = vm.sessionPickerWeeks.value[0]?.sessions ?? [];
+        expect(w1Rows[0]?.recoveryHint).not.toBeNull();
+        expect(w1Rows[1]?.recoveryHint).toBeNull();
+
+        // Scroll to group 2, then swap to Pull A -> visibleGroupIndex resets to 0
+        vm.visibleGroupIndex.value = 2;
+        vm.selectSessionForToday("W1-S2");
+        await nextTick();
+
+        expect(vm.isSwappedSession.value).toBe(true);
+        expect(vm.activeSessionLabel.value).toBe("Pull A");
+        expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.exerciseName).toBe("Barbell Row");
+        expect(vm.visibleGroupIndex.value).toBe(0);
+
+        // Reset to default returns to Push A
+        vm.resetSessionToDefault();
+        await nextTick();
+        expect(vm.isSwappedSession.value).toBe(false);
+        expect(vm.activeSessionLabel.value).toBe("Push A");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("overrides Coach rest day locally in 0ms without calling AI, and excludes off_plan and isCycleCompleteView from isRestDay", () => {
+      const planStore = useTrainingPlanStore();
+      const chatStore = useCoachChatStore();
+      const now = new Date(2026, 5, 10, 10, 0, 0);
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(now);
+        const plan = TrainingPlan.create("2026-06-01T08:00:00.000Z", 1, [
+          {
+            weekNumber: 1,
+            sessionLabel: "Push A",
+            focusDescription: "Chest",
+            exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+          },
+        ]);
+        planStore.setPlan(plan);
+        chatStore.addMessage({
+          id: "rest-coach",
+          role: "coach",
+          content: JSON.stringify({ coachMessage: "Take a rest day.", recommendedWorkout: [] }),
+          timestamp: new Date(2026, 5, 10, 9, 0, 0).toISOString(),
+          sessionId: "2026-06-10",
+          logsCount: 0,
+          workoutContext: {
+            trainingDay: "2026-06-10",
+            planCreatedAt: plan.createdAt,
+            sessionId: "W1-S1",
+          },
+        });
+
+        const vm = useHomeWorkoutViewModel();
+        expect(vm.isRestDay.value).toBe(true);
+
+        // Local 0ms override -> shows Push A exercises immediately
+        vm.overrideRestDayLocally();
+        expect(vm.isRestDay.value).toBe(false);
+        expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.exerciseName).toBe("Bench Press");
+
+        // Off-plan mode is never misclassified as Rest Day
+        vm.selectOffPlanForToday();
+        expect(vm.isOffPlanMode.value).toBe(true);
+        expect(vm.isRestDay.value).toBe(false);
+
+        // Cycle Complete is never misclassified as Rest Day
+        vm.resetSessionToDefault();
+        planStore.markSessionCompleted("W1-S1", { now });
+        expect(vm.isCycleCompleteView.value).toBe(true);
+        expect(vm.isRestDay.value).toBe(false);
+
+        // 1-tap offline restartCycleFromHome returns immediately to W1-S1
+        vm.restartCycleFromHome();
+        expect(vm.isCycleCompleteView.value).toBe(false);
+        expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.exerciseName).toBe("Bench Press");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("surfaces forgotten-swap hint, otherTodaysLogs, off_plan grouped free sets, and >= 14d cold-return banner", () => {
+      const planStore = useTrainingPlanStore();
+      const logsStore = useExerciseLogsStore();
+      const now = new Date(2026, 5, 25, 10, 0, 0);
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(now);
+        planStore.setPlan(
+          TrainingPlan.create("2026-06-01T08:00:00.000Z", 1, [
+            {
+              weekNumber: 1,
+              sessionLabel: "Push A",
+              focusDescription: "Chest",
+              exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+            },
+            {
+              weekNumber: 1,
+              sessionLabel: "Pull A",
+              focusDescription: "Back",
+              exercises: [{ exerciseName: "Barbell Row", targetSets: 3 }],
+            },
+          ]),
+        );
+
+        // 1. >= 14 days away: hidden on Week 1 Session 1 (0 completions), shown mid-cycle, and keeps deload recommendations suppressed even after dismiss
+        logsStore.exerciseLogs = [
+          {
+            id: "old-1",
+            exerciseName: "Bench Press",
+            weight: 80,
+            reps: 8,
+            loggedAt: new Date(2026, 5, 10, 10, 0, 0), // 15 days ago
+          },
+        ];
+        const vm = useHomeWorkoutViewModel();
+        expect(vm.showColdReturnReentry.value).toBe(false);
+
+        planStore.setCompletedSessions([
+          {
+            sessionId: "W1-S1",
+            completedTrainingDay: "2026-06-10",
+            completedAt: "2026-06-10T10:30:00.000Z",
+            source: "auto",
+          },
+        ]);
+        expect(vm.showColdReturnReentry.value).toBe(true);
+        vm.dismissColdReturnReentry();
+        expect(vm.showColdReturnReentry.value).toBe(false);
+        expect(vm.deloadRecommendationKind.value).toBeNull();
+        planStore.clearCompletedSessions();
+
+        // 2. Logging 2 off-session sets with 0 active sets triggers forgotten-swap hint + otherTodaysLogs
+        logsStore.exerciseLogs = [
+          ...logsStore.exerciseLogs,
+          {
+            id: "off-1",
+            exerciseName: "Barbell Row",
+            weight: 70,
+            reps: 10,
+            loggedAt: new Date(2026, 5, 25, 9, 30, 0),
+          },
+          {
+            id: "off-2",
+            exerciseName: "Barbell Row",
+            weight: 70,
+            reps: 10,
+            loggedAt: new Date(2026, 5, 25, 9, 35, 0),
+          },
+        ];
+        expect(vm.otherTodaysLogs.value).toHaveLength(2);
+        expect(vm.showForgottenSwapHint.value).toBe(true);
+
+        // 3. In off_plan mode, freeTrainingGroups groups today's sets and lastLoggedFreeExercise tracks the latest
+        vm.selectOffPlanForToday();
+        expect(vm.freeTrainingGroups.value).toHaveLength(1);
+        expect(vm.freeTrainingGroups.value[0]?.exerciseName).toBe("Barbell Row");
+        expect(vm.freeTrainingGroups.value[0]?.logs).toHaveLength(2);
+        expect(vm.lastLoggedFreeExercise.value).toBe("Barbell Row");
+
+        vm.handleDeckLogLastFree();
+        expect(mockOpenPrefilledLog).toHaveBeenLastCalledWith(
+          expect.objectContaining({ exerciseName: "Barbell Row", weight: 70, reps: 10 }),
+          null,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("scopes planned progress, otherTodaysLogs, and forgotten-swap hint to activeSessionLogs (blocking pre-plan and morning two-a-day bleed)", () => {
+      const planStore = useTrainingPlanStore();
+      const logsStore = useExerciseLogsStore();
+      vi.useFakeTimers();
+      try {
+        // 1. Pre-plan.createdAt sets logged earlier today must NOT bleed into a newly created Week 1 plan
+        const now = new Date(2026, 5, 10, 15, 0, 0);
+        vi.setSystemTime(now);
+        const planCreatedAt = new Date(2026, 5, 10, 14, 0, 0).toISOString();
+        planStore.setPlan(
+          TrainingPlan.create(planCreatedAt, 1, [
+            {
+              weekNumber: 1,
+              sessionLabel: "Push A",
+              focusDescription: "Chest",
+              exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+            },
+            {
+              weekNumber: 1,
+              sessionLabel: "Pull A",
+              focusDescription: "Back",
+              exercises: [{ exerciseName: "Barbell Row", targetSets: 3 }],
+            },
+          ]),
+        );
+
+        logsStore.exerciseLogs = [
+          {
+            id: "pre-1",
+            exerciseName: "Bench Press",
+            weight: 80,
+            reps: 8,
+            loggedAt: new Date(2026, 5, 10, 10, 0, 0),
+          },
+          {
+            id: "pre-2",
+            exerciseName: "Squat",
+            weight: 100,
+            reps: 5,
+            loggedAt: new Date(2026, 5, 10, 10, 10, 0),
+          },
+          {
+            id: "pre-3",
+            exerciseName: "Squat",
+            weight: 100,
+            reps: 5,
+            loggedAt: new Date(2026, 5, 10, 10, 15, 0),
+          },
+        ];
+
+        const vm = useHomeWorkoutViewModel();
+        expect(vm.getExerciseProgress("Bench Press", 3).done).toBe(0);
+        expect(vm.getTodaysLogsForExercise("Bench Press")).toHaveLength(0);
+        expect(vm.otherTodaysLogs.value).toHaveLength(0);
+        expect(vm.showForgottenSwapHint.value).toBe(false);
+
+        // 2. Two-a-day: morning Push A auto-completed, then evening swap to Pull A -> morning sets must NOT trigger forgotten-swap hint
+        const morningDoneAt = new Date(2026, 5, 10, 14, 30, 0);
+        logsStore.exerciseLogs = [
+          {
+            id: "m1",
+            exerciseName: "Bench Press",
+            weight: 80,
+            reps: 8,
+            loggedAt: new Date(2026, 5, 10, 14, 15, 0),
+          },
+          {
+            id: "m2",
+            exerciseName: "Bench Press",
+            weight: 80,
+            reps: 8,
+            loggedAt: new Date(2026, 5, 10, 14, 20, 0),
+          },
+          {
+            id: "m3",
+            exerciseName: "Bench Press",
+            weight: 80,
+            reps: 8,
+            loggedAt: morningDoneAt,
+          },
+        ];
+        planStore.setCompletedSessions([
+          {
+            sessionId: "W1-S1",
+            completedTrainingDay: "2026-06-10",
+            completedAt: morningDoneAt.toISOString(),
+            source: "auto",
+          },
+        ]);
+
+        vm.selectSessionForToday("W1-S2");
+        expect(vm.otherTodaysLogs.value).toHaveLength(0);
+        expect(vm.showForgottenSwapHint.value).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("marks pre-deload base_done picker rows non-reopenable during active deload while keeping deload_done rows reopenable", () => {
+      const now = new Date(2026, 5, 12, 10, 0, 0);
+      const deloadStart = new Date(2026, 5, 10, 8, 0, 0);
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(now);
+        const planStore = useTrainingPlanStore();
+        const deloadStore = useDeloadStore();
+        const plan = TrainingPlan.create("2026-06-01T08:00:00.000Z", 1, [
+          {
+            weekNumber: 1,
+            sessionLabel: "Push A",
+            focusDescription: "Chest",
+            exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+          },
+          {
+            weekNumber: 1,
+            sessionLabel: "Pull A",
+            focusDescription: "Back",
+            exercises: [{ exerciseName: "Barbell Row", targetSets: 3 }],
+          },
+          {
+            weekNumber: 1,
+            sessionLabel: "Legs A",
+            focusDescription: "Quads",
+            exercises: [{ exerciseName: "Squat", targetSets: 3 }],
+          },
+        ]);
+        planStore.setPlan(plan);
+        planStore.setCompletedSessions([
+          {
+            sessionId: "W1-S1",
+            completedTrainingDay: "2026-06-08",
+            completedAt: "2026-06-08T10:00:00.000Z",
+            source: "auto",
+          },
+        ]);
+        planStore.setDeloadCompletions({
+          deloadStartedAt: deloadStart.toISOString(),
+          planCreatedAt: plan.createdAt,
+          hasWrapped: false,
+          records: [
+            {
+              sessionId: "W1-S2",
+              completedTrainingDay: "2026-06-11",
+              completedAt: "2026-06-11T10:00:00.000Z",
+              source: "auto",
+            },
+          ],
+        });
+        deloadStore.history = [
+          {
+            startedAt: deloadStart.toISOString(),
+            endsAt: new Date(deloadStart.getTime() + 7 * 86_400_000).toISOString(),
+            fatigueRiskScore: 4,
+            triggeredBy: ["manual"],
+          },
+        ];
+
+        const vm = useHomeWorkoutViewModel();
+        expect(vm.completedPickerSessions.value).toEqual([
+          expect.objectContaining({ id: "W1-S1", canReopen: false }),
+          expect.objectContaining({ id: "W1-S2", canReopen: true }),
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stamps fresh wall-clock selectedAt so tapping Train Anyway within 60s of a Coach rest-day card overrides immediately", () => {
+      vi.useFakeTimers();
+      try {
+        const mountTime = new Date(2026, 5, 10, 10, 0, 0);
+        vi.setSystemTime(mountTime);
+
+        const planStore = useTrainingPlanStore();
+        const chatStore = useCoachChatStore();
+        const plan = TrainingPlan.create("2026-06-01T08:00:00.000Z", 1, [
+          {
+            weekNumber: 1,
+            sessionLabel: "Push A",
+            focusDescription: "Chest",
+            exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+          },
+        ]);
+        planStore.setPlan(plan);
+
+        // Mount VM at 10:00:00 so 60s useNow() poll is anchored at 10:00:00
+        const vm = useHomeWorkoutViewModel();
+
+        // 20s later (before the 60s poll ticks!), Coach delivers a rest-day card
+        vi.setSystemTime(new Date(2026, 5, 10, 10, 0, 20));
+        chatStore.addMessage({
+          id: "rest-within-60s",
+          role: "coach",
+          content: JSON.stringify({ coachMessage: "Rest today.", recommendedWorkout: [] }),
+          timestamp: new Date().toISOString(),
+          sessionId: "2026-06-10",
+          logsCount: 0,
+          workoutContext: {
+            trainingDay: "2026-06-10",
+            planCreatedAt: plan.createdAt,
+            sessionId: "W1-S1",
+          },
+        });
+        expect(vm.isRestDay.value).toBe(true);
+
+        // 5s later (still < 60s!), athlete taps "Train anyway" -> must override immediately
+        vi.setSystemTime(new Date(2026, 5, 10, 10, 0, 25));
+        vm.overrideRestDayLocally();
+        expect(vm.isRestDay.value).toBe(false);
+        expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.exerciseName).toBe("Bench Press");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

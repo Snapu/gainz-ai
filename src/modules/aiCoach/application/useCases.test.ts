@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { CoachingAdvice } from "../domain/types";
 import { type AiCoachService, requestAdviceWithSingleRetry } from "./useCases";
 
+const mockPhaseSnapshot = {} as never;
+
 function makeService(askImpl: AiCoachService["ask"]): AiCoachService {
   return {
     ask: askImpl,
@@ -32,6 +34,7 @@ describe("aiCoach application use-cases", () => {
         exerciseLogs: [],
         trainingSummaries: [],
         previousMessages: [],
+        phaseSnapshot: mockPhaseSnapshot,
         events: [],
         question: undefined,
       },
@@ -57,6 +60,7 @@ describe("aiCoach application use-cases", () => {
       exerciseLogs: [],
       trainingSummaries: [],
       previousMessages: [],
+      phaseSnapshot: mockPhaseSnapshot,
     });
 
     expect(ask).toHaveBeenCalledTimes(1);
@@ -75,6 +79,7 @@ describe("aiCoach application use-cases", () => {
       exerciseLogs: [],
       trainingSummaries: [],
       previousMessages: [],
+      phaseSnapshot: mockPhaseSnapshot,
     });
 
     expect(askUnauthorized).toHaveBeenCalledTimes(1);
@@ -91,6 +96,7 @@ describe("aiCoach application use-cases", () => {
       exerciseLogs: [],
       trainingSummaries: [],
       previousMessages: [],
+      phaseSnapshot: mockPhaseSnapshot,
     });
 
     expect(askRateLimited).toHaveBeenCalledTimes(1);
@@ -118,6 +124,7 @@ describe("aiCoach application use-cases", () => {
         exerciseLogs: [],
         trainingSummaries: [],
         previousMessages: [],
+        phaseSnapshot: mockPhaseSnapshot,
       },
       2000,
       onRetry,

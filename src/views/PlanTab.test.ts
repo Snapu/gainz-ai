@@ -7,7 +7,6 @@ import { setLocale } from "@/shared/presentation/i18n";
 const samplePlan = TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
   {
     weekNumber: 1,
-    dayOfWeek: 1,
     sessionLabel: "Upper A",
     focusDescription: "Push & Pull",
     exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
@@ -25,19 +24,16 @@ const isDeloadReadyToCompleteRef = ref(false);
 const canCompleteDeloadEarlyRef = ref(false);
 const showPostDeloadTransitionRef = ref(false);
 
-const isPlanSessionCompletedMock = vi.fn((_w: number, _d: number) => false);
-const isDeloadSessionCompletedMock = vi.fn((_w: number, _d: number) => false);
+const isPlanSessionCompletedMock = vi.fn((_id: string) => false);
+const isDeloadSessionCompletedMock = vi.fn((_id: string) => false);
 const isShowingDeloadOverlayMock = computed(
   () => isDeloadActiveRef.value && planViewModeRef.value === "deload",
 );
 
 const activeSessionIndexRef = ref(0);
-const getSessionDisplayStateMock = (
-  session: { weekNumber: number; dayOfWeek: number },
-  index: number,
-) => {
-  const baseDone = isPlanSessionCompletedMock(session.weekNumber, session.dayOfWeek);
-  const deloadDone = isDeloadSessionCompletedMock(session.weekNumber, session.dayOfWeek);
+const getSessionDisplayStateMock = (session: { id: string }, index: number) => {
+  const baseDone = isPlanSessionCompletedMock(session.id);
+  const deloadDone = isDeloadSessionCompletedMock(session.id);
   if (!isShowingDeloadOverlayMock.value) {
     if (baseDone) return "base_done" as const;
     if (index === activeSessionIndexRef.value) return "up_next" as const;
@@ -49,17 +45,39 @@ const getSessionDisplayStateMock = (
   return "deload_upcoming" as const;
 };
 
+const mockIsSwappedSession = ref(false);
+const mockIsOffPlanMode = ref(false);
+const mockIsReadOnlyBasePreview = computed(
+  () => isDeloadActiveRef.value && planViewModeRef.value === "base",
+);
+const mockTrainSessionToday = vi.fn();
+const mockMarkSessionDone = vi.fn();
+const mockReopenSession = vi.fn();
+
 const mockPlanVm = {
   isLoading: ref(false),
   isRegenerating: ref(false),
   activePlan: activePlanRef,
   displayedSessions: computed(() =>
-    (activePlanRef.value?.sessions ?? []).map((session, index) => ({
-      session,
-      displayState: getSessionDisplayStateMock(session, index),
-    })),
+    (activePlanRef.value?.sessions ?? []).map((session, index) => {
+      const displayState = getSessionDisplayStateMock(session, index);
+      const canMutate =
+        !mockIsReadOnlyBasePreview.value &&
+        !(isShowingDeloadOverlayMock.value && displayState === "base_done");
+      return {
+        session,
+        displayState,
+        canMutate,
+      };
+    }),
   ),
   activeSessionIndex: activeSessionIndexRef,
+  isSwappedSession: mockIsSwappedSession,
+  isOffPlanMode: mockIsOffPlanMode,
+  isReadOnlyBasePreview: mockIsReadOnlyBasePreview,
+  trainSessionToday: mockTrainSessionToday,
+  markSessionDone: mockMarkSessionDone,
+  reopenSession: mockReopenSession,
   showStarterBadge: ref(false),
   starterRemainingCount: ref(30),
   starterLimitCount: ref(30),
@@ -299,33 +317,26 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
     activePlanRef.value = TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
       {
         weekNumber: 1,
-        dayOfWeek: 1,
         sessionLabel: "Einheit 3",
         focusDescription: "Pre-deload",
         exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "8" }],
       },
       {
         weekNumber: 2,
-        dayOfWeek: 1,
         sessionLabel: "Einheit 4",
         focusDescription: "Deload done",
         exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
       },
       {
         weekNumber: 2,
-        dayOfWeek: 3,
         sessionLabel: "Einheit 5",
         focusDescription: "Up next",
         exercises: [{ exerciseName: "RDL", targetSets: 2, targetReps: "8" }],
       },
     ]);
     mockPlanVm.activeSessionIndex.value = 2;
-    mockPlanVm.isPlanSessionCompleted.mockImplementation(
-      (w: number, d: number) => w === 1 && d === 1,
-    );
-    mockPlanVm.isDeloadSessionCompleted.mockImplementation(
-      (w: number, d: number) => w === 2 && d === 1,
-    );
+    mockPlanVm.isPlanSessionCompleted.mockImplementation((id: string) => id === "W1-S1");
+    mockPlanVm.isDeloadSessionCompleted.mockImplementation((id: string) => id === "W2-S1");
     isDeloadActiveRef.value = true;
 
     const mounted = mountPlanTab();
@@ -359,7 +370,6 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
     activePlanRef.value = TrainingPlan.create("2026-11-15T00:00:00.000Z", 1, [
       {
         weekNumber: 1,
-        dayOfWeek: 1,
         sessionLabel: "Einheit 1",
         focusDescription: "Push",
         exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
@@ -399,14 +409,12 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
     activePlanRef.value = TrainingPlan.create("2026-11-15T00:00:00.000Z", 1, [
       {
         weekNumber: 1,
-        dayOfWeek: 1,
         sessionLabel: "Einheit 1",
         focusDescription: "Push",
         exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
       },
       {
         weekNumber: 1,
-        dayOfWeek: 3,
         sessionLabel: "Einheit 2",
         focusDescription: "Pull",
         exercises: [{ exerciseName: "Row", targetSets: 2, targetReps: "8" }],
@@ -414,9 +422,7 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
     ]);
     mockPlanVm.activeSessionIndex.value = 1;
     mockPlanVm.isPlanSessionCompleted.mockReturnValue(true);
-    mockPlanVm.isDeloadSessionCompleted.mockImplementation(
-      (w: number, d: number) => w === 1 && d === 1,
-    );
+    mockPlanVm.isDeloadSessionCompleted.mockImplementation((id: string) => id === "W1-S1");
     isDeloadActiveRef.value = true;
     hasWrappedMock.value = true;
 
@@ -447,7 +453,6 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
     activePlanRef.value = TrainingPlan.create("2026-11-15T00:00:00.000Z", 1, [
       {
         weekNumber: 1,
-        dayOfWeek: 1,
         sessionLabel: "Einheit 1",
         focusDescription: "Push",
         exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
@@ -484,21 +489,18 @@ describe("auto-scroll to next workout", () => {
   const multiSessionPlan = TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
     {
       weekNumber: 1,
-      dayOfWeek: 1,
       sessionLabel: "Upper A",
       focusDescription: "Push & Pull",
       exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
     },
     {
       weekNumber: 1,
-      dayOfWeek: 3,
       sessionLabel: "Lower A",
       focusDescription: "Squat & Hinge",
       exercises: [{ exerciseName: "Back Squat", targetSets: 3, targetReps: "6-8" }],
     },
     {
       weekNumber: 1,
-      dayOfWeek: 5,
       sessionLabel: "Upper B",
       focusDescription: "Overhead & Row",
       exercises: [{ exerciseName: "Overhead Press", targetSets: 3, targetReps: "8-10" }],
@@ -713,7 +715,6 @@ describe("auto-scroll to next workout", () => {
         ...multiSessionPlan.sessions,
         {
           weekNumber: 2,
-          dayOfWeek: 1,
           sessionLabel: "Lower B",
           focusDescription: "Deadlift & Lunge",
           exercises: [{ exerciseName: "Romanian Deadlift", targetSets: 3, targetReps: "8" }],
@@ -918,6 +919,80 @@ describe("auto-scroll to next workout", () => {
       HTMLElement.prototype.scrollTo = originalScrollTo;
       activePlanRef.value = initialPlan;
       mockPlanVm.activeSessionIndex.value = initialActiveIdx;
+      mounted.unmount();
+    }
+  });
+
+  it("renders card-footer Train Today, Mark Done, and Reopen actions and hides all footer actions in read-only deload base preview", async () => {
+    const initialPlan = activePlanRef.value;
+    const initialActiveIdx = activeSessionIndexRef.value;
+    activePlanRef.value = multiSessionPlan;
+    activeSessionIndexRef.value = 1; // index 1 is active (W1-S2)
+    mockIsSwappedSession.value = true;
+    isDeloadActiveRef.value = false;
+    planViewModeRef.value = "deload";
+    isPlanSessionCompletedMock.mockImplementation((id: string) => id === "W1-S1"); // index 0 done
+
+    mockTrainSessionToday.mockClear();
+    mockMarkSessionDone.mockClear();
+    mockReopenSession.mockClear();
+
+    const mounted = mountPlanTab();
+    try {
+      await nextTick();
+      const cards = mounted.host.querySelectorAll('[data-testid="plan-session-card"]');
+      expect(cards).toHaveLength(3);
+
+      // Card 0 (base_done): shows Reopen ONLY (no Train Today / Mark Done)
+      expect(cards[0]?.querySelector('[data-testid="plan-reopen-W1-S1"]')).not.toBeNull();
+      expect(cards[0]?.querySelector('[data-testid="plan-train-today-W1-S1"]')).toBeNull();
+      expect(cards[0]?.querySelector('[data-testid="plan-mark-done-W1-S1"]')).toBeNull();
+
+      // Card 1 (active swapped): shows Today badge + Mark Done ONLY (hides redundant Train Today)
+      expect(cards[1]?.textContent).toContain("Today");
+      expect(cards[1]?.querySelector('[data-testid="plan-train-today-W1-S2"]')).toBeNull();
+      const markDoneBtn = cards[1]?.querySelector<HTMLButtonElement>(
+        '[data-testid="plan-mark-done-W1-S2"]',
+      );
+      expect(markDoneBtn).not.toBeNull();
+      markDoneBtn?.click();
+      expect(mockMarkSessionDone).toHaveBeenCalledWith("W1-S2");
+
+      // Card 2 (open non-active): shows Train Today + Mark Done
+      const trainTodayBtn = cards[2]?.querySelector<HTMLButtonElement>(
+        '[data-testid="plan-train-today-W1-S3"]',
+      );
+      expect(trainTodayBtn).not.toBeNull();
+      expect(cards[2]?.querySelector('[data-testid="plan-mark-done-W1-S3"]')).not.toBeNull();
+      trainTodayBtn?.click();
+      expect(mockTrainSessionToday).toHaveBeenCalledWith("W1-S3");
+
+      // Off-plan mode: Train Today stays visible on the UP NEXT card so the user can jump back to it in 1 tap
+      mockIsSwappedSession.value = false;
+      mockIsOffPlanMode.value = true;
+      await nextTick();
+      expect(cards[1]?.textContent).toContain("Up Next");
+      expect(cards[1]?.querySelector('[data-testid="plan-train-today-W1-S2"]')).not.toBeNull();
+
+      // Active deload + base preview -> strictly read-only (all footer actions hidden, badge stays Up Next even when swapped)
+      mockIsOffPlanMode.value = false;
+      mockIsSwappedSession.value = true;
+      isDeloadActiveRef.value = true;
+      planViewModeRef.value = "base";
+      await nextTick();
+      expect(cards[1]?.textContent).toContain("Up Next");
+      expect(cards[1]?.textContent).not.toContain("Today");
+      expect(mounted.host.querySelector('[data-testid^="plan-train-today-"]')).toBeNull();
+      expect(mounted.host.querySelector('[data-testid^="plan-mark-done-"]')).toBeNull();
+      expect(mounted.host.querySelector('[data-testid^="plan-reopen-"]')).toBeNull();
+    } finally {
+      mockIsSwappedSession.value = false;
+      mockIsOffPlanMode.value = false;
+      isDeloadActiveRef.value = false;
+      planViewModeRef.value = "deload";
+      isPlanSessionCompletedMock.mockReset();
+      activePlanRef.value = initialPlan;
+      activeSessionIndexRef.value = initialActiveIdx;
       mounted.unmount();
     }
   });

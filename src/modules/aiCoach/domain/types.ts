@@ -1,11 +1,7 @@
 import type { Entitlement } from "@/modules/billing/domain";
 import type { Event } from "@/modules/events/domain";
 import type { UserProfile } from "@/modules/profile/domain";
-import type {
-  DeloadExcludeRange,
-  PriorPrescriptionTarget,
-  TrainingInsights,
-} from "@/modules/trainingInsights/domain";
+import type { PriorPrescriptionTarget, TrainingInsights } from "@/modules/trainingInsights/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import type { TrainingSummary } from "@/modules/trainingSummary/domain";
 import type { TrainingPhaseSnapshot } from "./trainingPhaseSnapshot";
@@ -31,12 +27,16 @@ export interface CoachingAdviceRequest {
   question?: string;
   mode?: CoachingMode;
   activePlan?: TrainingPlan | null;
-  completedSessionKeys?: ReadonlySet<string>;
-  phaseSnapshot?: TrainingPhaseSnapshot;
+  phaseSnapshot: TrainingPhaseSnapshot;
   priorPrescriptions?: Record<string, PriorPrescriptionTarget>;
-  deloadExcludeRanges?: readonly DeloadExcludeRange[];
   onStreamPreview?: (textSoFar: string) => void;
   onEntitlementUpdate?: (entitlement: Entitlement) => void;
+}
+
+export interface CoachWorkoutContext {
+  trainingDay: string;
+  planCreatedAt?: string;
+  sessionId?: string | "off_plan";
 }
 
 export type CoachingMessage = {
@@ -48,6 +48,7 @@ export type CoachingMessage = {
   timestamp: string;
   logsCount: number;
   logsChecksum?: string;
+  workoutContext?: CoachWorkoutContext;
 };
 
 export type CoachingAdviceError =
@@ -144,17 +145,51 @@ export interface CoachingAdvice {
   }[];
   trainingPlan?: {
     cycleWeeks: number;
-    sessions: PlannedSession[];
+    sessions: PlannedSessionInput[];
   };
 }
 
+export type SessionCompletionSource = "auto" | "manual";
+
+export interface SessionCompletion {
+  sessionId: string;
+  completedTrainingDay: string;
+  completedAt: string;
+  source: SessionCompletionSource;
+}
+
+export interface DeloadCompletionState {
+  deloadStartedAt: string;
+  planCreatedAt: string;
+  hasWrapped: boolean;
+  records: SessionCompletion[];
+}
+
+export type DailySessionSelection =
+  | {
+      kind: "planned";
+      sessionId: string;
+      trainingDay: string;
+      planCreatedAt: string;
+      selectedAt: string;
+    }
+  | {
+      kind: "off_plan";
+      trainingDay: string;
+      planCreatedAt: string;
+      selectedAt: string;
+    };
+
 export interface PlannedSession {
-  dayOfWeek: number; // 0=Sun … 6=Sat
-  weekNumber: number; // 1 or 2
-  sessionLabel: string; // e.g., "Unit A — Push Focus"
-  focusDescription: string; // e.g., "Heavy Chest & Quad-Dominant"
+  /** Deterministic weekday-independent slot identity: W{weekNumber}-S{ordinalInWeek}. */
+  id: string;
+  weekNumber: number;
+  sessionLabel: string;
+  focusDescription: string;
   exercises: PlannedExercise[];
 }
+
+export type PlannedSessionInput = Omit<PlannedSession, "id"> & { id?: string };
 
 export type PrescriptionMode = "standard" | "pain_modified" | "user_override";
 

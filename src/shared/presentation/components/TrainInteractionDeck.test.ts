@@ -858,4 +858,85 @@ describe("TrainInteractionDeck", () => {
       delete (navigator as unknown as { wakeLock?: unknown }).wakeLock;
     }
   });
+
+  it("handles off_plan (with and without logged free exercise) and cycle-complete states without showing No Active Workout", async () => {
+    const onLogLastFree = vi.fn();
+    const onLogCustom = vi.fn();
+
+    // 1. Off-plan WITH lastFreeExerciseName: primary '+' logs next set, distinct secondary button logs new exercise
+    const OffPlanWithLogsHost = defineComponent({
+      setup() {
+        return () =>
+          h(TrainInteractionDeck, {
+            currentExercise: null,
+            currentProgress: null,
+            isResting: false,
+            restFormattedTime: "0:00",
+            isOffPlan: true,
+            lastFreeExerciseName: "Kettlebell Swing",
+            onLogLastFree,
+            onLogCustom,
+          });
+      },
+    });
+    const c1 = document.createElement("div");
+    const app1 = createApp(OffPlanWithLogsHost);
+    app1.mount(c1);
+    await nextTick();
+
+    expect(c1.textContent).toContain("Kettlebell Swing");
+    expect(c1.textContent).not.toContain("No Active Workout");
+    const primaryBtn = c1.querySelector<HTMLButtonElement>('[data-testid="deck-primary-action"]');
+    const newExerciseBtn = c1.querySelector<HTMLButtonElement>('[data-testid="deck-new-exercise"]');
+    expect(primaryBtn).not.toBeNull();
+    expect(newExerciseBtn).not.toBeNull();
+    primaryBtn?.click();
+    newExerciseBtn?.click();
+    expect(onLogLastFree).toHaveBeenCalledTimes(1);
+    expect(onLogCustom).toHaveBeenCalledTimes(1);
+    app1.unmount();
+
+    // 2. Off-plan WITHOUT logged sets -> shows Free Training (not No Active Workout)
+    const OffPlanEmptyHost = defineComponent({
+      setup() {
+        return () =>
+          h(TrainInteractionDeck, {
+            currentExercise: null,
+            currentProgress: null,
+            isResting: false,
+            restFormattedTime: "0:00",
+            isOffPlan: true,
+            lastFreeExerciseName: null,
+          });
+      },
+    });
+    const c2 = document.createElement("div");
+    const app2 = createApp(OffPlanEmptyHost);
+    app2.mount(c2);
+    await nextTick();
+    expect(c2.textContent).toContain("Free Training");
+    expect(c2.textContent).not.toContain("No Active Workout");
+    app2.unmount();
+
+    // 3. Cycle Complete -> shows Cycle Complete (not No Active Workout)
+    const CycleCompleteHost = defineComponent({
+      setup() {
+        return () =>
+          h(TrainInteractionDeck, {
+            currentExercise: null,
+            currentProgress: null,
+            isResting: false,
+            restFormattedTime: "0:00",
+            isCycleComplete: true,
+          });
+      },
+    });
+    const c3 = document.createElement("div");
+    const app3 = createApp(CycleCompleteHost);
+    app3.mount(c3);
+    await nextTick();
+    expect(c3.textContent).toContain("Cycle Complete");
+    expect(c3.textContent).not.toContain("No Active Workout");
+    app3.unmount();
+  });
 });

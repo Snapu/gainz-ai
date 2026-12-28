@@ -170,17 +170,15 @@ describe("assembleCoachingPrompt", () => {
           createdAt: "2026-11-01T10:00:00.000Z",
           cycleWeeks: 2,
           currentWeekNumber: 1,
-          nextUncompletedSessionKey: "W1-D3",
+          nextUncompletedSessionKey: "W1-S2",
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 1,
               sessionLabel: "Upper A",
               focusDescription: "Push",
               exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
             },
             {
-              dayOfWeek: 3,
               weekNumber: 1,
               sessionLabel: "Lower A",
               focusDescription: "Quads",
@@ -188,12 +186,12 @@ describe("assembleCoachingPrompt", () => {
             },
           ],
         },
-        completedSessionKeys: ["W1-D1"],
+        completedSessionKeys: ["W1-S1"],
       }),
     );
 
-    expect(prompt).toContain("W1-Mon Upper A (Push): [DONE]");
-    expect(prompt).toContain("W1-Wed Lower A (Quads): [NEXT_SESSION]");
+    expect(prompt).toContain("W1-S1 Upper A (Push): [DONE]");
+    expect(prompt).toContain("W1-S2 Lower A (Quads): [NEXT_SESSION]");
   });
 
   it("sanitizes injected headers and markers inside userProfile.freeUserInput and question", () => {
@@ -415,7 +413,6 @@ describe("buildBoundedConversationContents", () => {
           currentWeekNumber: 1,
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 1,
               sessionLabel: "Day 1",
               focusDescription: "Push",
@@ -740,10 +737,9 @@ describe("buildBoundedConversationContents", () => {
           createdAt: "2026-12-01T00:00:00.000Z",
           cycleWeeks: 2,
           currentWeekNumber: 2,
-          nextUncompletedSessionKey: "W2-D1",
+          nextUncompletedSessionKey: "W2-S1",
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 2,
               sessionLabel: "Einheit 4",
               focusDescription: "Push",
@@ -758,7 +754,7 @@ describe("buildBoundedConversationContents", () => {
     expect(prompt).toContain("2026-12-10:\n  Bench Press: 9×64@8.5");
     expect(prompt).toContain("2026-12-13 [deload]:\n  Bench Press: 10×58@6.5");
     expect(prompt).toContain(
-      "W2-Mon Einheit 4 (Push): [NEXT_SESSION] (use exact DELOAD_TARGET values below)",
+      "W2-S1 Einheit 4 (Push): [NEXT_SESSION] (use exact DELOAD_TARGET values below)",
     );
     expect(prompt).toContain("→ DELOAD_TARGET: 2×6-10 @RPE6.5");
     expect(inst).toContain("trainingPlan' MUST store normal non-deloaded base working targets");
@@ -809,10 +805,9 @@ describe("buildBoundedConversationContents", () => {
           createdAt: "2026-12-01T00:00:00.000Z",
           cycleWeeks: 2,
           currentWeekNumber: 2,
-          nextUncompletedSessionKey: "W2-D1",
+          nextUncompletedSessionKey: "W2-S1",
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 2,
               sessionLabel: "Einheit 4",
               focusDescription: "Push",
@@ -856,15 +851,14 @@ describe("buildBoundedConversationContents", () => {
           deloadTimeRemainingMs: 7 * 86_400_000,
           e1rm: {},
         },
-        completedSessionKeys: ["W1-D1"],
+        completedSessionKeys: ["W1-S1"],
         activePlan: {
           createdAt: "2026-12-01T00:00:00.000Z",
           cycleWeeks: 1,
           currentWeekNumber: 1,
-          nextUncompletedSessionKey: "W1-D1",
+          nextUncompletedSessionKey: "W1-S1",
           sessions: [
             {
-              dayOfWeek: 1,
               weekNumber: 1,
               sessionLabel: "Einheit 1",
               focusDescription: "Push",
@@ -883,7 +877,7 @@ describe("buildBoundedConversationContents", () => {
     );
 
     expect(prompt).toContain(
-      "W1-Mon Einheit 1 (Push): [NEXT_SESSION] (use exact DELOAD_TARGET values below)",
+      "W1-S1 Einheit 1 (Push): [NEXT_SESSION] (use exact DELOAD_TARGET values below)",
     );
     expect(prompt).toContain("Barbell Row: 3×6-10 @80kg → DELOAD_TARGET: 2×6-10 @72.5kg @RPE6.5");
   });
@@ -942,10 +936,9 @@ describe("buildBoundedConversationContents", () => {
         createdAt: "2026-12-01T00:00:00.000Z",
         cycleWeeks: 1,
         currentWeekNumber: 1,
-        nextUncompletedSessionKey: "W1-D1",
+        nextUncompletedSessionKey: "W1-S1",
         sessions: [
           {
-            dayOfWeek: 1,
             weekNumber: 1,
             sessionLabel: "Core",
             focusDescription: "Stability",
@@ -1042,5 +1035,98 @@ describe("buildBoundedConversationContents", () => {
     expect(prompt).not.toContain("# today");
     expect(prompt).not.toContain("1/3");
     expect(prompt).toContain("2026-12-18 [deload]:\n  Bench Press: 8×90@6.5");
+  });
+
+  it("formats # program with stable W{w}-S{n} headers without weekday names for new clients and emits sessionSelection: swapped", () => {
+    const prompt = assembleCoachingPrompt(
+      createPromptDto({
+        sessionSelection: "swapped",
+        completedSessionKeys: ["W1-S1"],
+        activePlan: {
+          createdAt: "2026-12-01T08:00:00.000Z",
+          cycleWeeks: 2,
+          currentWeekNumber: 1,
+          nextUncompletedSessionKey: "W1-S3",
+          sessions: [
+            {
+              id: "W1-S1",
+              weekNumber: 1,
+              sessionLabel: "Push",
+              focusDescription: "Chest",
+              exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+            },
+            {
+              id: "W1-S2",
+              weekNumber: 1,
+              sessionLabel: "Pull",
+              focusDescription: "Back",
+              exercises: [{ exerciseName: "Barbell Row", targetSets: 3, targetReps: "8" }],
+            },
+            {
+              id: "W1-S3",
+              weekNumber: 1,
+              sessionLabel: "Legs",
+              focusDescription: "Quads",
+              exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "6" }],
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(prompt).toContain("sessionSelection: swapped");
+    expect(prompt).toContain("W1-S1 Push (Chest): [DONE]");
+    expect(prompt).toContain("W1-S2 Pull (Back):");
+    expect(prompt).toContain("W1-S3 Legs (Quads): [NEXT_SESSION]");
+    expect(prompt).not.toContain("W1-Mon");
+    expect(prompt).not.toContain("W1-Fri");
+  });
+
+  it("omits # program in off_plan execution turns unless user asks to update the plan, and uses daysSinceLastLog fallback for >90d layoffs", () => {
+    const activePlan = {
+      createdAt: "2026-08-01T08:00:00.000Z",
+      cycleWeeks: 2,
+      currentWeekNumber: 1,
+      sessions: [
+        {
+          id: "W1-S1",
+          weekNumber: 1,
+          sessionLabel: "Push",
+          focusDescription: "Chest",
+          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        },
+      ],
+    };
+
+    const offPlanPrompt = assembleCoachingPrompt(
+      createPromptDto({
+        sessionSelection: "off_plan",
+        daysSinceLastLog: 120,
+        recentLogs: [],
+        activePlan,
+        question: "Give me a quick 30-min kettlebell circuit",
+      }),
+    );
+
+    expect(offPlanPrompt).toContain("planStatus: off_plan");
+    expect(offPlanPrompt).toContain("sessionSelection: off_plan");
+    expect(offPlanPrompt).toContain("restDays: 120");
+    expect(offPlanPrompt).not.toContain("# program");
+
+    // Asking to edit the training plan even while in off_plan still includes # program
+    const planEditPrompt = assembleCoachingPrompt(
+      createPromptDto({
+        sessionSelection: "off_plan",
+        activePlan,
+        question: "Can we update my training plan to 4 days per week?",
+      }),
+    );
+    expect(planEditPrompt).toContain("# program");
+
+    // System instruction includes swapped dosage rule and >= 14d detraining directive overriding NEXT:
+    const systemPrompt = buildSystemInstruction("execution");
+    expect(systemPrompt).toContain("sessionSelection: swapped");
+    expect(systemPrompt).toContain("restDays >= 14");
+    expect(systemPrompt).toMatch(/override/i);
   });
 });

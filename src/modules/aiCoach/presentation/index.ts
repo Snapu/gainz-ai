@@ -1,3 +1,10 @@
+export type {
+  SessionSwitcherCompletedRow,
+  SessionSwitcherRecoveryHint,
+  SessionSwitcherRow,
+  SessionSwitcherWeekGroup,
+} from "./components/SessionSwitcherSheet.vue";
+export { default as SessionSwitcherSheet } from "./components/SessionSwitcherSheet.vue";
 export { default as WorkoutExerciseCard } from "./components/WorkoutExerciseCard.vue";
 export { default as WorkoutExerciseList } from "./components/WorkoutExerciseList.vue";
 export * from "./composables/useCoachChatViewModel";

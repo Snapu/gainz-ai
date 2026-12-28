@@ -1,4 +1,5 @@
 import { computed, getCurrentInstance, onMounted, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import {
   type PlanSessionDisplayState,
   type ProjectedPlanSession,
@@ -7,6 +8,7 @@ import {
 import {
   formatTrainingPlanForShare,
   getAiErrorDescription,
+  resolveTodaysCoachWorkoutWithMeta,
   useAiOrchestratorStore,
   useCoachChatStore,
   useTrainingPlanStore,
@@ -22,6 +24,7 @@ export type { PlanSessionDisplayState };
 export type DisplayedPlanSession = ProjectedPlanSession;
 
 export function usePlanTabViewModel() {
+  const router = useRouter();
   const orchestratorStore = useAiOrchestratorStore();
   const chatStore = useCoachChatStore();
   const planStore = useTrainingPlanStore();
@@ -45,21 +48,34 @@ export function usePlanTabViewModel() {
   const phaseSnapshot = computed(() =>
     resolveTrainingPhaseSnapshot({
       plan: planStore.activePlan,
-      baseCompletedSessions: planStore.completedSessions,
+      baseCompletions: planStore.completedSessions,
+      deloadCompletions: planStore.deloadCompletions,
+      dailySelection: planStore.dailySelection,
       deloadContext: deloadStore.phaseContext,
       logs: logsStore.exerciseLogs,
       learnedMuscleMap: muscleMapStore.learnedMap,
+      resolveCoachCard: ({ trainingDay, planCreatedAt, activeSessionId, isTimestampStale }) =>
+        resolveTodaysCoachWorkoutWithMeta({
+          messages: chatStore.messages,
+          trainingDay,
+          planCreatedAt,
+          activeSessionId,
+          isTimestampStale,
+        }),
       planViewMode: planViewMode.value,
       deloadSessionFocusDescription: t("deload.planSessionFocus"),
     }),
   );
 
   const isShowingDeloadOverlay = computed(() => phaseSnapshot.value.isDeloadOverlayActive);
+  const isSwappedSession = computed(() => phaseSnapshot.value.sessionSelection === "swapped");
+  const isOffPlanMode = computed(() => phaseSnapshot.value.sessionSelection === "off_plan");
   const activeSessionIndex = computed<number>(() => phaseSnapshot.value.activeSessionIndex);
   const displayedSessions = computed<DisplayedPlanSession[]>(() => [
     ...phaseSnapshot.value.displayedSessions,
   ]);
   const isDeloadActive = computed(() => deloadStore.active);
+  const isReadOnlyBasePreview = computed(() => phaseSnapshot.value.isReadOnlyBasePreview);
   const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
   const deloadEndsAt = computed(() => deloadStore.targetEndsAt);
   const deloadProgressPercent = computed(() => deloadStore.progressPercent ?? 0);
@@ -145,6 +161,25 @@ export function usePlanTabViewModel() {
     deloadStore.dismissPostDeloadTransition();
   }
 
+  function trainSessionToday(sessionId: string) {
+    if (isReadOnlyBasePreview.value) return;
+    planStore.selectSessionForToday({ kind: "planned", sessionId });
+    void router?.push({ name: "home" });
+  }
+
+  function markSessionDone(sessionId: string) {
+    if (isReadOnlyBasePreview.value) return;
+    planStore.markSessionCompleted(sessionId, {
+      isDeload: deloadStore.active,
+      deloadStartedAt: deloadStore.phaseContext.activeRange?.start.toISOString(),
+    });
+  }
+
+  function reopenSession(sessionId: string) {
+    if (isReadOnlyBasePreview.value) return;
+    planStore.reopenSession(sessionId, { isDeload: deloadStore.active });
+  }
+
   if (getCurrentInstance()) {
     onMounted(() => {
       orchestratorStore.initialize();
@@ -157,6 +192,12 @@ export function usePlanTabViewModel() {
     activePlan,
     displayedSessions,
     activeSessionIndex,
+    isSwappedSession,
+    isOffPlanMode,
+    isReadOnlyBasePreview,
+    trainSessionToday,
+    markSessionDone,
+    reopenSession,
     showStarterBadge,
     starterRemainingCount,
     starterLimitCount,

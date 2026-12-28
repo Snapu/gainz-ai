@@ -5,5 +5,6 @@ export * from "./muscleGroups";
 export * from "./number";
 export * from "./parseData";
 export * from "./time";
+export * from "./trainingDay";
 export * from "./userProgress";
 export * from "./volumeLandmarkBounds";

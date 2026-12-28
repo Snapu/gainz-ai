@@ -131,6 +131,8 @@ function mountWithPinia(component: object, props: Record<string, unknown> = {}) 
 
 describe("InviteCodeForm, UpgradeCard, and MembershipSheet flows", () => {
   beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-27T12:00:00.000Z"));
     vi.clearAllMocks();
     localStorage.clear();
     sessionStorage.clear();
@@ -139,6 +141,7 @@ describe("InviteCodeForm, UpgradeCard, and MembershipSheet flows", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     document.body.innerHTML = "";
   });

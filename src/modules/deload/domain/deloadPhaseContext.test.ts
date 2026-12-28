@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { completeDeloadEarly, createDeloadPhase, type DeloadPhase } from "./deloadPhase";
-import {
-  resolveDeloadPhaseContext,
-  resolveDeloadPhaseContextFromRanges,
-} from "./deloadPhaseContext";
+import { resolveDeloadPhaseContext } from "./deloadPhaseContext";
 
 describe("resolveDeloadPhaseContext", () => {
   it("resolves normal non-deload state with defaultRpe 8.5", () => {
@@ -94,20 +91,6 @@ describe("resolveDeloadPhaseContext", () => {
     expect(ctx.getTimestampStaleReason("2026-06-10T09:15:00.000Z")).toBe("ended_deload");
     expect(ctx.clampSessionBoundary(new Date("2026-06-10T00:00:00.000Z").getTime())).toBe(
       completedAt.getTime(),
-    );
-  });
-
-  it("supports range-only fallback adapter for DTO callers without raw DeloadPhase history", () => {
-    const start = new Date("2026-06-10T12:00:00.000Z");
-    const end = new Date("2026-06-24T12:00:00.000Z");
-    const now = new Date("2026-06-10T12:30:00.000Z");
-    const ctx = resolveDeloadPhaseContextFromRanges("active", [{ start, end }], now);
-
-    expect(ctx.isActive).toBe(true);
-    expect(ctx.activeRange).toEqual({ start, end });
-    expect(ctx.defaultRpe).toBe(6.5);
-    expect(ctx.clampSessionBoundary(new Date("2026-06-10T00:00:00.000Z").getTime())).toBe(
-      start.getTime(),
     );
   });
 });
