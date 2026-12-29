@@ -111,6 +111,33 @@ const recoverEndpointResponseSchema = z.discriminatedUnion("status", [
   }),
 ]);
 
+type TrainingPlanDto = {
+  createdAt: string;
+  cycleWeeks: number;
+  currentWeekNumber: number;
+  nextUncompletedSessionKey?: string;
+  sessions: Array<{
+    id: string;
+    weekNumber: number;
+    sessionLabel: string;
+    focusDescription: string;
+    exercises: Array<{
+      exerciseName: string;
+      targetSets: number;
+      targetReps?: string;
+      targetDurationSeconds?: number;
+      targetDistanceMeters?: number;
+      targetWeight?: string;
+      targetRpe?: number;
+      restSeconds?: number;
+      notes?: string;
+      supersetId?: string;
+      isMetabolicProtocol?: boolean;
+      primaryMuscle?: string;
+    }>;
+  }>;
+};
+
 export type CoachActionRequestDto = {
   action: "coach";
   clientRequestId?: string;
@@ -223,32 +250,8 @@ export type CoachActionRequestDto = {
     type: string;
     dates: string[];
   }>;
-  activePlan?: {
-    createdAt: string;
-    cycleWeeks: number;
-    currentWeekNumber: number;
-    nextUncompletedSessionKey?: string;
-    sessions: Array<{
-      id: string;
-      weekNumber: number;
-      sessionLabel: string;
-      focusDescription: string;
-      exercises: Array<{
-        exerciseName: string;
-        targetSets: number;
-        targetReps?: string;
-        targetDurationSeconds?: number;
-        targetDistanceMeters?: number;
-        targetWeight?: string;
-        targetRpe?: number;
-        restSeconds?: number;
-        notes?: string;
-        supersetId?: string;
-        isMetabolicProtocol?: boolean;
-        primaryMuscle?: string;
-      }>;
-    }>;
-  } | null;
+  activePlan?: TrainingPlanDto | null;
+  previousCycle?: (TrainingPlanDto & { completedCount: number }) | null;
   completedSessionKeys?: string[];
 };
 
@@ -758,6 +761,15 @@ export function buildCoachActionRequestDto(
       phaseSnapshot.deload.allDeloadWindows,
     );
 
+  const mappedPreviousCycle = mapActivePlanDto(
+    intent.previousCycleForAudit,
+    phaseSnapshot.effectiveCompletedSessions,
+    false,
+    "default",
+    undefined,
+    phaseSnapshot.basePlan ? phaseSnapshot.currentWeekNumber : 1,
+  );
+
   return compactObject({
     action: "coach" as const,
     clientRequestId: options.clientRequestId,
@@ -808,6 +820,12 @@ export function buildCoachActionRequestDto(
           ? phaseSnapshot.currentWeekNumber
           : undefined,
     ),
+    previousCycle: mappedPreviousCycle
+      ? {
+          ...mappedPreviousCycle,
+          completedCount: clampNumber(phaseSnapshot.effectiveCompletedSessions.size, 0, 28),
+        }
+      : undefined,
     completedSessionKeys,
   });
 }
@@ -891,11 +909,10 @@ export function requestCoachingAdvice(
     ...options,
     clientRequestId: options.clientRequestId ?? crypto.randomUUID(),
   });
-  const isPlanningMode =
-    dto.mode === "planning" ||
-    options.previousMessages.length === 0 ||
-    dto.workoutPhase === "planning";
-  const clientTimeoutMs = isPlanningMode ? 65_000 : 48_000;
+  const isExtendedExecutionTimeout =
+    options.previousMessages.length === 0 || dto.workoutPhase === "planning";
+  const clientTimeoutMs =
+    dto.mode === "planning" ? 70_000 : isExtendedExecutionTimeout ? 65_000 : 48_000;
 
   return ResultAsync.fromPromise(
     postAiCoachStream<unknown>({

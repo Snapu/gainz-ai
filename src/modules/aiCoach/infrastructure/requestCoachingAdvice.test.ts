@@ -204,6 +204,13 @@ describe("requestCoachingAdvice", () => {
     );
     expect(planningDto.activePlan).toBeNull();
     expect(planningDto.completedSessionKeys).toEqual([]);
+    expect(planningDto.previousCycle).toMatchObject({
+      createdAt: existingPlan.createdAt,
+      cycleWeeks: 2,
+      completedCount: 1,
+    });
+    expect(planningDto.previousCycle?.sessions).toHaveLength(2);
+    expect(coachActionRequestDtoSchema.safeParse(planningDto).success).toBe(true);
 
     const executionDto = buildCoachActionRequestDto(
       createBaseRequest({
@@ -215,6 +222,7 @@ describe("requestCoachingAdvice", () => {
       planningNow,
     );
     expect(executionDto.activePlan).not.toBeNull();
+    expect(executionDto.previousCycle).toBeUndefined();
     // Progress-derived week number: W1-S2 is still in Week 1
     expect(executionDto.activePlan?.currentWeekNumber).toBe(1);
     expect(executionDto.activePlan?.nextUncompletedSessionKey).toBe("W1-S2");
@@ -660,7 +668,7 @@ describe("requestCoachingAdvice", () => {
       }),
     );
 
-    await vi.advanceTimersByTimeAsync(65_100);
+    await vi.advanceTimersByTimeAsync(70_100);
     const result = await pending;
 
     expect(result.isErr() && result.error).toBe("coaching-request-failed");

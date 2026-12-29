@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type AttemptTokenUsage,
   buildGeminiRequestBody,
+  EXECUTION_MODELS,
   generateWithFallback,
   NonRetryableModelError,
+  PLANNING_MODELS,
   RetryableModelError,
   streamWithFallback,
 } from "./gemini";
@@ -1078,5 +1080,109 @@ describe("streamWithFallback", () => {
       outputTokens: Math.ceil('{"coachMessage":"NoMeta"}'.length / 4),
       thinkingTokens: 0,
     });
+  });
+
+  it("exports mode-specific 2-model coaching chains excluding flash-lite from planning", () => {
+    expect(PLANNING_MODELS).toEqual(["gemini-2.5-flash", "gemini-3.8-flash"]);
+    expect(PLANNING_MODELS).not.toContain("gemini-3.5-flash-lite");
+    expect(EXECUTION_MODELS).toEqual(["gemini-2.5-flash", "gemini-3.5-flash-lite"]);
+  });
+
+  it("preserves fallback timeout budget and retries post-stream RetryableModelError when onAccumulatedText is undefined", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const encoder = new TextEncoder();
+    let attemptCount = 0;
+
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      attemptCount++;
+      if (attemptCount === 1) {
+        // Attempt 1 streams data slowly past 55% of 60_000ms (33_000ms) -> must abort at 33s without extending to 60s
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            });
+            setTimeout(() => {
+              if (init?.signal?.aborted) return;
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${makeChunkPayload([{ text: '{"coachMessage": "Slow' }])}\n\n`,
+                ),
+              );
+            }, 1_000);
+          },
+        });
+        return new Response(body, { status: 200 });
+      }
+      return new Response(
+        makeSseStream([
+          `data: ${makeChunkPayload([{ text: '{"coachMessage": "Recovered"}' }], "STOP")}\n\n`,
+        ]),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const promise = streamWithFallback({
+      geminiApiKey: "test-key",
+      models: ["gemini-2.5-flash", "gemini-3.8-flash"],
+      contents: [{ role: "user", parts: [{ text: "Build plan" }] }],
+      responseJsonSchema: { type: "object" },
+      temperature: 0.7,
+      timeoutMs: 60_000,
+      onAccumulatedText: undefined,
+      parseResponse: (json) => json,
+    });
+
+    await vi.advanceTimersByTimeAsync(33_500);
+    const result = await promise;
+    expect(attemptCount).toBe(2);
+    expect(result).toEqual({
+      data: { coachMessage: "Recovered" },
+      model: "gemini-3.8-flash",
+    });
+
+    // Also verify post-stream RetryableModelError preserves code and triggers fallback
+    vi.useRealTimers();
+    attemptCount = 0;
+    const integrityFetch = vi.fn(async () => {
+      attemptCount++;
+      const payload =
+        attemptCount === 1
+          ? '{"coachMessage":"Bad plan","valid":false}'
+          : '{"coachMessage":"Good plan","valid":true}';
+      return new Response(
+        makeSseStream([`data: ${makeChunkPayload([{ text: payload }], "STOP")}\n\n`]),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal("fetch", integrityFetch);
+
+    const integrityResult = await streamWithFallback({
+      geminiApiKey: "test-key",
+      models: ["gemini-2.5-flash", "gemini-3.8-flash"],
+      contents: [{ role: "user", parts: [{ text: "Build plan" }] }],
+      responseJsonSchema: { type: "object" },
+      temperature: 0.7,
+      timeoutMs: 60_000,
+      onAccumulatedText: undefined,
+      parseResponse: (json) => {
+        const obj = json as { valid?: boolean };
+        if (!obj.valid) {
+          throw new RetryableModelError("plan-integrity-failed:focus_muscle_mismatch");
+        }
+        return obj;
+      },
+    });
+
+    expect(integrityResult).toEqual({
+      data: { coachMessage: "Good plan", valid: true },
+      model: "gemini-3.8-flash",
+    });
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("reason=plan-integrity-failed:focus_muscle_mismatch"),
+    );
+    warnSpy.mockRestore();
   });
 });

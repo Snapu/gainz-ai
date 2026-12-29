@@ -589,12 +589,13 @@ describe("Supabase Edge Function Boundaries", () => {
     expect(violations).toEqual([]);
   });
 
-  it("keeps pure ai-coach backend modules (prompt, schemas, postProcess) and shared deloadMath free of HTTP/network side effects", async () => {
+  it("keeps pure ai-coach backend modules (prompt, schemas, postProcess, planAudit) and shared deloadMath free of HTTP/network side effects", async () => {
     const pureFiles = [
       "_shared/deloadMath.ts",
       "ai-coach/prompt.ts",
       "ai-coach/schemas.ts",
       "ai-coach/postProcess.ts",
+      "ai-coach/planAudit.ts",
     ];
     const forbiddenTokens = ["Deno.serve", "getDenoRuntime", "fetch(", "npm:jose"];
     const violations: string[] = [];

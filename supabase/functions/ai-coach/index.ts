@@ -3,8 +3,10 @@ import { buildBetaEvalInputSnapshot, recordBetaCoachEvalLog } from "../_shared/b
 import { formatEntitlementPayload } from "../_shared/entitlement.ts";
 import {
   type AttemptTokenUsage,
-  COACHING_MODELS,
+  EXECUTION_MODELS,
   generateWithFallback,
+  PLANNING_MODELS,
+  RetryableModelError,
   streamWithFallback,
 } from "../_shared/gemini.ts";
 import {
@@ -33,6 +35,7 @@ import {
   type TokenRequestKind,
 } from "../_shared/tokenCost.ts";
 import { executeClassifyAction } from "./classify.ts";
+import { buildPlanIntegrityContext, validateTrainingPlanIntegrity } from "./planAudit.ts";
 import {
   type GuardrailOverride,
   hasExplicitUserQuestion,
@@ -130,22 +133,26 @@ async function executeCoachAction(
   onAccumulatedText?: (accumulatedText: string) => boolean | undefined,
   onAttemptUsage?: (usage: AttemptTokenUsage) => void,
 ) {
+  const isPlanningMode = dto.mode === "planning";
   const allowPlanUpdate = shouldAllowPlanUpdate(dto.mode, dto.question);
   const allowStartDeload =
     dto.insights.deloadStatus !== "active" &&
     hasExplicitUserQuestion(dto.question) &&
     !isNegatedOrSkepticalDeloadQuestion(dto.question);
-  const thinkingLevel = dto.mode === "planning" ? "medium" : "low";
-  const maxOutputTokens = dto.mode === "planning" || allowPlanUpdate ? 8192 : 4096;
-  const isPlanningTimeout =
-    dto.mode === "planning" || dto.previousMessages.length === 0 || dto.workoutPhase === "planning";
-  const timeoutMs = isPlanningTimeout ? 55_000 : 40_000;
+  const thinkingLevel = "low";
+  const maxOutputTokens = isPlanningMode || allowPlanUpdate ? 8192 : 4096;
+  const isExtendedExecutionTimeout =
+    dto.previousMessages.length === 0 || dto.workoutPhase === "planning";
+  const timeoutMs = isPlanningMode ? 60_000 : isExtendedExecutionTimeout ? 55_000 : 40_000;
   const prompt = assembleCoachingPrompt(dto);
-  const contents = buildBoundedConversationContents(dto.previousMessages, prompt);
+  const contents = buildBoundedConversationContents(
+    isPlanningMode ? [] : dto.previousMessages,
+    prompt,
+  );
 
   const result = await streamFn({
     geminiApiKey,
-    models: COACHING_MODELS,
+    models: isPlanningMode ? PLANNING_MODELS : EXECUTION_MODELS,
     contents,
     systemInstruction: buildSystemInstruction(dto.mode),
     responseJsonSchema: createCoachingAdviceJsonSchema(
@@ -159,8 +166,23 @@ async function executeCoachAction(
     thinkingConfig: { level: thinkingLevel, includeThoughts: false },
     maxOutputTokens,
     timeoutMs,
-    parseResponse: (parsedJson) => parseCoachingAdviceResponse(parsedJson, dto.mode),
-    onAccumulatedText,
+    parseResponse: (parsedJson) => {
+      const parsed = parseCoachingAdviceResponse(parsedJson, dto.mode);
+      if (isPlanningMode && parsed.trainingPlan) {
+        const audit = validateTrainingPlanIntegrity(
+          parsed.trainingPlan,
+          buildPlanIntegrityContext(dto),
+        );
+        if (!audit.ok) {
+          console.warn(
+            `[ai-coach] rejected_training_plan violations=${audit.violations.join(",")}`,
+          );
+          throw new RetryableModelError(`plan-integrity-failed:${audit.violations.join(",")}`);
+        }
+      }
+      return parsed;
+    },
+    onAccumulatedText: isPlanningMode ? undefined : onAccumulatedText,
     onAttemptUsage,
   });
 
@@ -384,7 +406,15 @@ function createCoachStreamResponse(params: {
   const entitlementSource = authRow.admitted_source ?? authRow.entitlement_source;
   const attemptUsages: AttemptTokenUsage[] = [];
   const encoder = new TextEncoder();
+  const isPlanningMode = dto.mode === "planning";
   let streamClosedOrCancelled = false;
+  let keepaliveId: ReturnType<typeof setInterval> | undefined;
+  const clearKeepalive = () => {
+    if (keepaliveId !== undefined) {
+      clearInterval(keepaliveId);
+      keepaliveId = undefined;
+    }
+  };
 
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -395,11 +425,13 @@ function createCoachStreamResponse(params: {
           return true;
         } catch {
           streamClosedOrCancelled = true;
+          clearKeepalive();
           return false;
         }
       };
 
       const close = () => {
+        clearKeepalive();
         if (streamClosedOrCancelled) return;
         streamClosedOrCancelled = true;
         try {
@@ -408,6 +440,21 @@ function createCoachStreamResponse(params: {
           // Stream already closed or cancelled by client
         }
       };
+
+      if (isPlanningMode) {
+        keepaliveId = setInterval(() => {
+          if (streamClosedOrCancelled) {
+            clearKeepalive();
+            return;
+          }
+          try {
+            controller.enqueue(encoder.encode(": keepalive\n\n"));
+          } catch {
+            streamClosedOrCancelled = true;
+            clearKeepalive();
+          }
+        }, 10_000);
+      }
 
       const failRequest = async (skipMarkFailed = false) => {
         await settleCoachFailure({
@@ -434,7 +481,7 @@ function createCoachStreamResponse(params: {
               config.geminiApiKey,
               authRow,
               deps.streamWithFallback,
-              createPreviewEmitter(emit),
+              isPlanningMode ? undefined : createPreviewEmitter(emit),
               (usage) => {
                 attemptUsages.push(usage);
               },
@@ -503,6 +550,7 @@ function createCoachStreamResponse(params: {
     },
     cancel() {
       streamClosedOrCancelled = true;
+      clearKeepalive();
     },
   });
 

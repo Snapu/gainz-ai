@@ -135,7 +135,8 @@ curl -X POST "https://<PROJECT_REF>.supabase.co/functions/v1/auth-token" \
 - **Endpoint Path**: `POST /functions/v1/ai-coach`
 - **Authentication**: **Mandatory** `Authorization: Bearer <google_token>` (Google OIDC ID token via JWKS, or OAuth access token fallback via `tokeninfo`)
 - **Upstream Models**:
-  - Coaching: `gemini-3.8-flash` (Primary) → `gemini-3.5-flash-lite`
+  - Coaching (`planning`): `gemini-2.5-flash` (Primary) → `gemini-3.8-flash`
+  - Coaching (`execution`): `gemini-2.5-flash` (Primary) → `gemini-3.5-flash-lite`
   - Classification: `gemini-3.5-flash-lite` (Primary) → `gemini-3.8-flash`
 - **Daily Quotas**:
   - `coach`: Default 15 requests per UTC day (configured via `AI_DAILY_COACH_LIMIT`).
@@ -225,24 +226,27 @@ Requests are validated with strict Zod schemas and capped at `100 KB` HTTP body 
   }>;                           // Max 40 turns
   events?: Array<{ type: string; dates: string[] }>; // Max 50 events
   activePlan?: object | null;
+  previousCycle?: (object & { completedCount: number }) | null; // Planning mode only (CycleAudit)
   completedSessionKeys?: string[];
 }
 ```
 
 #### Constraints, Cost Guardrails & Timeouts
 
-- **Server-Side IP & Prompt Assembly**: Prompt templates, system instructions, Zod response validation, and clinical post-processing (`supabase/functions/ai-coach/prompt.ts`, `schemas.ts`, `postProcess.ts`) reside exclusively on the server.
+- **Server-Side IP & Prompt Assembly**: Prompt templates, system instructions, Zod response validation, plan-integrity auditing, and clinical post-processing (`supabase/functions/ai-coach/prompt.ts`, `schemas.ts`, `planAudit.ts`, `postProcess.ts`) reside exclusively on the server.
 - **Closed Schema & Thinking Levels**:
-  - `mode: "planning"`: `thinkingConfig: { level: "medium", includeThoughts: false }` (`thinkingLevel: "MEDIUM"` on Gemini 3), includes `trainingPlan` output schema.
-  - `mode: "execution"`: `thinkingConfig: { level: "low", includeThoughts: false }` (`thinkingLevel: "LOW"` on Gemini 3); `trainingPlan` output schema is only enabled if the athlete's `question` explicitly requests a schedule/split/plan update (`shouldAllowPlanUpdate`).
+  - `mode: "planning"`: `thinkingConfig: { level: "low", includeThoughts: false }` (`thinkingLevel: "LOW"` on Gemini 3 / `thinkingBudget: 256` on Gemini 2.5), includes `trainingPlan` output schema, isolates `previousMessages`/`# plan`, and runs `CycleAudit` on `previousCycle`.
+  - `mode: "execution"`: `thinkingConfig: { level: "low", includeThoughts: false }`; `trainingPlan` output schema is enabled when the athlete's `question` requests a schedule/split/plan update or flags structural flaws in `# program` (`shouldAllowPlanUpdate`).
   - `action: "classify"`: `thinkingConfig: { level: "minimal", includeThoughts: false }` (`thinkingLevel: "MINIMAL"` on Gemini 3 lite / `"LOW"` fallback).
 - **Idempotency & Lock Recovery (`clientRequestId`)**: When a valid UUID v4 `clientRequestId` is provided on `action: "coach"`, the Edge Function claims an atomic lock in `public.ai_request_results` before consuming quota:
   - Duplicate `action: "coach"` request while the original execution is still running returns `202 Accepted` (`{ "status": "processing" }`) without double-charging quota (or `200 OK` JSON `{ advice, quota }` if already completed, or `502 Bad Gateway` if already failed).
   - For interrupted mobile runs, the client calls `action: "recover"`, which uses atomic `DELETE ... RETURNING` on terminal `completed` / `failed` rows (single-use recovery; subsequent `recover` calls return `404`).
-- **Response Validation & Fallback**: For `coach`, structured JSON outputs are validated with `parseCoachingAdviceResponse` inside `streamWithFallback` (while `classify` validates via `generateWithFallback`). On `coach`, malformed model JSON or upstream stream errors automatically fall back across configured Gemini models until the first non-whitespace `preview` chunk commits; post-commit or all-model failures invoke `refund_ai_quota`, mark the idempotency row `failed`, and emit an SSE `event: error` payload.
+- **Response Validation & Fallback**: For `coach`, structured JSON outputs are validated with `parseCoachingAdviceResponse` inside `streamWithFallback` (while `classify` validates via `generateWithFallback`).
+  - In `mode: "planning"`, premature `preview` emission is disabled (SSE `: keepalive` comments hold the connection open) and `validateTrainingPlanIntegrity` rejects structurally defective plans with `RetryableModelError` so fallback across `PLANNING_MODELS` (`gemini-2.5-flash` → `gemini-3.8-flash`) executes cleanly.
+  - In `mode: "execution"`, malformed model JSON or upstream stream errors fall back across `EXECUTION_MODELS` (`gemini-2.5-flash` → `gemini-3.5-flash-lite`) until the first non-whitespace `preview` chunk commits; post-commit or all-model failures invoke `refund_ai_quota`, mark the idempotency row `failed`, and emit an SSE `event: error` payload.
 - **Timeouts**:
-  - Server: `55,000ms` (`mode === "planning" || previousMessages.length === 0 || workoutPhase === "planning"`), `40,000ms` (Coaching Follow-ups), `30,000ms` (`classify`).
-  - Client: `65,000ms` (`mode === "planning" || previousMessages.length === 0 || workoutPhase === "planning"`), `48,000ms` (Coaching Follow-ups), `35,000ms` (`classify`), `15,000ms` (`recover`).
+  - Server: `60,000ms` (`mode === "planning"`), `55,000ms` (extended execution turns: `previousMessages.length === 0 || workoutPhase === "planning"`), `40,000ms` (Coaching Follow-ups), `30,000ms` (`classify`).
+  - Client: `70,000ms` (`mode === "planning"`), `65,000ms` (extended execution turns), `48,000ms` (Coaching Follow-ups), `35,000ms` (`classify`), `15,000ms` (`recover`).
 
 #### Example Request
 
