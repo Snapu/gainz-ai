@@ -1082,10 +1082,9 @@ describe("streamWithFallback", () => {
     });
   });
 
-  it("exports mode-specific 2-model coaching chains excluding flash-lite from planning", () => {
-    expect(PLANNING_MODELS).toEqual(["gemini-2.5-flash", "gemini-3.8-flash"]);
-    expect(PLANNING_MODELS).not.toContain("gemini-3.5-flash-lite");
-    expect(EXECUTION_MODELS).toEqual(["gemini-2.5-flash", "gemini-3.5-flash-lite"]);
+  it("exports mode-specific 2-model Gemini 3 coaching chains", () => {
+    expect(PLANNING_MODELS).toEqual(["gemini-3.8-flash", "gemini-3.5-flash-lite"]);
+    expect(EXECUTION_MODELS).toEqual(["gemini-3.8-flash", "gemini-3.5-flash-lite"]);
   });
 
   it("preserves fallback timeout budget and retries post-stream RetryableModelError when onAccumulatedText is undefined", async () => {

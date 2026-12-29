@@ -3,9 +3,9 @@ import { estimateTokensFromChars } from "./tokenCost.ts";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 const MAX_MODEL_ATTEMPTS = 2;
 
-export const PLANNING_MODELS = ["gemini-2.5-flash", "gemini-3.8-flash"] as const;
+export const PLANNING_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"] as const;
 
-export const EXECUTION_MODELS = ["gemini-2.5-flash", "gemini-3.5-flash-lite"] as const;
+export const EXECUTION_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"] as const;
 
 export const CLASSIFICATION_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"] as const;
 
