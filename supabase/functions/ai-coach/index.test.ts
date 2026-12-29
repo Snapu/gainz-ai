@@ -427,7 +427,7 @@ describe("handleAiCoachRequest", () => {
     const events = await readSseEvents(response);
     expect(events.map((e) => e.event)).toEqual(["complete"]);
     const genCall = streamSpy.mock.calls[0]?.[0];
-    expect(genCall?.models).toEqual(["gemini-2.5-flash", "gemini-3.8-flash"]);
+    expect(genCall?.models).toEqual(["gemini-3.8-flash", "gemini-3.5-flash-lite"]);
     expect(genCall?.thinkingConfig).toEqual({ level: "low", includeThoughts: false });
     expect(genCall?.timeoutMs).toBe(60_000);
     expect(genCall?.onAccumulatedText).toBeUndefined();
