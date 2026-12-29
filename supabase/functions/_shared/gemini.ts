@@ -3,7 +3,9 @@ import { estimateTokensFromChars } from "./tokenCost.ts";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 const MAX_MODEL_ATTEMPTS = 2;
 
-export const COACHING_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"] as const;
+export const PLANNING_MODELS = ["gemini-2.5-flash", "gemini-3.8-flash"] as const;
+
+export const EXECUTION_MODELS = ["gemini-2.5-flash", "gemini-3.5-flash-lite"] as const;
 
 export const CLASSIFICATION_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"] as const;
 
@@ -311,7 +313,10 @@ function parseCompletedJson<T>(rawText: string, parseResponse: (parsedJson: unkn
 
   try {
     return parseResponse(parsedJson);
-  } catch {
+  } catch (err) {
+    if (err instanceof RetryableModelError) {
+      throw err;
+    }
     throw new RetryableModelError("schema-validation-failed");
   }
 }
@@ -534,7 +539,7 @@ async function streamSingleGeminiModel<T>(
       }
       if (!text) return;
 
-      if (accumulatedText.trim().length > 0) {
+      if (onAccumulatedText && accumulatedText.trim().length > 0) {
         timer.extendToDeadline();
       }
       if (onAccumulatedText?.(accumulatedText) === true) {

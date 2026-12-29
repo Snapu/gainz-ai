@@ -33,32 +33,36 @@ describe("resolveEffectiveCoachingMode", () => {
 });
 
 describe("resolveCoachingIntent", () => {
-  it("hides the active plan from the prompt when planning", () => {
+  it("hides the active plan from # program while exposing previousCycleForAudit when planning", () => {
     expect(resolveCoachingIntent({ requestedMode: "planning", activePlan })).toEqual({
       effectiveMode: "planning",
       activePlanForPrompt: undefined,
+      previousCycleForAudit: activePlan,
     });
   });
 
-  it("exposes the active plan in execution mode", () => {
+  it("exposes the active plan and omits previousCycleForAudit in execution mode", () => {
     expect(resolveCoachingIntent({ requestedMode: "execution", activePlan })).toEqual({
       effectiveMode: "execution",
       activePlanForPrompt: activePlan,
+      previousCycleForAudit: undefined,
     });
   });
 
-  it("plans without a plan context when no active plan exists", () => {
+  it("plans without a plan or audit context when no active plan exists", () => {
     expect(resolveCoachingIntent({ requestedMode: "execution", activePlan: null })).toEqual({
       effectiveMode: "planning",
       activePlanForPrompt: undefined,
+      previousCycleForAudit: undefined,
     });
   });
 
-  it("plans when an active plan exists but has 0 sessions (corrupted or empty)", () => {
+  it("plans without previousCycleForAudit when an active plan exists but has 0 sessions (corrupted or empty)", () => {
     const emptyPlan = TrainingPlan.create("2026-10-20T08:00:00.000Z", 2, []);
     expect(resolveCoachingIntent({ requestedMode: "execution", activePlan: emptyPlan })).toEqual({
       effectiveMode: "planning",
       activePlanForPrompt: undefined,
+      previousCycleForAudit: undefined,
     });
   });
 });

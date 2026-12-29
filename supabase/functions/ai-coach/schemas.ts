@@ -216,6 +216,18 @@ const monthlyTrainingSummaryDtoSchema = z.object({
   exercises: z.array(trainingSummaryExerciseDtoSchema).max(20),
 });
 
+const trainingPlanDtoSchema = z.object({
+  createdAt: z.string().max(40),
+  cycleWeeks: z.number().int().min(1).max(4),
+  currentWeekNumber: z.number().int().min(1).max(4),
+  nextUncompletedSessionKey: z.string().max(20).optional(),
+  sessions: z.array(plannedSessionDtoSchema).max(28),
+});
+
+const previousCycleDtoSchema = trainingPlanDtoSchema.extend({
+  completedCount: z.number().int().min(0).max(28),
+});
+
 const uuidV4Schema = z.uuid({ version: "v4" });
 
 export const coachActionRequestDtoSchema = z.object({
@@ -311,16 +323,8 @@ export const coachActionRequestDtoSchema = z.object({
     )
     .max(50)
     .optional(),
-  activePlan: z
-    .object({
-      createdAt: z.string().max(40),
-      cycleWeeks: z.number().int().min(1).max(4),
-      currentWeekNumber: z.number().int().min(1).max(4),
-      nextUncompletedSessionKey: z.string().max(20).optional(),
-      sessions: z.array(plannedSessionDtoSchema).max(28),
-    })
-    .nullable()
-    .optional(),
+  activePlan: trainingPlanDtoSchema.nullable().optional(),
+  previousCycle: previousCycleDtoSchema.nullable().optional(),
   completedSessionKeys: z.array(z.string().max(20)).max(28).optional(),
 });
 

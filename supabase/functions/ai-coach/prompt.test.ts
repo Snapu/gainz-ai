@@ -1129,4 +1129,117 @@ describe("buildBoundedConversationContents", () => {
     expect(systemPrompt).toContain("restDays >= 14");
     expect(systemPrompt).toMatch(/override/i);
   });
+
+  it("isolates planning mode from previousMessages/# plan, omits empty # exercises, and always includes # goals, # history, # logs, and pattern", () => {
+    const prompt = assembleCoachingPrompt(
+      createPromptDto({
+        mode: "planning",
+        question: undefined,
+        userProfile: {
+          fitnessGoal: ["build_muscle"],
+          fitnessLevel: "beginner",
+          workoutDaysPerWeek: 5,
+          workoutDurationMinutes: 60,
+          equipmentAccess: ["barbell_rack", "bench", "cable_machine", "pull_up_bar", "dip_bar"],
+          freeUserInput: "Protect lower back, focus on hypertrophy",
+        },
+        insights: {
+          ...createPromptDto().insights,
+          e1rm: {},
+        },
+        recentLogs: [],
+        trainingSummaries: [
+          {
+            year: 2026,
+            month: 11,
+            workoutDays: 12,
+            exercises: [{ exerciseName: "Squat", sets: 24, totalReps: 180, maxWeight: 90 }],
+          },
+        ],
+        previousMessages: [
+          {
+            role: "coach",
+            timestamp: "2026-12-29T14:39:00.000Z",
+            content: JSON.stringify({
+              coachMessage: "Plan 1",
+              recommendedWorkout: [
+                { exerciseName: "Barbell Bench Press", targetSets: 3, targetReps: "8-10" },
+                { exerciseName: "Dip", targetSets: 3, targetReps: "8-12" },
+              ],
+            }),
+          },
+        ],
+      }),
+    );
+
+    expect(prompt).not.toContain("# plan");
+    expect(prompt).not.toContain("Barbell Bench Press");
+    expect(prompt).not.toContain("# exercises");
+    expect(prompt).toContain("# goals\nProtect lower back, focus on hypertrophy");
+    expect(prompt).toContain("# history");
+    expect(prompt).toContain("Squat");
+  });
+
+  it("emits # cycle_audit without leaking exercises for defective previousCycle and emits skeleton-only # previous_cycle for valid completed cycles", () => {
+    const defectivePrompt = assembleCoachingPrompt(
+      createPromptDto({
+        mode: "planning",
+        userProfile: {
+          fitnessGoal: ["build_muscle"],
+          workoutDaysPerWeek: 5,
+          workoutDurationMinutes: 60,
+        },
+        previousCycle: {
+          createdAt: "2026-12-29T14:00:00.000Z",
+          cycleWeeks: 2,
+          currentWeekNumber: 1,
+          completedCount: 0,
+          sessions: [
+            {
+              id: "W1-S1",
+              weekNumber: 1,
+              sessionLabel: "Unterkörper & Rumpf",
+              focusDescription: "Beine",
+              exercises: [
+                {
+                  exerciseName: "Barbell Bench Press",
+                  targetSets: 3,
+                  targetReps: "8-10",
+                  primaryMuscle: "Chest",
+                },
+                {
+                  exerciseName: "Cable Row",
+                  targetSets: 3,
+                  targetReps: "10-12",
+                  primaryMuscle: "Upper Back",
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(defectivePrompt).toContain("# cycle_audit");
+    expect(defectivePrompt).toContain("priorPlan: discarded");
+    expect(defectivePrompt).not.toContain("# previous_cycle");
+    expect(defectivePrompt).not.toContain("Barbell Bench Press");
+
+    const systemInstruction = buildSystemInstruction("planning");
+    expect(systemInstruction).toContain("# cycle_audit");
+    expect(systemInstruction).toContain("# previous_cycle");
+    expect(systemInstruction).toMatch(/targetWeight/i);
+    expect(systemInstruction).toMatch(/50–65|50-65/);
+  });
+
+  it("enables optional trainingPlan schema in execution mode when athlete flags structural flaws in their program", () => {
+    expect(
+      shouldAllowPlanUpdate("execution", "Why are there upper-body lifts on my Lower Body day?"),
+    ).toBe(true);
+    expect(shouldAllowPlanUpdate("execution", "Warum habe ich Bankdrücken am Beintag?")).toBe(true);
+    expect(shouldAllowPlanUpdate("execution", "Beine fehlen komplett, nur Oberkörper!")).toBe(true);
+    expect(shouldAllowPlanUpdate("execution", "How many warmup sets should I do today?")).toBe(
+      false,
+    );
+  });
 });

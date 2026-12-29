@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type { GenerateWithFallbackOptions, StreamWithFallbackOptions } from "../_shared/gemini";
+import {
+  type GenerateWithFallbackOptions,
+  type StreamWithFallbackOptions,
+  streamWithFallback,
+} from "../_shared/gemini";
 import { type AiCoachHandlerDeps, handleAiCoachRequest } from "./index";
 import { COACH_PROMPT_VERSION, deriveCoachRequestKind } from "./prompt";
 import {
@@ -403,22 +407,167 @@ describe("handleAiCoachRequest", () => {
     expect(genCall?.timeoutMs).toBe(40_000);
   });
 
-  it("uses thinkingLevel medium and enables trainingPlan schema for planning mode", async () => {
+  it("uses thinkingLevel low, 60s timeout, PLANNING_MODELS, isolated contents, and deferred preview for planning mode", async () => {
     const { deps, streamSpy } = createDeps();
     const response = await handleAiCoachRequest(
       createJsonRequest(
-        createValidCoachDto({ mode: "planning", question: "Build my 4-week split" }),
+        createValidCoachDto({
+          mode: "planning",
+          question: "Build my 2-week split",
+          previousMessages: [
+            { role: "user", content: "Old chat", timestamp: "2026-11-15T09:00:00.000Z" },
+            { role: "coach", content: "Old reply", timestamp: "2026-11-15T09:01:00.000Z" },
+          ],
+        }),
       ),
       deps,
     );
 
     expect(response.status).toBe(200);
-    await readSseEvents(response);
+    const events = await readSseEvents(response);
+    expect(events.map((e) => e.event)).toEqual(["complete"]);
     const genCall = streamSpy.mock.calls[0]?.[0];
-    expect(genCall?.thinkingConfig).toEqual({ level: "medium", includeThoughts: false });
+    expect(genCall?.models).toEqual(["gemini-2.5-flash", "gemini-3.8-flash"]);
+    expect(genCall?.thinkingConfig).toEqual({ level: "low", includeThoughts: false });
+    expect(genCall?.timeoutMs).toBe(60_000);
+    expect(genCall?.onAccumulatedText).toBeUndefined();
+    expect(genCall?.contents).toHaveLength(1);
     expect(
       (genCall?.responseJsonSchema.properties as Record<string, unknown>)?.trainingPlan,
     ).toBeDefined();
+  });
+
+  it("retries fallback model in planning mode when primary model returns a structurally defective trainingPlan", async () => {
+    const encoder = new TextEncoder();
+    const sseBody = (jsonText: string) =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                candidates: [{ content: { parts: [{ text: jsonText }] }, finishReason: "STOP" }],
+              })}\n\n`,
+            ),
+          );
+          controller.close();
+        },
+      });
+
+    const defectivePlanAdvice = {
+      coachMessage: "Dein neuer Plan",
+      suggestedFollowUps: [{ label: "Anpassen", prompt: "Kannst du eine Übung tauschen?" }],
+      recommendedWorkout: [
+        {
+          exerciseName: "Barbell Bench Press",
+          targetSets: 3,
+          targetReps: "8-10",
+          restSeconds: 150,
+        },
+      ],
+      trainingPlan: {
+        cycleWeeks: 1,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "Unterkörper & Rumpf",
+            focusDescription: "Fokus auf Beine",
+            exercises: [
+              {
+                exerciseName: "Barbell Bench Press",
+                targetSets: 3,
+                targetReps: "8-10",
+                primaryMuscle: "Chest",
+              },
+              {
+                exerciseName: "Cable Row",
+                targetSets: 3,
+                targetReps: "10-12",
+                primaryMuscle: "Upper Back",
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const validPlanAdvice = {
+      coachMessage: "Dein ausgewogener Unterkörper-Plan",
+      suggestedFollowUps: [{ label: "Anpassen", prompt: "Kannst du eine Übung tauschen?" }],
+      recommendedWorkout: [
+        { exerciseName: "Barbell Squat", targetSets: 3, targetReps: "6-8", restSeconds: 150 },
+      ],
+      trainingPlan: {
+        cycleWeeks: 1,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "Unterkörper & Rumpf",
+            focusDescription: "Fokus auf Beine",
+            exercises: [
+              {
+                exerciseName: "Barbell Squat",
+                targetSets: 3,
+                targetReps: "6-8",
+                primaryMuscle: "Quads",
+              },
+              {
+                exerciseName: "Barbell Romanian Deadlift",
+                targetSets: 3,
+                targetReps: "8-10",
+                primaryMuscle: "Hamstrings",
+              },
+              {
+                exerciseName: "Bulgarian Split Squat",
+                targetSets: 3,
+                targetReps: "10-12",
+                primaryMuscle: "Quads",
+              },
+              {
+                exerciseName: "Standing Barbell Calf Raise",
+                targetSets: 3,
+                targetReps: "12-15",
+                primaryMuscle: "Calves",
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    let fetchCount = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      fetchCount++;
+      return new Response(
+        sseBody(JSON.stringify(fetchCount === 1 ? defectivePlanAdvice : validPlanAdvice)),
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
+    });
+
+    try {
+      const { deps } = createDeps({ streamWithFallback });
+      const response = await handleAiCoachRequest(
+        createJsonRequest(
+          createValidCoachDto({
+            mode: "planning",
+            userProfile: {
+              fitnessGoal: ["build_muscle"],
+              workoutDaysPerWeek: 1,
+              workoutDurationMinutes: 60,
+            },
+          }),
+        ),
+        deps,
+      );
+
+      expect(response.status).toBe(200);
+      const events = await readSseEvents(response);
+      expect(events.map((e) => e.event)).toEqual(["complete"]);
+      expect(fetchCount).toBe(2);
+      const completePayload = events[0]?.data as { advice?: { coachMessage?: string } };
+      expect(completePayload.advice?.coachMessage).toBe("Dein ausgewogener Unterkörper-Plan");
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("enables trainingPlan schema in execution mode when user explicitly asks to update plan", async () => {
