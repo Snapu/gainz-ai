@@ -19,6 +19,7 @@ import {
   parsePositiveIntEnv,
   readJsonBodyWithLimit,
 } from "../_shared/http.ts";
+import { formatPlanMetricsLines } from "../_shared/planMath.ts";
 import {
   type AuthorizeAiRequestRow,
   authorizeAiRequest,
@@ -26,7 +27,6 @@ import {
   formatQuotaPayload,
   refundQuota,
 } from "../_shared/quota.ts";
-import { formatPlanMetricsLines } from "../_shared/planMath.ts";
 import { deriveSubjectDigests, loadAbusePreventionPeppers } from "../_shared/subjectDigest.ts";
 import {
   type EntitlementSource,
@@ -161,7 +161,10 @@ function buildPlanRepairPrompt(audit: PlanIntegrityResult): string {
     ...(audit.softViolations.length > 0
       ? [`soft_violations: [${audit.softViolations.join(", ")}]`]
       : []),
-    ...formatPlanMetricsLines(audit.metrics.sessionEstimatedMinutes, audit.metrics.weeklyMuscleSets),
+    ...formatPlanMetricsLines(
+      audit.metrics.sessionEstimatedMinutes,
+      audit.metrics.weeklyMuscleSets,
+    ),
     "diagnostics:",
     ...audit.diagnostics.map((d) => `- ${d}`),
     "Fix ALL violations while honoring # session (days, sessionMins, location, equipment, priorities), # goals, # muscles, and # exercises. Keep coachMessage natural, concise, and aligned with the repaired plan — never mention this audit or internal schema fields.",
