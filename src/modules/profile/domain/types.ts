@@ -3,6 +3,9 @@ import { z } from "zod";
 import {
   AvatarGenderSchema,
   AvatarStartBuildSchema,
+  type MusclePriorities,
+  normalizeMusclePriorities,
+  parseMusclePriorityColumns,
   parseOptionalNumber,
 } from "@/modules/sharedKernel/domain";
 import { EquipmentAccessSchema } from "./equipment";
@@ -70,7 +73,12 @@ const tolerantOptionalEnumSchema = <T extends z.ZodTypeAny>(enumSchema: T) =>
     enumSchema.optional().catch(undefined),
   );
 
-export const UserProfileSchema = z.object({
+const musclePrioritiesSchema = z.preprocess(
+  normalizeMusclePriorities,
+  z.custom<MusclePriorities>((val) => val !== null && typeof val === "object").optional(),
+);
+
+const BaseUserProfileSchema = z.object({
   age: optionalNumberSchema,
   heightCm: optionalNumberSchema,
   weightKg: optionalNumberSchema,
@@ -80,9 +88,25 @@ export const UserProfileSchema = z.object({
   workoutDurationMinutes: optionalPositiveNumberSchema,
   workoutLocation: optionalEnumSchema(WorkoutLocationSchema),
   equipmentAccess: EquipmentAccessSchema,
+  musclePriorities: musclePrioritiesSchema,
   avatarGender: tolerantOptionalEnumSchema(AvatarGenderSchema),
   avatarStartBuild: tolerantOptionalEnumSchema(AvatarStartBuildSchema),
   freeUserInput: z.preprocess((val) => (val === "" ? undefined : val), z.string().optional()),
 });
+
+/**
+ * Hydrates both structured `musclePriorities` objects and flat Google Sheets columns
+ * (`focusMuscles`, `maintainMuscles`) tolerantly so manual sheet edits never break loads.
+ */
+export const UserProfileSchema = z.preprocess((raw) => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const record = raw as Record<string, unknown>;
+  if (record.musclePriorities !== undefined) return record;
+  if (!("focusMuscles" in record) && !("maintainMuscles" in record)) return record;
+  return {
+    ...record,
+    musclePriorities: parseMusclePriorityColumns(record.focusMuscles, record.maintainMuscles),
+  };
+}, BaseUserProfileSchema);
 
 export type UserProfile = z.infer<typeof UserProfileSchema>;

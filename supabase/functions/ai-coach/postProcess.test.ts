@@ -11,18 +11,21 @@ describe("postProcessCoachingAdvice", () => {
         targetSets: 3,
         targetReps: "10",
         restSeconds: 60,
+        movementPattern: "isolation",
       },
       {
         exerciseName: "Bench Press",
         targetSets: 3,
         targetReps: "5",
         restSeconds: 120,
+        movementPattern: "compound_push",
       },
       {
         exerciseName: "Squat",
         targetSets: 3,
         targetReps: "8-12",
         restSeconds: 200,
+        movementPattern: "compound_squat",
       },
     ],
     startDeload: true,
@@ -692,12 +695,14 @@ describe("postProcessCoachingAdvice", () => {
           targetSets: 3,
           targetReps: "10-12",
           restSeconds: 60,
+          movementPattern: "isolation",
         },
         {
           exerciseName: "Kabelzug Flys",
           targetSets: 3,
           targetReps: "12-15",
           restSeconds: 60,
+          movementPattern: "isolation",
         },
       ],
     };
@@ -2013,5 +2018,115 @@ describe("postProcessCoachingAdvice", () => {
       activePlan,
     );
     expect(backfilled.recommendedWorkout?.[0]?.exerciseName).toBe("Barbell Row");
+  });
+
+  it("classifies compounds before empty secondaryMuscles, clamps superset rests symmetrically, strips orphan supersets, and strips recommendedWorkout on execution-mode PlanProposals", () => {
+    const res = postProcessCoachingAdvice(
+      {
+        coachMessage: "2-Wochen-Plan Vorschlag.",
+        trainingPlan: {
+          cycleWeeks: 2,
+          sessions: [
+            {
+              weekNumber: 1,
+              sessionLabel: "Tag 1",
+              focusDescription: "Upper + Hinge",
+              exercises: [
+                {
+                  // Empty secondaryMuscles on heavy RDL must STILL clamp to >=120s straight compound rest (not 90s!)
+                  exerciseName: "Rumänische Deadlifts",
+                  targetSets: 3,
+                  targetReps: "8-10",
+                  restSeconds: 90,
+                  secondaryMuscles: [],
+                  movementPattern: "compound_hinge",
+                },
+                {
+                  // French Press must stay isolation (60-120s) via movementPattern regardless of language
+                  exerciseName: "French Press",
+                  targetSets: 3,
+                  targetReps: "10-12",
+                  restSeconds: 60,
+                  movementPattern: "isolation",
+                },
+                {
+                  // Valid superset pair: compound clamps 30s -> 60s and 180s -> 120s
+                  exerciseName: "Bench Press",
+                  targetSets: 3,
+                  targetReps: "8-10",
+                  restSeconds: 30,
+                  supersetId: "A",
+                  movementPattern: "compound_push",
+                },
+                {
+                  exerciseName: "Seated Cable Row",
+                  targetSets: 3,
+                  targetReps: "8-10",
+                  restSeconds: 180,
+                  supersetId: "A",
+                  movementPattern: "compound_pull",
+                },
+                {
+                  // Valid isolation superset pair: clamps 20s -> 35s and 120s -> 75s
+                  exerciseName: "Incline Bench Curl",
+                  targetSets: 3,
+                  targetReps: "10-15",
+                  restSeconds: 20,
+                  supersetId: "B",
+                  movementPattern: "isolation",
+                },
+                {
+                  exerciseName: "Cable Lateral Raise",
+                  targetSets: 3,
+                  targetReps: "10-15",
+                  restSeconds: 120,
+                  supersetId: "B",
+                  movementPattern: "isolation",
+                },
+                {
+                  // Orphan supersetId ("Z" alone) is stripped and falls back to straight compound rest (>=120s)
+                  exerciseName: "Pull-Ups",
+                  targetSets: 3,
+                  targetReps: "8-10",
+                  restSeconds: 60,
+                  supersetId: "Z",
+                  movementPattern: "compound_pull",
+                },
+                {
+                  // Rep-based core accessory keeps 60s rest instead of being clamped up to 120s compound rest
+                  exerciseName: "Hanging Leg Raise",
+                  targetSets: 3,
+                  targetReps: "10-15",
+                  restSeconds: 60,
+                  movementPattern: "core",
+                },
+              ],
+            },
+          ],
+        },
+        recommendedWorkout: [
+          { exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10", restSeconds: 60 },
+        ],
+      },
+      "planning",
+      "none",
+      new Set(),
+      undefined,
+      { mode: "execution" },
+    );
+
+    // Unconfirmed execution-mode PlanProposal must NOT emit or backfill recommendedWorkout
+    expect(res.recommendedWorkout).toBeUndefined();
+
+    const exercises = res.trainingPlan?.sessions[0]?.exercises ?? [];
+    expect(exercises[0]?.restSeconds).toBe(120); // RDL compound floor
+    expect(exercises[1]?.restSeconds).toBe(60); // French Press stays isolation
+    expect(exercises[2]?.restSeconds).toBe(60); // Valid APS compound floor
+    expect(exercises[3]?.restSeconds).toBe(120); // Valid APS compound ceiling
+    expect(exercises[4]?.restSeconds).toBe(35); // Valid APS isolation floor (Incline Bench Curl)
+    expect(exercises[5]?.restSeconds).toBe(75); // Valid APS isolation ceiling
+    expect(exercises[6]?.supersetId).toBeUndefined(); // Orphan stripped
+    expect(exercises[6]?.restSeconds).toBe(120); // Reverted to straight compound floor
+    expect(exercises[7]?.restSeconds).toBe(60); // Core accessory keeps short hypertrophy rest
   });
 });

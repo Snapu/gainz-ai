@@ -71,6 +71,47 @@ const mockPlanVm = {
       };
     }),
   ),
+  sessionEstimatedMinutesById: computed<Record<string, number>>(() => {
+    const map: Record<string, number> = {};
+    for (const s of activePlanRef.value?.sessions ?? []) {
+      map[s.id] = 42;
+    }
+    return map;
+  }),
+  weeklyVolumeSummary: computed(() =>
+    activePlanRef.value
+      ? {
+          cycleWeeks: activePlanRef.value.cycleWeeks,
+          sessionsPerWeek: 1,
+          minSessionMinutes: 42,
+          maxSessionMinutes: 42,
+          week1Sessions: [],
+          weeklyVolumePreview: [
+            {
+              muscle: "Chest" as const,
+              directSets: 12,
+              effectiveSets: 12,
+              priority: "focus" as const,
+            },
+          ],
+          allWeeklyMuscles: [
+            {
+              muscle: "Chest" as const,
+              directSets: 12,
+              effectiveSets: 12,
+              priority: "focus" as const,
+            },
+            {
+              muscle: "Quads" as const,
+              directSets: 3,
+              effectiveSets: 3,
+              priority: "maintain" as const,
+            },
+          ],
+          totalWeeklyDirectSets: 15,
+        }
+      : null,
+  ),
   activeSessionIndex: activeSessionIndexRef,
   isSwappedSession: mockIsSwappedSession,
   isOffPlanMode: mockIsOffPlanMode,
@@ -113,6 +154,8 @@ vi.mock("@/modules/aiCoach/presentation", () => ({
     });
     return mockPlanVm;
   },
+  priorityBadgeVariant: (priority: "focus" | "maintain" | "normal") =>
+    priority === "focus" ? "info" : priority === "maintain" ? "warning" : "surface",
   shouldShowWeekBadge: () => true,
   WorkoutExerciseList: defineComponent({ template: '<div data-testid="exercise-list" />' }),
 }));
@@ -993,6 +1036,35 @@ describe("auto-scroll to next workout", () => {
       isPlanSessionCompletedMock.mockReset();
       activePlanRef.value = initialPlan;
       activeSessionIndexRef.value = initialActiveIdx;
+      mounted.unmount();
+    }
+  });
+
+  it("renders session duration badges and a default-collapsed weekly volume summary that expands on tap", async () => {
+    setLocale("en");
+    const mounted = mountPlanTab();
+    try {
+      await nextTick();
+      const durationBadge = mounted.host.querySelector(
+        '[data-testid="plan-session-duration-badge"]',
+      );
+      expect(durationBadge?.textContent).toContain("~42 min");
+
+      // Default-collapsed: toggle row is visible, detailed muscle badges are hidden
+      const toggleBtn = mounted.host.querySelector<HTMLButtonElement>(
+        '[data-testid="plan-weekly-volume-toggle"]',
+      );
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn?.textContent).toContain("Weekly Volume · 15 sets");
+      expect(mounted.host.querySelector('[data-testid="plan-weekly-volume-details"]')).toBeNull();
+
+      toggleBtn?.click();
+      await nextTick();
+      const details = mounted.host.querySelector('[data-testid="plan-weekly-volume-details"]');
+      expect(details).not.toBeNull();
+      expect(details?.textContent).toContain("Chest");
+      expect(details?.textContent).toContain("12 direct · 12 eff.");
+    } finally {
       mounted.unmount();
     }
   });

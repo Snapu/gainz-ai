@@ -506,18 +506,19 @@ describe("Volume Landmarks", () => {
       // High personalMAV expands mavHigh monotonically (including values between mrv - 2 and mrv),
       // clamped at +30% above base.mavHigh (Chest: 18 * 1.3 = 23).
       expect(resolveVolumeLandmarks("Quads", { personalMAV: 19 })).toEqual({
+        mv: 3,
         mev: 6,
         mavLow: 12,
         mavHigh: 19,
         mrv: 21,
       });
       const raisedMAV = resolveVolumeLandmarks("Chest", { personalMAV: 40 });
-      expect(raisedMAV).toEqual({ mev: 8, mavLow: 12, mavHigh: 23, mrv: 25 });
+      expect(raisedMAV).toEqual({ mv: 4, mev: 8, mavLow: 12, mavHigh: 23, mrv: 25 });
       expect(classifyLandmark(22, "Chest", undefined, { personalMAV: 40 })).toBe("at_MAV");
 
       // Lower personalMRV is clamped at max(mavLow + 2, round(mrv * 0.75)) = 17 for Chest, preserving a 2-set gap.
       const loweredMRV = resolveVolumeLandmarks("Chest", { personalMRV: 15 });
-      expect(loweredMRV).toEqual({ mev: 8, mavLow: 12, mavHigh: 15, mrv: 17 });
+      expect(loweredMRV).toEqual({ mv: 4, mev: 8, mavLow: 12, mavHigh: 15, mrv: 17 });
       expect(classifyLandmark(17, "Chest", undefined, { personalMRV: 15 })).toBe("above_MRV");
       expect(classifyLandmark(14, "Chest", undefined, { personalMRV: 15 })).toBe("at_MAV");
 
@@ -534,10 +535,10 @@ describe("Volume Landmarks", () => {
 
       expect(
         resolveVolumeLandmarks("Quads", { personalMRV: 15, lastUpdated: fresh90 }, refDate),
-      ).toEqual({ mev: 6, mavLow: 12, mavHigh: 13, mrv: 15 });
+      ).toEqual({ mv: 3, mev: 6, mavLow: 12, mavHigh: 13, mrv: 15 });
       expect(
         resolveVolumeLandmarks("Quads", { personalMRV: 15, lastUpdated: mid135 }, refDate),
-      ).toEqual({ mev: 6, mavLow: 12, mavHigh: 15.5, mrv: 17.5 });
+      ).toEqual({ mv: 3, mev: 6, mavLow: 12, mavHigh: 15.5, mrv: 17.5 });
       expect(
         resolveVolumeLandmarks("Quads", { personalMRV: 15, lastUpdated: expired180 }, refDate),
       ).toEqual(VOLUME_LANDMARKS.Quads);
@@ -550,7 +551,7 @@ describe("Volume Landmarks", () => {
           { personalMRV: 15, lastUpdated: fresh90 },
           new Date("invalid"),
         ),
-      ).toEqual({ mev: 6, mavLow: 12, mavHigh: 13, mrv: 15 });
+      ).toEqual({ mv: 3, mev: 6, mavLow: 12, mavHigh: 13, mrv: 15 });
 
       const logs = Array(13)
         .fill(null)
@@ -563,6 +564,7 @@ describe("Volume Landmarks", () => {
       expect(withoutOverride.Chest?.landmark).toBe("at_MAV");
       expect(withPersonalMRV.Chest?.landmark).toBe("above_MRV");
       expect(withPersonalMRV.Chest?.resolvedLandmarks).toEqual({
+        mv: 4,
         mev: 8,
         mavLow: 12,
         mavHigh: 15,
@@ -666,6 +668,44 @@ describe("Volume Landmarks", () => {
       expect(insights.Chest?.frequencyPerWeek).toBe(1);
       // EWMA imputed sets remain preserved near pre-deload chronic volume (> 1)
       expect(insights.Chest?.sets).toBeGreaterThan(2);
+    });
+
+    it("enforces 2 <= mv <= 4 and mv <= mev <= mavLow <= mavHigh <= mrv across all muscles and satisfies Front Delts MEV via pressing without phantom 60h recovery", () => {
+      for (const [, lm] of Object.entries(VOLUME_LANDMARKS)) {
+        expect(lm.mv).toBeGreaterThanOrEqual(2);
+        expect(lm.mv).toBeLessThanOrEqual(4);
+        expect(lm.mv).toBeLessThanOrEqual(lm.mev);
+        expect(lm.mev).toBeLessThanOrEqual(lm.mavLow);
+        expect(lm.mavLow).toBeLessThanOrEqual(lm.mavHigh);
+        expect(lm.mavHigh).toBeLessThanOrEqual(lm.mrv);
+      }
+
+      // Front Delts effective calibration: 0 sets = detraining, 2 = below_MEV (maintenance), 4 = at_MEV
+      expect(classifyStaticLandmark(0, VOLUME_LANDMARKS["Front Delts"])).toBe("detraining");
+      expect(classifyStaticLandmark(2, VOLUME_LANDMARKS["Front Delts"])).toBe("below_MEV");
+      expect(classifyStaticLandmark(4, VOLUME_LANDMARKS["Front Delts"])).toBe("at_MEV");
+
+      // 12 weekly horizontal + incline pressing sets (3x/wk on days 0, 2, 4) with 0 direct Front Delts sets
+      // satisfy Front Delts effective MEV (4) automatically via secondary activation.
+      const pressingLogs: ExerciseLog[] = [];
+      for (let week = 0; week < 4; week++) {
+        for (const dayOffset of [0, 2, 4]) {
+          for (let s = 0; s < 2; s++) {
+            pressingLogs.push(createLog("Incline Dumbbell Press", week * 7 + dayOffset));
+            pressingLogs.push(createLog("Bench Press", week * 7 + dayOffset));
+          }
+        }
+      }
+      const pressingInsights = calculateMuscleGroupInsights(pressingLogs, baseDate);
+      expect(pressingInsights["Front Delts"]?.isoWeekDirectSets).toBe(0);
+      expect(pressingInsights["Front Delts"]?.isoWeekSets).toBeGreaterThanOrEqual(4);
+      expect(pressingInsights["Front Delts"]?.landmark).toBe("at_MEV");
+
+      // A single bench press set 24h ago must NOT produce 60h phantom Front Delts recovery
+      const oneBenchSet = [createLog("Bench Press", 1)];
+      const insights = calculateMuscleGroupInsights(oneBenchSet, baseDate);
+      expect(insights["Front Delts"]?.recoveryHours).toBeLessThan(10);
+      expect(insights["Front Delts"]?.recoveryReady).toBe(true);
     });
   });
 });

@@ -668,7 +668,7 @@ describe("requestCoachingAdvice", () => {
       }),
     );
 
-    await vi.advanceTimersByTimeAsync(70_100);
+    await vi.advanceTimersByTimeAsync(85_100);
     const result = await pending;
 
     expect(result.isErr() && result.error).toBe("coaching-request-failed");
@@ -690,12 +690,16 @@ describe("requestCoachingAdvice", () => {
                 weekNumber: 1,
                 sessionLabel: "Metabolic",
                 focusDescription: "Conditioning",
+                sessionFocus: "cardio_mobility",
                 exercises: [
                   {
                     exerciseName: "Battle Ropes",
                     targetSets: 4,
                     targetDurationSeconds: 30,
                     isMetabolicProtocol: true,
+                    primaryMuscle: "Upper Back",
+                    movementPattern: "cardio",
+                    equipmentType: "other",
                   },
                 ],
               },
@@ -1541,5 +1545,131 @@ describe("requestCoachingAdvice", () => {
     } finally {
       localStorage.removeItem("ai-sessions-v1");
     }
+  });
+
+  it("forwards normalized musclePriorities and muscle isTrendOverridden in buildCoachActionRequestDto", () => {
+    const baseInsights = createBaseRequest().insights;
+    const dto = buildCoachActionRequestDto(
+      createBaseRequest({
+        userProfile: {
+          workoutDaysPerWeek: 3,
+          workoutDurationMinutes: 45,
+          musclePriorities: {
+            Chest: "focus",
+            Lats: "focus",
+            Quads: "maintain",
+            Hamstrings: "maintain",
+          },
+        },
+        insights: {
+          ...baseInsights,
+          muscleGroups: {
+            Chest: {
+              sets: 7.9,
+              directSets: 7.9,
+              isoWeekSets: 6,
+              isoWeekDirectSets: 6,
+              landmark: "at_MEV",
+              resolvedLandmarks: { mv: 4, mev: 8, mavLow: 12, mavHigh: 18, mrv: 22 },
+              isTrendOverridden: true,
+              frequencyPerWeek: 2,
+              hoursSinceLastTrained: 48,
+              recoveryHours: 48,
+              recoveryReady: true,
+              trendStatus: "improving",
+              volumeTrend: "flat",
+            },
+          },
+        },
+      }),
+    );
+
+    expect(dto.userProfile.musclePriorities).toEqual({
+      Chest: "focus",
+      Lats: "focus",
+      Quads: "maintain",
+      Hamstrings: "maintain",
+    });
+    expect(dto.insights.muscleGroups.Chest?.isTrendOverridden).toBe(true);
+    expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
+  });
+
+  it("forwards latest unapplied pending PlanProposal as pendingProposal in execution DTO and omits once applied or in planning mode", () => {
+    const draftPlan = {
+      cycleWeeks: 2,
+      sessions: [
+        {
+          weekNumber: 1,
+          sessionLabel: "Tag 1 — Brust",
+          focusDescription: "Brust Fokus",
+          sessionFocus: "upper" as const,
+          exercises: [
+            {
+              exerciseName: "Schrägbankdrücken Kurzhanteln",
+              targetSets: 4,
+              targetReps: "6-10",
+              restSeconds: 75,
+              supersetId: "A",
+              primaryMuscle: "Chest",
+              movementPattern: "compound_push" as const,
+              equipmentType: "dumbbell" as const,
+            },
+          ],
+        },
+      ],
+    };
+
+    const existingActivePlan = TrainingPlan.create("2026-11-01T08:00:00.000Z", 2, [
+      {
+        weekNumber: 1,
+        sessionLabel: "Old Push",
+        focusDescription: "Chest",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3, primaryMuscle: "Chest" }],
+      },
+    ]);
+
+    const pendingDto = buildCoachActionRequestDto(
+      createBaseRequest({
+        mode: "execution",
+        activePlan: existingActivePlan,
+        question: "Mach daraus bitte 3 Sätze statt 4",
+        previousMessages: [
+          {
+            id: "c-prop",
+            role: "coach",
+            content: JSON.stringify({ coachMessage: "Entwurf", trainingPlan: draftPlan }),
+            timestamp: "2026-11-15T10:00:00.000Z",
+            sessionId: "2026-11-15",
+            logsCount: 0,
+          },
+        ],
+      }),
+    );
+    expect(pendingDto.pendingProposal?.sessions[0]?.sessionLabel).toBe("Tag 1 — Brust");
+    expect(pendingDto.pendingProposal?.sessions[0]?.exercises[0]?.movementPattern).toBe(
+      "compound_push",
+    );
+    expect(() => coachActionRequestDtoSchema.parse(pendingDto)).not.toThrow();
+
+    // Once applied, pendingProposal is omitted
+    const appliedDto = buildCoachActionRequestDto(
+      createBaseRequest({
+        mode: "execution",
+        activePlan: existingActivePlan,
+        question: "Wie schwer heute?",
+        previousMessages: [
+          {
+            id: "c-prop",
+            role: "coach",
+            content: JSON.stringify({ coachMessage: "Entwurf", trainingPlan: draftPlan }),
+            timestamp: "2026-11-15T10:00:00.000Z",
+            sessionId: "2026-11-15",
+            logsCount: 0,
+            planProposalAppliedAt: "2026-11-15T10:02:00.000Z",
+          },
+        ],
+      }),
+    );
+    expect(appliedDto.pendingProposal).toBeUndefined();
   });
 });

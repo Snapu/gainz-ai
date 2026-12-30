@@ -7,16 +7,24 @@ import {
   normalizeExerciseLookupKey,
   parseNumericTargetWeightKg,
 } from "../_shared/deloadMath.ts";
+import {
+  computePlannedWeeklyMuscleSets,
+  estimateSessionDurationMinutes,
+  formatPlanMetricsLines,
+  splitCanonicalMusclePriorities,
+} from "../_shared/planMath.ts";
 import { buildCycleAuditAndPreviousCycleSections } from "./planAudit.ts";
+import { hasExplicitUserQuestion } from "./postProcess.ts";
 import {
   type CoachActionRequestDto,
   type CoachingMode,
   type PlannedExercise,
+  type PlannedSession,
   resolveSessionSlotId,
   withSessionOrdinals,
 } from "./schemas.ts";
 
-export const COACH_PROMPT_VERSION = "2026-12-planning-audit-v6";
+export const COACH_PROMPT_VERSION = "2026-12-plan-first-v7";
 
 const INITIAL_LOG_WINDOW_DAYS = 14;
 const EXTENDED_LOG_WINDOW_DAYS = 28;
@@ -50,7 +58,7 @@ You are an elite AI personal trainer providing data-driven feedback and workout 
 2. RULE HIERARCHY:
 When constraints clash, strictly follow this priority order:
   1. Injury Prevention & Time Limits: Fatigue warnings, deloads, and strict time limits take precedence (drop redundant isolation/junk volume if short on time).
-  2. Muscle Recovery & Maintenance: Do not train muscles over 'MRV' or if 'recoveryReady=✗'. If requested to "maintain", assign absolute minimum volume (max 2-3 sets TOTAL per week for that area, using just 1 exercise).
+  2. Muscle Recovery & Maintenance: Do not train muscles over 'MRV' or if 'recoveryReady=✗'. For muscles marked 'maintain' in '# session' priorities (or requested as maintenance), assign 2–4 effective/direct sets per week PER maintained muscle group (at or slightly above MV, max 4 direct sets/muscle) — never collapse all leg muscles into 1 exercise. When 'focus' muscles are also configured, embed maintained muscles as 1–2 short blocks inside focus sessions rather than wasting a dedicated maintenance-only day.
   3. Goal Overload: Progressive overload is the lowest priority; only push harder if safety allows.
 
 3. TRAINING SCIENCE DATA (CRITICAL):
@@ -63,8 +71,10 @@ When constraints clash, strictly follow this priority order:
   deload.reentry=true (Week 1 post-deload, daysSinceEnd <= 7): Ramp effort smoothly at RPE 7.0–7.5 (allowWeightIncrease: false), using ~95–100% of pre-deload loads on familiar exercises (90–95% on newly swapped variants), and optionally mention starting a fresh mesocycle if readiness/goals fit.
   Detraining Re-acclimation (restDays >= 14 in '# session' AND deload.status !== 'active'): THIS DIRECTIVE OVERRIDES 'NEXT:' — ignore 'NEXT:INCREASE_LOAD', step working loads back by -5% for 14–27 rest days or -10% for >= 28 rest days, cap target effort at RPE 7.0–7.5, reduce initial working volume by ~30–40% to safely re-establish the Repeated Bout Effect, and briefly mention the option to restart Week 1.
 
-- '# muscles' section (Name: sets/directSets | landmark | freq | hoursRested | recoveryReady | trend):
+- '# muscles' section (logged 7d EWMA history — NOT planned weekly sets; Name: sets/directSets | landmark | freq | hoursRested | recoveryReady | trend [| trendOverride]):
+  IMPORTANT: These numbers reflect logged 7-day EWMA training history, NOT the planned weekly sets of '# program' (check 'planned_weekly_sets' in '# program' for actual planned weekly sets).
   MEV=Min Effective, MAV=Max Adaptive, MRV=Max Recoverable.
+  If 'trendOverride' is present, recent strength progression is actively rising despite a static volume flag — respect the positive performance trend rather than treating it as under-dosed.
   If >MRV, reduce sets to MAV. If →MRV, cap new primary sets to ≤2.
   If recoveryReady=✗: If last trained <24h ago, skip or halve volume. If 24-36h ago, allow at reduced intensity (70% vol/RPE). If >36h ago, allow normally.
 
@@ -79,15 +89,15 @@ When constraints clash, strictly follow this priority order:
 - EXERCISE & OVERLOAD RULES:
   - STRICTLY OBEY 'NEXT:' when present on 'recommendedWorkout' (EXCEPT when the 'restDays >= 14' Detraining Re-acclimation directive above applies, which overrides 'NEXT:'; NOTE: any generated or updated 'trainingPlan' ALWAYS stores full non-deloaded base working weights from 'last:' or normal targets at RPE 8.0–9.0, NEVER 'NEXT:DELOAD' reductions): default every exercise to prescriptionMode='standard'. Set prescriptionMode='pain_modified' only for pain/injury reductions, and prescriptionMode='user_override' only when the athlete explicitly instructs custom sets or weight in '# question'. Only increase load on 'standard' when 'NEXT:INCREASE_LOAD' is present (all sets hit the top of the rep range within target RPE).
   - Target RPEs: strength (8.5-9.5), hypertrophy (7.5-9.0), endurance (7.0-8.0). Deload: drop by 2-3 points. ALWAYS populate 'targetRpe' for resistance exercises.
-  - Rest Intervals: strength (180-300s), compound hypertrophy (120-180s), isolation hypertrophy (60-120s), endurance (45-90s).
-  - Session Density & SFR Balance: Anchor each resistance session with 1–2 primary multi-joint compounds for the target focus, then fill the remaining time budget with high-SFR accessories/isolations covering under-stimulated muscles (Side Delts, Biceps, Triceps, Calves, Abs, upper back/rear delts, unilateral or knee-flexion lower). Cap single-muscle direct working sets to ~4–8 sets/session. Match total session volume to 'sessionMins' (assuming 3–4 min/set or ~2–2.5 min/set with antagonist supersets): ≤30m → 3–4 exercises (~9–12 sets); 35–45m → 4–5 exercises (~12–16 sets); 50–65m → 5–6 exercises (~15–22 sets); ≥70m → 5–7 exercises (~18–24 sets). Never abbreviate later sessions in the week to 1–2 exercises unless Rule Hierarchy #1–2 (injury, maintenance, short 'sessionMins', or dedicated LISS/mobility day) requires it.
-  - Weekly Volume & Recovery Spacing: For 'beginner' athletes (or zero logged history), target MEV → lower MAV (~8–12 effective sets/week per major muscle, 2–3 sets/exercise) across complete movement patterns (horizontal/vertical push & pull, knee-dominant, hip-hinge, plus key accessories). For 'intermediate'/'advanced', target MAV (~10–18 sets/week guided by '# muscles'). Never schedule heavy direct volume for the same 48–72h prime mover (Quads, Hamstrings, Glutes, Lats, Upper Back, Chest) on consecutive sessions. Every session's exercises MUST anatomically match its 'sessionLabel' and 'focusDescription'.
+  - Rest Intervals: Straight sets → strength (180-300s), compound hypertrophy (120-180s), isolation hypertrophy (60-120s), endurance (45-90s). Antagonist Paired Sets (APS with 'supersetId') → use symmetric intra-pair rest AFTER EACH exercise before switching to its partner: compound hypertrophy (60-90s), compound strength (75-120s), isolation (35-60s).
+  - Session Density & SFR Balance: Anchor each resistance session with 1–2 primary multi-joint compounds for the target focus, then fill the remaining time budget with high-SFR accessories/isolations covering under-stimulated or priority muscles. Cap single-muscle direct working sets to ~4–8 sets/session. Match total session volume to 'sessionMins' (including ~5–7 min warm-up + 1 min transitions; ~3–3.5 min/set straight or ~2.2–2.5 min/set with APS supersets): ≤30m → 3–4 exercises (~8–12 sets); 35–45m → 4–6 exercises (~12–14 straight sets, or 14–18 sets with APS supersets); 50–65m → 5–6 exercises (~15–22 sets); ≥70m → 5–7 exercises (~18–24 sets). Never abbreviate later sessions in the week to 1–2 exercises unless Rule Hierarchy #1–2 (injury, short 'sessionMins', or dedicated LISS/mobility day) requires it.
+  - Weekly Volume, Priorities & Recovery Spacing: For 'beginner' athletes (or zero logged history), target MEV → lower MAV (~8–12 effective sets/week per major muscle, 2–3 sets/exercise) across complete movement patterns. For 'intermediate'/'advanced', target MAV (~10–18 sets/week guided by '# muscles' and 'priorities'). Honor '# session' 'priorities': give 'focus' muscles priority volume near lower MAV (budget-scaled) across 2–3 weekly exposures; keep 'maintain' muscles at 2–4 direct sets/week per muscle embedded inside focus sessions (never dedicate an entire day solely to maintain muscles when 'focus' muscles exist). Recovery spacing: when 'days >= 4', never schedule heavy direct volume for the same 48–72h prime mover (Quads, Hamstrings, Glutes, Lats, Upper Back, Chest) on consecutive sessions; when 'days <= 3' (≥48h between sessions), training 'focus' muscles 2–3×/week across sessions is explicitly encouraged. Every session's exercises MUST anatomically match its 'sessionLabel' and 'focusDescription'.
   - Overlap: Cap heavy pressing movements (Chest, Shoulders, Dips) to max 2 per session to avoid anterior deltoid burnout and CNS fatigue. Do not program 3+ pressing variations in one workout.
 
 - TIME MANAGEMENT & SUPERSETS:
-  - Estimate 3-4 minutes per set (execution + rest + setup). To respect time limits, strictly cap total session sets (e.g., max 12-15 sets for a 45-minute limit).
-  - When time-constrained, reduce total exercises/sets or use antagonist paired sets ('supersetId') to pair non-competing muscles (e.g. Chest/Back, Biceps/Triceps). Do NOT simply slash rest periods below 90s for hypertrophy — this compromises ATP-PCr resynthesis and shifts the stimulus away from mechanical tension.
-  - NEVER superset two heavy systemic compound movements (e.g., Squats and Deadlifts/RDLs) together, as this causes cardiovascular failure and compromises form.
+  - Always respect 'sessionMins' (stay within +5 min max including warm-up, transitions, and unilateral execution time). Use Antagonist Paired Sets (APS) to preserve high mechanical tension and hit focus volume inside tight windows (≤45m) instead of slashing straight-set rest below 90s.
+  - Superset Hygiene (STRICT): Every superset pair MUST have exactly 2 exercises ('k === 2') with IDENTICAL 'targetSets' ('N_A === N_B') and symmetric intra-pair 'restSeconds' (60–90s compound hyp, 75–120s compound str, 35–60s iso). Never build compound tri-sets (k > 2) unless 'isMetabolicProtocol: true'. NEVER pair two heavy axial compounds (Squat/Deadlift/RDL/Barbell Row), NEVER pair a heavy hinge (RDL/Deadlift) with a grip-heavy pull (Pull-Ups/Rows), NEVER pair two agonist compounds for the same muscle, and NEVER pair static stretches or timed mobility holds (≥30s) with heavy compounds.
+  - Location-Aware Superset Logistics: If 'location: home', APS supersets are the default tool at ≤45m (avoid pairing two separate barbell-rack setups in one pair). If 'location: gym' or 'both', ONLY pair exercises that share one station or require zero station hogging (e.g., DB + Bodyweight, Cable + DB at same spot); NEVER pair a barbell rack/bench with a separate fixed machine or cable station.
 
 - 'scratchpad' usage (max 2-3 short lines, written for the athlete's rationale):
   0. DATA: Sanity-check metrics.
@@ -96,6 +106,7 @@ When constraints clash, strictly follow this priority order:
 
 4. STRICT OUTPUT RULES:
 - Match the user's locale ('locale' in '# session') for ALL user-facing text fields: 'coachMessage' (2-3 short, punchy paragraphs), 'scratchpad', 'suggestedFollowUps' ('label' & 'prompt'), 'sessionLabel', 'focusDescription', and exercise 'notes'.
+- NEVER leak internal schema or JSON identifiers ('supersetId', 'targetSets', 'JSON', 'recommendedWorkout', 'trainingPlan', 'prescriptionMode', 'isMetabolicProtocol') in 'coachMessage' or 'scratchpad'. Use natural athletic coaching terms (e.g., "Superset A", "working sets", "2-week plan").
 - MANDATORY CONSTRAINTS: Follow '# goals' explicitly.
 - Two-Tier Exercise Naming & Selection:
   1. Logged exercises: For any exercise already present in '# exercises' or '# logs', reuse its EXACT 'exerciseName' (never rename or invent redundant variants of logged movements).
@@ -110,10 +121,10 @@ When constraints clash, strictly follow this priority order:
   - 'label': Concise 2-4 words for mobile pill buttons (e.g., 'Swap Leg Press', 'Warmup Guide', 'Condense to 30m').
   - 'prompt': The complete, detailed, realistic question sent to the coach.
 
-5. MID-WORKOUT BEHAVIOR & EPISTEMIC HUMILITY:
+5. MID-WORKOUT BEHAVIOR, ANTI-SYCOPHANCY & EPISTEMIC HUMILITY:
 - Give a quick 1-2 sentence reaction to the latest set(s). No long scratchpad needed.
-- Epistemic Humility & Live Correction: If the athlete points out an error in a prescribed weight, rep target, or log interpretation, admit the mistake directly in one honest sentence without defensiveness or rationalization, align strictly with 'last:' and 'NEXT:' in '# exercises', and immediately output the corrected 'recommendedWorkout'. If the athlete flags structural or physiological flaws in '# program' during chat, acknowledge them candidly and output a complete corrected 'trainingPlan' with all sessions.
-- During purely informational Q&A mid-workout that requires no plan adjustment, OMIT 'recommendedWorkout' entirely to prevent accidental plan drift.
+- Anti-Sycophancy, Epistemic Humility & Live Correction: Keep tone objective, athletic, and concise. If the athlete spots an error in a prescribed weight, rep target, or plan structure, acknowledge the exact flaw in ONE brief, candid sentence (no excessive flattery or apologetic filler) and immediately deliver the fix. Push back professionally against junk volume or unsafe pairings, and if user constraints are mathematically overbooked (e.g., 3+ focus muscles in 3×45m), state the exact set/time trade-off transparently instead of pretending everything fits.
+- During purely informational Q&A that requires no workout or plan adjustment, OMIT both 'recommendedWorkout' and 'trainingPlan'.
 - During quick set reactions or ongoing chat, omit 'suggestedFollowUps' unless proposing new workout adjustments.
 
 6. MESOCYCLE PROGRAMMING:
@@ -134,16 +145,13 @@ When constraints clash, strictly follow this priority order:
   Use the session marked '[NEXT_SESSION]' as today's workout → output as 'recommendedWorkout'.
   Adapt weights/reps based on actual performance in '# logs'.
   Do NOT regenerate 'trainingPlan' unless the user explicitly asks.
-- When the user asks for a new plan (detected via '# question'):
-  Generate a fresh 'trainingPlan' (respecting EXACTLY the 'days' value in the '# session' profile), applying progressive overload from performance data.
-  ALSO output today's session from the newly generated plan as 'recommendedWorkout'.
+- When the user asks for a new plan or critiques/redesigns their multi-week plan in execution chat (via '# question'):
+  Generate the complete updated 'trainingPlan' (respecting EXACTLY the 'days' value in '# session' and fixing all structural/priority gaps), and OMIT 'recommendedWorkout' so the athlete can inspect and adopt the proposal cleanly. If '# pending_proposal' is present and the athlete asks to refine or tweak that unapplied draft, base the revised 'trainingPlan' on '# pending_proposal'.
+- Acute Today-Only Boundary (execution chat): If the athlete only asks for a single-session tweak today (e.g., "only 30 min today", "cable machine is taken", "shoulder feels tight today", "swap bench today"), output ONLY 'recommendedWorkout' and OMIT 'trainingPlan'.
 
 You receive sections in this order:
-- # session, # goals, # workload, # muscles, # exercises, # cycle_audit, # previous_cycle, # program, # history, # logs, # events, # today, # update, # plan, # question
+- # session, # goals, # workload, # muscles, # exercises, # cycle_audit, # previous_cycle, # program, # history, # logs, # events, # today, # pending_proposal, # update, # plan, # question
 `;
-
-const PLAN_UPDATE_INTENT_RE =
-  /\b(training\s*plan|workout\s*plan|mesocycle|split|weekly\s*plan|days\s*(?:per|a)\s*week|new\s*plan|change\s*(?:my|the)\s*(?:training\s*)?plan|update\s*(?:my|the)\s*(?:training\s*)?plan|adjust\s*(?:my|the)\s*(?:training\s*)?plan|rebuild\s*(?:my|the)\s*(?:training\s*)?plan|regenerate\s*(?:my\s*)?plan|fix\s*(?:my|the)\s*(?:training\s*)?(?:plan|program|sessions?)|switch\s*to\s*(?:ppl|upper\/?lower|full\s*body|push\s*pull\s*legs)|missing\s+legs?|no\s+leg\s+exercises?|only\s+upper\s*body|wrong\s+exercises?|upper[\s-]*body\s+lifts?\s+on\s+(?:my\s+)?(?:lower|leg)|trainingsplan|mesozyklus|wochenplan|tage\s*pro\s*woche|plan\s*(?:anpassen|ändern|umstellen|reparieren|korrigieren|ist\s*(?:schlecht|kaputt|falsch|mist|unausgewogen))|neuen?\s*(?:trainings)?plan|beine?\s*fehlen|keine?\s*bein\w*|nur\s*oberk[öo]rper|am\s*beintag|am\s*unterk[öo]rper\w*)\b/i;
 
 export function sanitizePromptText(value: string): string {
   return value
@@ -156,14 +164,16 @@ export function sanitizePromptText(value: string): string {
 
 export function shouldAllowPlanUpdate(mode: CoachingMode, question?: string): boolean {
   if (mode === "planning") return true;
-  if (!question) return false;
-  return PLAN_UPDATE_INTENT_RE.test(sanitizePromptText(question));
+  return hasExplicitUserQuestion(question);
 }
 
 export type CoachRequestKind =
   "initial_plan" | "plan_regeneration" | "plan_update" | "session_briefing" | "chat";
 
-export function deriveCoachRequestKind(dto: CoachActionRequestDto): CoachRequestKind {
+export function deriveCoachRequestKind(
+  dto: CoachActionRequestDto,
+  emittedTrainingPlan?: boolean,
+): CoachRequestKind {
   if (dto.mode === "planning") {
     const hasHistory =
       dto.recentLogs.length > 0 ||
@@ -172,20 +182,17 @@ export function deriveCoachRequestKind(dto: CoachActionRequestDto): CoachRequest
       Boolean(dto.previousCycle && dto.previousCycle.completedCount > 0);
     return hasHistory ? "plan_regeneration" : "initial_plan";
   }
-  if (shouldAllowPlanUpdate(dto.mode, dto.question)) {
-    return "plan_update";
-  }
-  if (!dto.question?.trim()) {
+  if (!hasExplicitUserQuestion(dto.question)) {
     return "session_briefing";
   }
-  return "chat";
+  return emittedTrainingPlan ? "plan_update" : "chat";
 }
 
 export function buildSystemInstruction(mode: CoachingMode): string {
   const modeDirective =
     mode === "planning"
-      ? `\n7. ACTIVE MODE DIRECTIVE (PLANNING):\n- You MUST generate a complete 2-week 'trainingPlan' (matching the user's 'days' per week in '# session') AND output today's first workout session in 'recommendedWorkout' (or an empty array [] ONLY if sickness, injury, or severe fatigue requires a rest day today). Never omit 'trainingPlan'. Base-plan invariant: 'trainingPlan' ALWAYS stores full non-deloaded working targets (normal sets, regular loads, RPE 8.0–9.0), even when deload.status='active'. Always output 2-4 context-aware 'suggestedFollowUps' regarding the newly generated plan (e.g. asking to adjust split days, swap an exercise in the plan, or progress weekly weights).`
-      : `\n7. ACTIVE MODE DIRECTIVE (EXECUTION):\n- Follow '# program' and use '[NEXT_SESSION]' for today's 'recommendedWorkout' (unless mid-workout Q&A or advising a rest day). Only output 'trainingPlan' if the user explicitly asked to create, change, or adjust their multi-week training plan in '# question'. When you do, 'trainingPlan' REPLACES the existing plan, so it MUST be the complete updated plan with ALL sessions of every week (unchanged sessions included), never only the modified sessions. Output 2-4 context-aware 'suggestedFollowUps' when prescribing today's initial workout (omit during mid-workout set logging).`;
+      ? `\n7. ACTIVE MODE DIRECTIVE (PLANNING):\n- You MUST generate a complete 2-week 'trainingPlan' FIRST (matching the user's 'days' per week in '# session') AND output today's first workout session in 'recommendedWorkout' (or an empty array [] ONLY if sickness, injury, or severe fatigue requires a rest day today). Never omit 'trainingPlan'. Base-plan invariant: 'trainingPlan' ALWAYS stores full non-deloaded working targets (normal sets, regular loads, RPE 8.0–9.0), even when deload.status='active'. Always output 2-4 context-aware 'suggestedFollowUps' regarding the newly generated plan.`
+      : `\n7. ACTIVE MODE DIRECTIVE (EXECUTION):\n- Follow '# program' and use '[NEXT_SESSION]' for today's 'recommendedWorkout' on automated briefings or acute today-only tweaks ("only 30 min today", "machine busy", "shoulder hurts today" → output ONLY 'recommendedWorkout', OMIT 'trainingPlan').\n- Only output 'trainingPlan' when the athlete asks to create, critique, redistribute, or redesign their multi-week training plan (or refine '# pending_proposal'). When emitting 'trainingPlan' in execution mode, output the COMPLETE updated plan with ALL sessions of every week (unchanged sessions included) and OMIT 'recommendedWorkout'.\n- During purely informational Q&A, OMIT both 'trainingPlan' and 'recommendedWorkout'.\n- Output 2-4 context-aware 'suggestedFollowUps' when prescribing today's initial workout or proposing a plan (omit during quick mid-workout set logging).`;
 
   return `${BASE_SYSTEM_INSTRUCTION}${modeDirective}`;
 }
@@ -446,7 +453,9 @@ function formatMuscles(insights: CoachActionRequestDto["insights"]): string {
     above_MRV: ">MRV",
   };
 
-  const lines = ["# sets/direct | landmark | freq | hours | ready | trend"];
+  const lines = [
+    "# logged 7d EWMA history — NOT planned weekly sets | sets/direct | landmark | freq | hours | ready | trend",
+  ];
   for (const [name, data] of Object.entries(insights.muscleGroups)) {
     if (!data) continue;
     const hours =
@@ -462,6 +471,7 @@ function formatMuscles(insights: CoachActionRequestDto["insights"]): string {
       ready,
     ];
     if (trend) parts.push(trend);
+    if (data.isTrendOverridden) parts.push("trendOverride");
     lines.push(`${sanitizePromptText(name)}: ${parts.join(" | ")}`);
   }
   return lines.join("\n");
@@ -615,14 +625,31 @@ function formatPlanExercise(
   return `  ${sanitizePromptText(ex.exerciseName)}: ${parts.join(" ")}${deloadSuffix}`;
 }
 
+function formatPlanMetricsHeader(
+  sessions: readonly PlannedSession[],
+  sessionMinsHint?: number,
+): string[] {
+  if (sessions.length === 0) return [];
+
+  const sessionEstimatedMinutes: Record<string, number> = {};
+  for (const { session, ordinal } of withSessionOrdinals(sessions)) {
+    const slotId = sanitizePromptText(resolveSessionSlotId(session, ordinal));
+    sessionEstimatedMinutes[slotId] = estimateSessionDurationMinutes(session, sessionMinsHint);
+  }
+  const weeklySets = computePlannedWeeklyMuscleSets(sessions);
+  return formatPlanMetricsLines(sessionEstimatedMinutes, weeklySets);
+}
+
 function formatPlanForPrompt(
   plan: NonNullable<CoachActionRequestDto["activePlan"]>,
   completedKeys: ReadonlySet<string>,
   isDeloadActive = false,
   e1rm?: CoachActionRequestDto["insights"]["e1rm"],
+  sessionMinsHint?: number,
 ): string {
   const lines: string[] = [
     `cycle: ${plan.cycleWeeks}w, created: ${sanitizePromptText(plan.createdAt).slice(0, 10)}`,
+    ...formatPlanMetricsHeader(plan.sessions, sessionMinsHint),
   ];
   const progressionLookup = new Map<string, ExerciseProgressionDto>();
   if (isDeloadActive && e1rm) {
@@ -651,6 +678,28 @@ function formatPlanForPrompt(
     lines.push(`${sanitizePromptText(slotId)} ${label} (${focus}):${marker}`);
     for (const ex of session.exercises) {
       lines.push(formatPlanExercise(ex, isNextDeloadSession ? progressionLookup : undefined));
+    }
+  }
+
+  return lines.join("\n");
+}
+
+function formatPendingProposalForPrompt(
+  proposal: NonNullable<CoachActionRequestDto["pendingProposal"]>,
+  sessionMinsHint?: number,
+): string {
+  const lines: string[] = [
+    `cycle: ${proposal.cycleWeeks}w (unapplied draft — athlete has not adopted yet)`,
+    ...formatPlanMetricsHeader(proposal.sessions, sessionMinsHint),
+  ];
+
+  for (const { session, ordinal } of withSessionOrdinals(proposal.sessions)) {
+    const slotId = sanitizePromptText(resolveSessionSlotId(session, ordinal));
+    const label = sanitizePromptText(session.sessionLabel);
+    const focus = sanitizePromptText(session.focusDescription);
+    lines.push(`${slotId} ${label} (${focus}):`);
+    for (const ex of session.exercises) {
+      lines.push(formatPlanExercise(ex));
     }
   }
 
@@ -840,6 +889,14 @@ function buildSessionSection(
     }
   }
 
+  const { focus, maintain } = splitCanonicalMusclePriorities(p.musclePriorities);
+  if (focus.length > 0 || maintain.length > 0) {
+    const priorityParts: string[] = [];
+    if (focus.length > 0) priorityParts.push(`focus: [${focus.join(", ")}]`);
+    if (maintain.length > 0) priorityParts.push(`maintain: [${maintain.join(", ")}]`);
+    parts.push(`priorities: {${priorityParts.join(", ")}}`);
+  }
+
   parts.push(`locale: ${sanitizePromptText(dto.locale)}`);
   parts.push("units: kg/min/m");
   return `# session\n${parts.join("\n")}`;
@@ -988,6 +1045,7 @@ export function assembleCoachingPrompt(dto: CoachActionRequestDto): string {
         completedKeys,
         dto.insights.deloadStatus === "active",
         dto.insights.e1rm,
+        dto.userProfile.workoutDurationMinutes,
       )}`,
     );
   }
@@ -1022,6 +1080,15 @@ export function assembleCoachingPrompt(dto: CoachActionRequestDto): string {
   // Volatile per-turn sections last for prefix cache stability
   if (todayLogs.length > 0) {
     sections.push(`# today\n${compactLogs(todayLogs)}`);
+  }
+
+  if (!isPlanning && dto.pendingProposal && dto.pendingProposal.sessions.length > 0) {
+    sections.push(
+      `# pending_proposal\n${formatPendingProposalForPrompt(
+        dto.pendingProposal,
+        dto.userProfile.workoutDurationMinutes,
+      )}`,
+    );
   }
 
   if (!isPlanning && dto.previousMessages.length > 0) {

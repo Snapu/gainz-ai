@@ -619,18 +619,38 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           weekNumber: 1,
           sessionLabel: "Einheit A",
           focusDescription: "Chest",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+          sessionFocus: "upper",
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetReps: "8",
+              primaryMuscle: "Chest",
+              movementPattern: "compound_push",
+              equipmentType: "barbell",
+            },
+          ],
         },
         {
           weekNumber: 1,
           sessionLabel: "Einheit C",
           focusDescription: "Back",
-          exercises: [{ exerciseName: "Barbell Row", targetSets: 2, targetReps: "8" }],
+          sessionFocus: "upper",
+          exercises: [
+            {
+              exerciseName: "Barbell Row",
+              targetSets: 2,
+              targetReps: "8",
+              primaryMuscle: "Upper Back",
+              movementPattern: "compound_pull",
+              equipmentType: "barbell",
+            },
+          ],
         },
       ]);
 
       // Seed localStorage with the plan, but with EMPTY completedSessions
-      localStorage.setItem("training-plan-v1", JSON.stringify(plan));
+      localStorage.setItem("training-plan-v2", JSON.stringify(plan));
       localStorage.setItem("training-plan-completed-v1", JSON.stringify([]));
 
       mockAsk.mockReturnValue(
@@ -2145,7 +2165,17 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
                   weekNumber: 1,
                   sessionLabel: "Push",
                   focusDescription: "Chest & Triceps",
-                  exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetWeight: "85kg" }],
+                  sessionFocus: "upper",
+                  exercises: [
+                    {
+                      exerciseName: "Bench Press",
+                      targetSets: 2,
+                      targetWeight: "85kg",
+                      primaryMuscle: "Chest",
+                      movementPattern: "compound_push",
+                      equipmentType: "barbell",
+                    },
+                  ],
                 },
               ],
             },
@@ -2189,11 +2219,24 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       }
       expect(mockAsk).toHaveBeenCalledTimes(1);
 
-      // In-place plan update via user question (execution mode) preserves createdAt & completedSessions
+      // In-place plan update via user question (execution mode) arrives as a pending PlanProposal
       await orchestrator.requestAdvice("Increase bench weight to 85kg", "execution");
       for (let i = 0; i < 80 && useCoachChatStore().isLoading; i++) {
         await Promise.resolve();
       }
+      await nextTick();
+      for (let i = 0; i < 80; i++) await Promise.resolve();
+
+      expect(mockAsk).toHaveBeenCalledTimes(2);
+      // Not silently overwritten before explicit adoption
+      expect(planStore.activePlan?.sessions[0]?.exercises[0]?.targetWeight).toBeUndefined();
+
+      // Explicit adoption applies in-place adjustment while preserving createdAt & attemptedRegenerationPlanKey
+      const proposalMsg = [...useCoachChatStore().messages]
+        .reverse()
+        .find((m) => m.role === "coach");
+      expect(proposalMsg).toBeDefined();
+      expect(orchestrator.adoptPlanProposal(proposalMsg!.id)).toBe(true);
       await nextTick();
       for (let i = 0; i < 80; i++) await Promise.resolve();
 
@@ -3292,5 +3335,148 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     expect(planStore.dailySelection).toBeNull();
 
     mockDeloadStatusOverride.value = null;
+  });
+
+  it("keeps execution-mode trainingPlan as pending PlanProposal without wiping chat, persists planProposalAppliedAt on adoptPlanProposal, and guards structural mid-workout resets", async () => {
+    const planStore = useTrainingPlanStore();
+    const chatStore = useCoachChatStore();
+    const originalPlan = TrainingPlan.create("2026-11-01T00:00:00.000Z", 2, [
+      {
+        weekNumber: 1,
+        sessionLabel: "Old Push",
+        focusDescription: "Chest",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3, primaryMuscle: "Chest" }],
+      },
+      {
+        weekNumber: 1,
+        sessionLabel: "Old Legs",
+        focusDescription: "Legs",
+        exercises: [{ exerciseName: "Back Squat", targetSets: 3, primaryMuscle: "Quads" }],
+      },
+    ]);
+    planStore.setPlan(originalPlan);
+    planStore.markSessionCompleted("W1-S1");
+
+    // Seed existing chat conversation that MUST NOT be wiped on execution PlanProposal or adoptPlanProposal
+    chatStore.addMessage({
+      id: "u-earlier",
+      role: "user",
+      content: "Why only 6 chest sets?",
+      sessionId: chatStore.currentSessionId,
+      timestamp: "2026-11-05T09:00:00.000Z",
+      logsCount: 0,
+    });
+    chatStore.addMessage({
+      id: "c-earlier",
+      role: "coach",
+      content: JSON.stringify({ coachMessage: "Let me check your volume." }),
+      sessionId: chatStore.currentSessionId,
+      timestamp: "2026-11-05T09:00:05.000Z",
+      logsCount: 0,
+    });
+
+    const redesignedPlan = {
+      cycleWeeks: 2,
+      sessions: [
+        {
+          weekNumber: 1,
+          sessionLabel: "Upper Focus A",
+          focusDescription: "Chest & Lats APS",
+          sessionFocus: "upper" as const,
+          exercises: [
+            {
+              exerciseName: "Incline DB Press",
+              targetSets: 4,
+              primaryMuscle: "Chest",
+              movementPattern: "compound_push" as const,
+              equipmentType: "dumbbell" as const,
+            },
+            {
+              exerciseName: "Pull-Ups",
+              targetSets: 4,
+              primaryMuscle: "Lats",
+              movementPattern: "compound_pull" as const,
+              equipmentType: "bodyweight" as const,
+            },
+          ],
+        },
+        {
+          weekNumber: 1,
+          sessionLabel: "Upper Focus B",
+          focusDescription: "Chest & Back APS",
+          sessionFocus: "upper" as const,
+          exercises: [
+            {
+              exerciseName: "Dips",
+              targetSets: 4,
+              primaryMuscle: "Chest",
+              movementPattern: "compound_push" as const,
+              equipmentType: "bodyweight" as const,
+            },
+            {
+              exerciseName: "Cable Row",
+              targetSets: 4,
+              primaryMuscle: "Upper Back",
+              movementPattern: "compound_pull" as const,
+              equipmentType: "cable" as const,
+            },
+          ],
+        },
+      ],
+    };
+
+    mockAsk.mockReturnValueOnce(
+      okAsync({
+        advice: {
+          coachMessage: "Here is your redesigned 2-week plan.",
+          trainingPlan: redesignedPlan,
+        },
+      }),
+    );
+
+    const orchestrator = useAiOrchestratorStore();
+    await orchestrator.requestAdvice("Redesign my whole 2-week split for Chest focus", "execution");
+    for (let i = 0; i < 80 && chatStore.isLoading; i++) {
+      await Promise.resolve();
+    }
+
+    // 1. Active plan NOT overwritten silently; chat history NOT wiped
+    expect(planStore.activePlan?.sessions[0]?.sessionLabel).toBe("Old Push");
+    expect(chatStore.messages.some((m) => m.id === "u-earlier")).toBe(true);
+    expect(chatStore.messages.some((m) => m.id === "c-earlier")).toBe(true);
+
+    const proposalMsg = [...chatStore.messages].reverse().find((m) => m.role === "coach")!;
+    expect(proposalMsg.planProposalAppliedAt).toBeUndefined();
+
+    // 2. Mid-workout guard: false with 0 logs today, true once a set is logged today on a structural replacement
+    expect(orchestrator.wouldProposalResetActiveWorkout(proposalMsg.id)).toBe(false);
+    mockExerciseLogs.value = [
+      {
+        id: "today-set-1",
+        exerciseName: "Bench Press",
+        reps: 8,
+        weight: 80,
+        loggedAt: new Date(),
+      },
+    ];
+    expect(orchestrator.wouldProposalResetActiveWorkout(proposalMsg.id)).toBe(true);
+
+    // 3. Explicit adoptPlanProposal activates plan, resets completions on <50% redesign, keeps chat intact, and persists planProposalAppliedAt
+    expect(orchestrator.adoptPlanProposal(proposalMsg.id)).toBe(true);
+    expect(planStore.activePlan?.sessions[0]?.sessionLabel).toBe("Upper Focus A");
+    expect(planStore.completedSessions).toEqual([]);
+    expect(chatStore.messages.some((m) => m.id === "u-earlier")).toBe(true);
+    const updatedMsg = chatStore.messages.find((m) => m.id === proposalMsg.id);
+    expect(updatedMsg?.planProposalAppliedAt).toBeTruthy();
+
+    // Persisted in localStorage across reload
+    const storedSessions = JSON.parse(localStorage.getItem("ai-sessions-v1") ?? "{}") as Record<
+      string,
+      Array<{ id: string; planProposalAppliedAt?: string }>
+    >;
+    const persistedMsg = storedSessions[chatStore.currentSessionId]?.find(
+      (m) => m.id === proposalMsg.id,
+    );
+    expect(persistedMsg?.planProposalAppliedAt).toBe(updatedMsg?.planProposalAppliedAt);
   });
 });

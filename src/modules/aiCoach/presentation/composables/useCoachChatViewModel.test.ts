@@ -746,4 +746,79 @@ describe("useCoachChatViewModel", () => {
     expect(vm.chatMessages.value[0]?.workoutStaleReason).toBeNull();
     expect(vm.chatMessages.value[1]?.workoutStaleReason).toBe("ended_deload");
   });
+
+  it("projects PlanProposal status, suppresses duplicate recommendedWorkout, opens detail sheet, and adopts proposal", () => {
+    const chatStore = useCoachChatStore();
+    const orchestratorStore = useAiOrchestratorStore();
+    const adoptSpy = vi.spyOn(orchestratorStore, "adoptPlanProposal").mockReturnValue(true);
+
+    const proposedPlan = {
+      cycleWeeks: 2,
+      sessions: [
+        {
+          weekNumber: 1,
+          sessionLabel: "Tag 1 — Brust Fokus",
+          focusDescription: "Brust & Rücken",
+          sessionFocus: "upper" as const,
+          exercises: [
+            {
+              exerciseName: "Schrägbankdrücken Kurzhanteln",
+              targetSets: 4,
+              targetReps: "6-10",
+              restSeconds: 75,
+              supersetId: "A",
+              primaryMuscle: "Chest",
+              movementPattern: "compound_push" as const,
+              equipmentType: "dumbbell" as const,
+            },
+            {
+              exerciseName: "Klimmzüge",
+              targetSets: 4,
+              targetReps: "6-10",
+              restSeconds: 75,
+              supersetId: "A",
+              primaryMuscle: "Lats",
+              movementPattern: "compound_pull" as const,
+              equipmentType: "bodyweight" as const,
+            },
+          ],
+        },
+      ],
+    };
+
+    chatStore.messages = [
+      {
+        id: "p1",
+        role: "coach",
+        sessionId: "2026-12-30",
+        timestamp: "2026-12-30T10:00:00.000Z",
+        logsCount: 0,
+        content: JSON.stringify({
+          coachMessage: "Hier ist dein überarbeiteter 2-Wochen-Plan.",
+          trainingPlan: proposedPlan,
+          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3 }],
+        }),
+      },
+    ];
+
+    const vm = useCoachChatViewModel();
+    const bubble = vm.chatMessages.value[0];
+    expect(bubble?.planProposal?.status).toBe("pending");
+    expect(bubble?.planProposal?.summary.sessionsPerWeek).toBe(1);
+    expect(bubble?.planProposal?.summary.week1Sessions[0]?.hasSupersets).toBe(true);
+    // Duplicate recommendedWorkout card suppressed when PlanProposal is present
+    expect(bubble?.recommendedWorkout).toBeUndefined();
+
+    vm.openProposalDetails("p1");
+    expect(vm.isProposalSheetOpen.value).toBe(true);
+    expect(vm.inspectedProposal.value?.messageId).toBe("p1");
+
+    vm.adoptPlanProposal("p1");
+    expect(adoptSpy).toHaveBeenCalledWith("p1");
+    expect(mockToast).toHaveBeenCalled();
+
+    vm.navigateToPlanTab();
+    expect(vm.isProposalSheetOpen.value).toBe(false);
+    expect(mockPush).toHaveBeenCalledWith("/app/plan");
+  });
 });

@@ -15,7 +15,7 @@ import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { MembershipSheet, useBillingStore } from "@/modules/billing/presentation";
 import { useSpreadsheetStore } from "@/modules/platform/presentation";
-import { WIZARD_STEPS } from "@/modules/profile/presentation";
+import { PROFILE_EDIT_MENU_STEPS } from "@/modules/profile/presentation";
 import { useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
 import DeleteAccountSheet from "@/shared/presentation/components/DeleteAccountSheet.vue";
 import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
@@ -158,7 +158,7 @@ function handleSwitchSpreadsheet(): void {
       </div>
       
       <UiDropdownMenuItem 
-        v-for="step in WIZARD_STEPS" 
+        v-for="step in PROFILE_EDIT_MENU_STEPS" 
         :key="step.id"
         @select="router.push(`/wizard/${step.id}?mode=edit`)"
         class="group"

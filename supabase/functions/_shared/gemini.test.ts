@@ -474,7 +474,7 @@ describe("streamWithFallback", () => {
     );
   });
 
-  it("extends timeout budget to deadlineMs on answer progress even when onAccumulatedText returns false, and still allows pre-commit fallback", async () => {
+  it("does NOT extend primary attempt timeout when onAccumulatedText returns false (preview suppressed) and cleanly falls back on stall", async () => {
     vi.useFakeTimers();
     const encoder = new TextEncoder();
     let firstAttemptSignal: AbortSignal | null | undefined;
@@ -491,17 +491,18 @@ describe("streamWithFallback", () => {
             });
             setTimeout(() => {
               if (init?.signal?.aborted) return;
+              // Simulates trainingPlan streaming while preview emission is suppressed (onAccumulatedText -> false)
               controller.enqueue(
                 encoder.encode(
-                  `data: ${makeChunkPayload([{ text: '{"coachMessage": "Background' }])}\n\n`,
+                  `data: ${makeChunkPayload([{ text: '{"trainingPlan": {"cycleWeeks": 2' }])}\n\n`,
                 ),
               );
             }, 1_000);
-            // Fails past 55% (30.25s) cleanly after progress started -> triggers fallback before deadline
+            // Stalls past 55% (30.25s) without ever emitting a committed preview
             setTimeout(() => {
               if (init?.signal?.aborted) return;
               controller.close();
-            }, 35_000);
+            }, 40_000);
           },
         });
         return new Response(body, { status: 200 });
@@ -522,15 +523,14 @@ describe("streamWithFallback", () => {
       responseJsonSchema: { type: "object" },
       temperature: 0.4,
       timeoutMs: 55_000,
-      // Simulates disconnected client where SSE emit returns false
       onAccumulatedText: () => false,
       parseResponse: (json) => json,
     });
 
-    await vi.advanceTimersByTimeAsync(36_000);
+    await vi.advanceTimersByTimeAsync(31_000);
     const result = await promise;
 
-    expect(firstAttemptSignal?.aborted).toBe(false);
+    expect(firstAttemptSignal?.aborted).toBe(true);
     expect(attemptCount).toBe(2);
     expect(result).toEqual({
       data: { coachMessage: "Fallback ok" },

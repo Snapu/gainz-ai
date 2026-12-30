@@ -11,8 +11,15 @@ import {
   resolveFallbackDeloadStepKg,
 } from "../_shared/deloadMath.ts";
 import {
+  collectValidSupersetIds,
+  type ExerciseMovementPattern,
+  isCompoundExercise,
+  usesShortHypertrophyRest,
+} from "../_shared/planMath.ts";
+import {
   type CoachActionRequestDto,
   type CoachingAdvice,
+  type CoachingMode,
   type DeloadStatus,
   type PlannedExercise,
   type PlannedSession,
@@ -86,6 +93,7 @@ export function upcastLegacyExercise<
 export type GuardrailOverride = BetaEvalGuardrailOverride;
 
 export interface PostProcessContext {
+  mode?: CoachingMode;
   e1rm?: CoachActionRequestDto["insights"]["e1rm"];
   question?: string;
   isInPostDeloadReentry?: boolean;
@@ -146,22 +154,27 @@ export function isNegatedOrSkepticalDeloadQuestion(question?: string | null): bo
     .some((clause) => DELOAD_TERM_RE.test(clause) && NEGATION_REJECT_RE.test(clause));
 }
 
-const ISOLATION_NAME_RE =
-  /(?:curls?|lateral raises?|seitheben|flys?|flyes|butterfly|pec deck|pushdowns?|tricep extensions?|trizepsdr[üu]cken|skull crushers?|french press|leg curls?|beinbeuger|leg extensions?|beinstrecker|calf raises?|wadenheben|face pulls?|shrugs?|kickbacks?|rear delts?|front raises?|frontheben)\b/i;
-
 function isLikelyIsolationExercise(
-  ex: { exerciseName: string; secondaryMuscles?: Array<{ muscleGroup: string }> },
+  ex: { movementPattern?: ExerciseMovementPattern },
   progression?: ExerciseProgressionDto,
 ): boolean {
-  if (progression) return progression.isIsolation;
-  if (Array.isArray(ex.secondaryMuscles) && ex.secondaryMuscles.length === 0) return true;
-  return ISOLATION_NAME_RE.test(ex.exerciseName);
+  if (usesShortHypertrophyRest(ex)) return true;
+  if (isCompoundExercise(ex)) return false;
+  return progression?.isIsolation ?? false;
 }
 
 function resolveRestBounds(
   maxRep: number,
   isIsolation: boolean,
+  isInValidSuperset: boolean,
 ): { minRest: number; maxRest: number } {
+  if (isInValidSuperset) {
+    if (maxRep <= 5) return { minRest: 75, maxRest: 150 };
+    if (maxRep <= 15) {
+      return isIsolation ? { minRest: 35, maxRest: 75 } : { minRest: 60, maxRest: 120 };
+    }
+    return { minRest: 30, maxRest: 60 };
+  }
   if (maxRep <= 5) return { minRest: 180, maxRest: 300 };
   if (maxRep <= 15)
     return isIsolation ? { minRest: 60, maxRest: 120 } : { minRest: 120, maxRest: 180 };
@@ -173,17 +186,18 @@ function clampRestSeconds(
   targetReps: string | number | undefined,
   currentRestSeconds?: number | null,
   isIsolation = false,
+  isInValidSuperset = false,
 ): number {
   if (targetReps === undefined || targetReps === null) {
-    return currentRestSeconds ?? 120;
+    return currentRestSeconds ?? (isInValidSuperset ? 60 : 120);
   }
 
   const maxRep = Math.max(...(String(targetReps).match(/\d+/g) || []).map(Number), 0);
   if (maxRep <= 0) {
-    return currentRestSeconds ?? 120;
+    return currentRestSeconds ?? (isInValidSuperset ? 60 : 120);
   }
 
-  const { minRest, maxRest } = resolveRestBounds(maxRep, isIsolation);
+  const { minRest, maxRest } = resolveRestBounds(maxRep, isIsolation, isInValidSuperset);
   if (typeof currentRestSeconds !== "number") return minRest;
   return Math.max(minRest, Math.min(maxRest, currentRestSeconds));
 }
@@ -198,6 +212,7 @@ interface NormalizeExerciseContext {
   isDeloadTurn: boolean;
   isInPostDeloadReentry: boolean;
   progressionLookup: ReadonlyMap<string, ExerciseProgressionDto>;
+  validSupersetIds?: ReadonlySet<string>;
   plannedSetsLookup?: ReadonlyMap<string, number>;
   plannedWeightLookup?: ReadonlyMap<string, PlannedWeightEntry>;
   applyPrescriptionClamps: boolean;
@@ -442,16 +457,24 @@ function normalizeExerciseParameters<
     targetWeight?: string;
     targetRpe?: number;
     restSeconds?: number;
+    supersetId?: string;
     isMetabolicProtocol?: boolean;
     prescriptionMode?: PrescriptionMode;
     primaryMuscle?: string;
     secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+    movementPattern?: ExerciseMovementPattern;
   },
 >(rawEx: T, ctx: NormalizeExerciseContext): T {
   const ex = upcastLegacyExercise({ ...rawEx });
   const lookupKey = normalizeExerciseLookupKey(ex.exerciseName);
   const progression = ctx.progressionLookup.get(lookupKey);
   const mode: PrescriptionMode = ex.prescriptionMode ?? "standard";
+
+  const normalizedSsId = ex.supersetId?.trim().toUpperCase();
+  const isInValidSuperset = Boolean(normalizedSsId && ctx.validSupersetIds?.has(normalizedSsId));
+  if (ex.supersetId && !isInValidSuperset) {
+    delete ex.supersetId;
+  }
 
   const targetWeight = resolveClampedTargetWeight(
     ex.exerciseName,
@@ -486,6 +509,7 @@ function normalizeExerciseParameters<
       ex.targetReps,
       restSeconds,
       isLikelyIsolationExercise(ex, progression),
+      isInValidSuperset,
     );
   }
 
@@ -782,32 +806,39 @@ export function postProcessCoachingAdvice(
 
     // Hard base-plan invariant: persisted TrainingPlan always stores normal working targets (RPE 8.5 fallback), never deload reductions.
     cleaned.trainingPlan.sessions = normalizePlanSessions(cleaned.trainingPlan.sessions).map(
-      (session) => ({
-        ...session,
-        exercises: session.exercises.map((ex) => {
-          const normalized = normalizeExerciseParameters(ex, {
-            startingDeload: false,
-            isDeloadTurn: false,
-            isInPostDeloadReentry: false,
-            progressionLookup,
-            applyPrescriptionClamps: false,
-          });
-          if (!isDeloadTurn) return normalized;
-          const progression = progressionLookup.get(
-            normalizeExerciseLookupKey(normalized.exerciseName),
-          );
-          return restoreBasePlanDeloadLeaks(
-            normalized,
-            progression,
-            startingDeload,
-            activePlanSetsLookup,
-            activePlanWeightLookup,
-          );
-        }),
-      }),
+      (session) => {
+        const validSupersetIds = collectValidSupersetIds(session.exercises);
+        return {
+          ...session,
+          exercises: session.exercises.map((ex) => {
+            const normalized = normalizeExerciseParameters(ex, {
+              startingDeload: false,
+              isDeloadTurn: false,
+              isInPostDeloadReentry: false,
+              progressionLookup,
+              validSupersetIds,
+              applyPrescriptionClamps: false,
+            });
+            if (!isDeloadTurn) return normalized;
+            const progression = progressionLookup.get(
+              normalizeExerciseLookupKey(normalized.exerciseName),
+            );
+            return restoreBasePlanDeloadLeaks(
+              normalized,
+              progression,
+              startingDeload,
+              activePlanSetsLookup,
+              activePlanWeightLookup,
+            );
+          }),
+        };
+      },
     );
 
-    if (phase === "planning" && cleaned.recommendedWorkout === undefined) {
+    if (context?.mode === "execution") {
+      // Unconfirmed execution-mode PlanProposal must never backfill or hijack HomeTab's recommendedWorkout (ADR-0008).
+      delete cleaned.recommendedWorkout;
+    } else if (phase === "planning" && cleaned.recommendedWorkout === undefined) {
       const backfilled = backfillRecommendedWorkout(
         cleaned.trainingPlan,
         completedSessionKeys,
@@ -824,6 +855,7 @@ export function postProcessCoachingAdvice(
     const workoutExercises = cleaned.recommendedWorkout.filter(
       (ex): ex is NonNullable<typeof ex> => typeof ex === "object" && ex !== null,
     );
+    const validWorkoutSupersetIds = collectValidSupersetIds(workoutExercises);
     const { plannedSetsLookup, plannedWeightLookup } = buildPlannedLookups(
       activePlan,
       cleaned.trainingPlan,
@@ -839,6 +871,7 @@ export function postProcessCoachingAdvice(
         isDeloadTurn,
         isInPostDeloadReentry,
         progressionLookup,
+        validSupersetIds: validWorkoutSupersetIds,
         plannedSetsLookup,
         plannedWeightLookup,
         applyPrescriptionClamps: true,

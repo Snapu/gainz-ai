@@ -1,9 +1,12 @@
 import { computed, getCurrentInstance, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
+  buildTrainingPlanSummary,
+  estimateSessionDurationMinutes,
   type PlanSessionDisplayState,
   type ProjectedPlanSession,
   resolveTrainingPhaseSnapshot,
+  type TrainingPlanSummary,
 } from "@/modules/aiCoach/domain";
 import {
   formatTrainingPlanForShare,
@@ -16,6 +19,8 @@ import {
 import { useBillingStore } from "@/modules/billing/presentation";
 import { useDeloadStore } from "@/modules/deload/presentation";
 import { useExerciseMuscleMapStore } from "@/modules/platform/presentation";
+import { useUserProfileStore } from "@/modules/profile/presentation";
+import { getMuscleActivation } from "@/modules/trainingInsights/presentation";
 import { useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
 import { useToast } from "@/shared/presentation/composables/useToast";
 import { t } from "@/shared/presentation/i18n";
@@ -32,6 +37,7 @@ export function usePlanTabViewModel() {
   const deloadStore = useDeloadStore();
   const logsStore = useExerciseLogsStore();
   const muscleMapStore = useExerciseMuscleMapStore();
+  const userProfileStore = useUserProfileStore();
   const { toast } = useToast();
 
   const activePlan = computed(() => planStore.activePlan);
@@ -74,6 +80,29 @@ export function usePlanTabViewModel() {
   const displayedSessions = computed<DisplayedPlanSession[]>(() => [
     ...phaseSnapshot.value.displayedSessions,
   ]);
+
+  const sessionEstimatedMinutesById = computed<Record<string, number>>(() => {
+    const hint = userProfileStore.userProfile.workoutDurationMinutes;
+    const map: Record<string, number> = {};
+    for (const entry of displayedSessions.value) {
+      map[entry.session.id] = estimateSessionDurationMinutes(entry.session, hint);
+    }
+    return map;
+  });
+
+  const weeklyVolumeSummary = computed<TrainingPlanSummary | null>(() => {
+    const plan = planStore.activePlan;
+    const sessions = displayedSessions.value.map((entry) => entry.session);
+    if (!plan || sessions.length === 0) return null;
+    return buildTrainingPlanSummary(
+      { cycleWeeks: plan.cycleWeeks, sessions },
+      {
+        musclePriorities: userProfileStore.userProfile.musclePriorities,
+        sessionMinsHint: userProfileStore.userProfile.workoutDurationMinutes,
+        resolveFallback: (name) => getMuscleActivation(name, muscleMapStore.learnedMap) ?? null,
+      },
+    );
+  });
   const isDeloadActive = computed(() => deloadStore.active);
   const isReadOnlyBasePreview = computed(() => phaseSnapshot.value.isReadOnlyBasePreview);
   const deloadDaysRemaining = computed(() => deloadStore.daysRemaining ?? 0);
@@ -191,6 +220,8 @@ export function usePlanTabViewModel() {
     isLoading,
     activePlan,
     displayedSessions,
+    sessionEstimatedMinutesById,
+    weeklyVolumeSummary,
     activeSessionIndex,
     isSwappedSession,
     isOffPlanMode,

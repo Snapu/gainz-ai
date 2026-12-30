@@ -1,4 +1,16 @@
 import { z } from "zod";
+import {
+  CANONICAL_MUSCLE_GROUPS,
+  EQUIPMENT_STATIONS,
+  type EquipmentStation,
+  EXERCISE_MOVEMENT_PATTERNS,
+  type ExerciseMovementPattern,
+  MAX_FOCUS_MUSCLES,
+  MAX_MAINTAIN_MUSCLES,
+  SESSION_FOCUS_TYPES,
+  type SessionFocusType,
+  splitCanonicalMusclePriorities,
+} from "../_shared/planMath.ts";
 
 export type CoachingMode = "planning" | "execution";
 export type WorkoutPhase = "planning" | "mid-workout" | "post-workout";
@@ -25,6 +37,9 @@ export interface PlannedExercise {
   supersetId?: string;
   primaryMuscle?: string;
   secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+  movementPattern?: ExerciseMovementPattern;
+  equipmentType?: EquipmentStation;
+  isUnilateral?: boolean;
   prescriptionMode?: PrescriptionMode;
 }
 
@@ -33,6 +48,7 @@ export interface PlannedSession {
   weekNumber: number;
   sessionLabel: string;
   focusDescription: string;
+  sessionFocus?: SessionFocusType;
   exercises: PlannedExercise[];
 }
 
@@ -84,6 +100,15 @@ const muscleGroupItemSchema = z
   .trim()
   .regex(/^[a-zA-Z0-9_ -]{2,40}$/);
 
+const canonicalMuscleGroupSchema = z.enum(CANONICAL_MUSCLE_GROUPS);
+
+const musclePrioritiesDtoSchema = z
+  .partialRecord(canonicalMuscleGroupSchema, z.enum(["focus", "maintain"]))
+  .refine((obj) => {
+    const { focus, maintain } = splitCanonicalMusclePriorities(obj);
+    return focus.length <= MAX_FOCUS_MUSCLES && maintain.length <= MAX_MAINTAIN_MUSCLES;
+  }, `Muscle priorities exceed focus (${MAX_FOCUS_MUSCLES}) or maintain (${MAX_MAINTAIN_MUSCLES}) cap`);
+
 const fitnessGoalSchema = z.enum([
   "build_muscle",
   "lose_fat",
@@ -124,6 +149,7 @@ const muscleGroupInsightDtoSchema = z.object({
   hoursSinceLastTrained: z.number().finite().nullable(),
   recoveryReady: z.boolean(),
   trendStatus: z.enum(["improving", "plateau", "dropping", "stable"]).optional(),
+  isTrendOverridden: z.boolean().optional(),
 });
 
 const exerciseProgressionDtoSchema = z.object({
@@ -191,6 +217,18 @@ const plannedExerciseDtoSchema = z.object({
   supersetId: z.string().max(20).optional(),
   isMetabolicProtocol: z.boolean().optional(),
   primaryMuscle: z.string().max(40).optional(),
+  secondaryMuscles: z
+    .array(
+      z.object({
+        muscleGroup: muscleGroupItemSchema,
+        contribution: z.number().finite().min(0).max(1).optional(),
+      }),
+    )
+    .max(6)
+    .optional(),
+  movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS).optional(),
+  equipmentType: z.enum(EQUIPMENT_STATIONS).optional(),
+  isUnilateral: z.boolean().optional(),
 });
 
 const plannedSessionDtoSchema = z.object({
@@ -198,6 +236,7 @@ const plannedSessionDtoSchema = z.object({
   weekNumber: z.number().int().min(1).max(4),
   sessionLabel: z.string().max(120),
   focusDescription: z.string().max(200),
+  sessionFocus: z.enum(SESSION_FOCUS_TYPES).optional(),
   exercises: z.array(plannedExerciseDtoSchema).max(30),
 });
 
@@ -222,6 +261,11 @@ const trainingPlanDtoSchema = z.object({
   currentWeekNumber: z.number().int().min(1).max(4),
   nextUncompletedSessionKey: z.string().max(20).optional(),
   sessions: z.array(plannedSessionDtoSchema).max(28),
+});
+
+const pendingProposalDtoSchema = z.object({
+  cycleWeeks: z.number().int().min(1).max(4),
+  sessions: z.array(plannedSessionDtoSchema).min(1).max(28),
 });
 
 const previousCycleDtoSchema = trainingPlanDtoSchema.extend({
@@ -254,6 +298,7 @@ export const coachActionRequestDtoSchema = z.object({
     workoutDurationMinutes: z.number().finite().min(5).max(300).optional(),
     workoutLocation: z.enum(["gym", "home", "both"]).optional(),
     equipmentAccess: z.array(equipmentOptionSchema).max(30).optional(),
+    musclePriorities: musclePrioritiesDtoSchema.optional(),
     freeUserInput: z.string().max(2000).optional(),
   }),
   insights: z.object({
@@ -324,6 +369,7 @@ export const coachActionRequestDtoSchema = z.object({
     .max(50)
     .optional(),
   activePlan: trainingPlanDtoSchema.nullable().optional(),
+  pendingProposal: pendingProposalDtoSchema.nullable().optional(),
   previousCycle: previousCycleDtoSchema.nullable().optional(),
   completedSessionKeys: z.array(z.string().max(20)).max(28).optional(),
 });
@@ -437,7 +483,7 @@ function buildExerciseProperties(muscleGroupsList: string[]): Record<string, unk
     restSeconds: {
       type: "integer",
       description:
-        "Recommended rest between sets in seconds (0–600). 180–300 for strength (1–5 reps), 120–180 for compound hypertrophy (6–15 reps), 60–120 for isolation hypertrophy (6–15 reps), 45–90 for endurance (16–20 reps), 15–45 for circuit (>20 reps).",
+        "Recommended rest in seconds (0–600). Straight sets: 180–300 strength (1–5 reps), 120–180 compound hypertrophy (6–15 reps), 60–120 isolation hypertrophy (6–15 reps), 45–90 endurance (16–20 reps), 15–45 circuit (>20 reps). When supersetId is set, specify the symmetric intra-pair pause AFTER THIS EXERCISE before switching to its superset partner: 60–90 compound hypertrophy, 75–120 compound strength, 35–60 isolation.",
     },
     notes: {
       type: "string",
@@ -447,7 +493,7 @@ function buildExerciseProperties(muscleGroupsList: string[]): Record<string, unk
     supersetId: {
       type: "string",
       description:
-        "Optional. Assign the same identifier (e.g. 'A', 'B') to exercises that should be performed together as a superset.",
+        "Optional. Assign the same identifier (e.g. 'A', 'B') to exactly 2 exercises with identical targetSets performed together as an Antagonist Paired Set (APS).",
     },
     isMetabolicProtocol: {
       type: "boolean",
@@ -478,6 +524,23 @@ function buildExerciseProperties(muscleGroupsList: string[]): Record<string, unk
         required: ["muscleGroup"],
       },
     },
+    movementPattern: {
+      type: "string",
+      enum: [...EXERCISE_MOVEMENT_PATTERNS],
+      description:
+        "Canonical biomechanical movement pattern: compound_push, compound_pull, compound_squat, compound_hinge, isolation, core, mobility_stretch, or cardio.",
+    },
+    equipmentType: {
+      type: "string",
+      enum: [...EQUIPMENT_STATIONS],
+      description:
+        "Primary equipment station: barbell, dumbbell, cable, machine, bodyweight, or other.",
+    },
+    isUnilateral: {
+      type: "boolean",
+      description:
+        "Set true ONLY for single-arm or single-leg exercises performed one side at a time (e.g. Bulgarian Split Squat, Single-Arm Row).",
+    },
   };
 }
 
@@ -492,13 +555,13 @@ export function createCoachingAdviceJsonSchema(
   const recommendedExerciseSchema = {
     type: "object",
     properties: exerciseProps,
-    required: ["exerciseName", "targetSets", "restSeconds"],
+    required: ["exerciseName", "targetSets", "restSeconds", "primaryMuscle", "movementPattern"],
   };
 
   const plannedExerciseSchema = {
     type: "object",
     properties: exerciseProps,
-    required: ["exerciseName", "targetSets"],
+    required: ["exerciseName", "targetSets", "primaryMuscle", "movementPattern", "equipmentType"],
   };
 
   const trainingPlanSchema = {
@@ -523,12 +586,18 @@ export function createCoachingAdviceJsonSchema(
               description: "e.g., 'Unit A — Push Focus'",
             },
             focusDescription: { type: "string" },
+            sessionFocus: {
+              type: "string",
+              enum: [...SESSION_FOCUS_TYPES],
+              description:
+                "Canonical anatomical focus of this session: upper, lower, full_body, or cardio_mobility.",
+            },
             exercises: {
               type: "array",
               items: plannedExerciseSchema,
             },
           },
-          required: ["weekNumber", "sessionLabel", "focusDescription", "exercises"],
+          required: ["weekNumber", "sessionLabel", "focusDescription", "sessionFocus", "exercises"],
         },
       },
     },
@@ -599,18 +668,32 @@ export function createCoachingAdviceJsonSchema(
     properties.trainingPlan = {
       ...trainingPlanSchema,
       description:
-        "Include ONLY if the user explicitly asks to create, change, or rebuild their multi-week training plan. When changing an existing plan, output the COMPLETE updated plan with ALL sessions (unchanged sessions included) — never only the modified sessions.",
+        "Include ONLY when the athlete asks to create, critique, adjust, or redesign their multi-week training plan (OMIT recommendedWorkout when emitting trainingPlan in execution mode). For acute today-only tweaks (e.g. short on time today, equipment busy, minor pain today), OMIT trainingPlan and emit ONLY recommendedWorkout. When changing an existing plan, output the COMPLETE updated plan with ALL sessions of every week (unchanged sessions included).",
     };
   }
 
-  const propertyOrdering = [
-    "coachMessage",
-    "scratchpad",
-    "startDeload",
-    "suggestedFollowUps",
-    "recommendedWorkout",
-    "trainingPlan",
-  ].filter((key) => key in properties);
+  const orderingTemplate =
+    mode === "planning"
+      ? [
+          "trainingPlan",
+          "recommendedWorkout",
+          "coachMessage",
+          "scratchpad",
+          "startDeload",
+          "suggestedFollowUps",
+        ]
+      : allowPlanUpdate
+        ? [
+            "trainingPlan",
+            "coachMessage",
+            "scratchpad",
+            "startDeload",
+            "suggestedFollowUps",
+            "recommendedWorkout",
+          ]
+        : ["coachMessage", "scratchpad", "startDeload", "suggestedFollowUps", "recommendedWorkout"];
+
+  const propertyOrdering = orderingTemplate.filter((key) => key in properties);
 
   return {
     type: "object",
@@ -798,31 +881,44 @@ function readObjectKeyAndValueStart(
   return valueIndex < input.length ? { key: key.value, valueIndex } : null;
 }
 
+function findTopLevelFieldValueIndex(accumulatedJson: string, fieldName: string): number {
+  if (!accumulatedJson || !fieldName) return -1;
+  let i = findObjectStart(accumulatedJson);
+  if (i === -1) return -1;
+
+  while (i < accumulatedJson.length) {
+    const member = readObjectKeyAndValueStart(accumulatedJson, i);
+    if (!member) return -1;
+
+    if (member.key === fieldName) {
+      return member.valueIndex;
+    }
+
+    const nextAfterValue = skipJsonValue(accumulatedJson, member.valueIndex);
+    if (nextAfterValue === -1) return -1;
+    i = nextAfterValue;
+  }
+
+  return -1;
+}
+
+/**
+ * Structurally detects whether a top-level field in a partial JSON object buffer starts a JSON object (`{`).
+ * Returns false for `"fieldName": null`, primitives, arrays, or text mentions inside string values.
+ */
+export function hasTopLevelObjectField(accumulatedJson: string, fieldName: string): boolean {
+  const valueIndex = findTopLevelFieldValueIndex(accumulatedJson, fieldName);
+  return valueIndex !== -1 && accumulatedJson.charAt(valueIndex) === "{";
+}
+
 /**
  * Incrementally extracts and unescapes the `coachMessage` string value from a
  * partial JSON object buffer, holding back incomplete trailing escapes.
  */
 export function extractCoachMessageSoFar(accumulatedJson: string): string | null {
-  if (!accumulatedJson) return null;
-  let i = findObjectStart(accumulatedJson);
-  if (i === -1) return null;
-
-  while (i < accumulatedJson.length) {
-    const member = readObjectKeyAndValueStart(accumulatedJson, i);
-    if (!member) return null;
-
-    if (member.key === "coachMessage") {
-      return accumulatedJson.charAt(member.valueIndex) === '"'
-        ? decodePartialJsonString(accumulatedJson, member.valueIndex + 1).value
-        : null;
-    }
-
-    const nextAfterValue = skipJsonValue(accumulatedJson, member.valueIndex);
-    if (nextAfterValue === -1) return null;
-    i = nextAfterValue;
-  }
-
-  return null;
+  const valueIndex = findTopLevelFieldValueIndex(accumulatedJson, "coachMessage");
+  if (valueIndex === -1 || accumulatedJson.charAt(valueIndex) !== '"') return null;
+  return decodePartialJsonString(accumulatedJson, valueIndex + 1).value;
 }
 
 export function createExerciseCleanupJsonSchema(
@@ -900,16 +996,25 @@ function buildExerciseFields() {
     prescriptionMode: z.enum(["standard", "pain_modified", "user_override"]).optional(),
     primaryMuscle: z.string().optional(),
     secondaryMuscles: z.array(secondaryMuscleSchema).optional(),
+    movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS).optional(),
+    equipmentType: z.enum(EQUIPMENT_STATIONS).optional(),
+    isUnilateral: z.boolean().optional(),
   };
 }
 
 function buildTrainingPlanSchema() {
-  const plannedExerciseSchema = z.object(buildExerciseFields());
+  const plannedExerciseSchema = z.object({
+    ...buildExerciseFields(),
+    primaryMuscle: z.string().trim().min(1),
+    movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS),
+    equipmentType: z.enum(EQUIPMENT_STATIONS),
+  });
 
   const plannedSessionSchema = z.object({
     weekNumber: validationIntSchemas.weekNumber,
     sessionLabel: z.string().trim().min(1),
     focusDescription: z.string().trim().min(1),
+    sessionFocus: z.enum(SESSION_FOCUS_TYPES),
     exercises: z.array(plannedExerciseSchema).min(1).max(30),
   });
 
@@ -920,12 +1025,24 @@ function buildTrainingPlanSchema() {
 }
 
 const coachingAdviceValidationSchema = z.object({
-  scratchpad: z.string().optional(),
+  scratchpad: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? undefined),
   coachMessage: z.string().trim().min(1),
-  startDeload: z.boolean().optional(),
+  startDeload: z
+    .boolean()
+    .nullish()
+    .transform((v) => v ?? undefined),
   suggestedFollowUps: z.unknown().optional().transform(sanitizeSuggestedFollowUps),
-  recommendedWorkout: z.array(z.object(buildExerciseFields())).max(30).optional(),
-  trainingPlan: buildTrainingPlanSchema().optional(),
+  recommendedWorkout: z
+    .array(z.object(buildExerciseFields()))
+    .max(30)
+    .nullish()
+    .transform((v) => v ?? undefined),
+  trainingPlan: buildTrainingPlanSchema()
+    .nullish()
+    .transform((v) => v ?? undefined),
 });
 
 export function parseCoachingAdviceResponse(

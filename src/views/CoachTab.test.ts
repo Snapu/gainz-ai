@@ -40,13 +40,28 @@ const mockViewModel = {
   toggleScratchpad: vi.fn(),
   togglePayload: vi.fn(),
   copyPayload: vi.fn(),
+  inspectedProposal: ref(null),
+  isProposalSheetOpen: ref(false),
+  sessionMinsHint: ref<number | undefined>(45),
+  openProposalDetails: vi.fn(),
+  needsMidWorkoutConfirm: vi.fn(() => false),
+  adoptPlanProposal: vi.fn(),
   navigateToTrainTab: vi.fn(),
+  navigateToPlanTab: vi.fn(),
   renderMarkdown: vi.fn((text: string) => text),
 };
 
 vi.mock("@/modules/aiCoach/presentation", () => ({
   useCoachChatViewModel: () => mockViewModel,
   WorkoutExerciseList: defineComponent({ template: "<div />" }),
+  PlanProposalCard: defineComponent({
+    props: ["proposal", "needsMidWorkoutConfirm"],
+    template: '<div data-testid="plan-proposal-card-stub">{{ proposal?.status }}</div>',
+  }),
+  PlanProposalSheet: defineComponent({
+    props: ["open", "proposal", "sessionMinsHint", "needsMidWorkoutConfirm"],
+    template: '<div data-testid="plan-proposal-sheet-stub" />',
+  }),
 }));
 
 vi.mock("@/modules/billing/presentation", () => ({
@@ -396,6 +411,64 @@ describe("CoachTab.vue", () => {
       expect(mounted.text.match(/Open in Train Tab/g)).toHaveLength(1);
     } finally {
       mockViewModel.isDeloadActive.value = false;
+      mockViewModel.chatMessages.value = initialMessages;
+      mounted.unmount();
+    }
+  });
+
+  it("renders PlanProposalCard and suppresses duplicate recommendedWorkout card when planProposal is present", () => {
+    const initialMessages = mockViewModel.chatMessages.value;
+    mockViewModel.chatMessages.value = [
+      {
+        id: "proposal-1",
+        role: "coach",
+        content: "Here is your updated 2-week plan.",
+        timestamp: "2026-12-30T10:00:00.000Z",
+        formattedTime: "10:00",
+        recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3 }],
+        planProposal: {
+          messageId: "proposal-1",
+          status: "pending",
+          plan: {
+            cycleWeeks: 2,
+            sessions: [
+              {
+                weekNumber: 1,
+                sessionLabel: "Tag 1",
+                focusDescription: "Brust",
+                exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+              },
+            ],
+          },
+          summary: {
+            cycleWeeks: 2,
+            sessionsPerWeek: 1,
+            minSessionMinutes: 42,
+            maxSessionMinutes: 42,
+            week1Sessions: [
+              {
+                id: "W1-S1",
+                weekNumber: 1,
+                sessionLabel: "Tag 1",
+                estimatedMinutes: 42,
+                exerciseCount: 1,
+                hasSupersets: false,
+              },
+            ],
+            weeklyVolumePreview: [],
+            allWeeklyMuscles: [],
+            totalWeeklyDirectSets: 3,
+          },
+        },
+      },
+    ];
+    const mounted = mountCoachTab();
+    try {
+      expect(
+        mounted.host.querySelector('[data-testid="plan-proposal-card-stub"]')?.textContent,
+      ).toBe("pending");
+      expect(mounted.text).not.toContain("Prescribed Workout");
+    } finally {
       mockViewModel.chatMessages.value = initialMessages;
       mounted.unmount();
     }

@@ -4,6 +4,7 @@ import {
   Calendar as CalendarIcon,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   RotateCcw,
   RotateCw,
@@ -21,6 +22,7 @@ import {
   watch,
 } from "vue";
 import {
+  priorityBadgeVariant,
   shouldShowWeekBadge,
   usePlanTabViewModel,
   WorkoutExerciseList,
@@ -50,6 +52,8 @@ const {
   isOffPlanMode,
   isReadOnlyBasePreview,
   displayedSessions,
+  sessionEstimatedMinutesById,
+  weeklyVolumeSummary,
   trainSessionToday,
   markSessionDone,
   reopenSession,
@@ -84,6 +88,7 @@ function handlePlanViewModeChange(value: unknown): void {
 }
 
 const isEndDeloadSheetOpen = ref(false);
+const isWeeklyVolumeExpanded = ref(false);
 
 const isPlanLoading = computed(
   () => (isLoading.value && !activePlan.value) || isRegenerating.value,
@@ -371,6 +376,64 @@ watch(
                 {{ t("plan.newPlan") }}
               </UiButton>
             </div>
+
+            <!-- Default-collapsed 1-line Weekly Planned Volume Summary -->
+            <div
+              v-if="weeklyVolumeSummary && weeklyVolumeSummary.allWeeklyMuscles.length > 0"
+              data-testid="plan-weekly-volume-disclosure"
+              class="rounded-xl bg-white/5 border border-white/5 overflow-hidden"
+            >
+              <button
+                type="button"
+                data-testid="plan-weekly-volume-toggle"
+                :aria-expanded="isWeeklyVolumeExpanded"
+                class="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-white/5 transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95"
+                @click="isWeeklyVolumeExpanded = !isWeeklyVolumeExpanded"
+              >
+                <div class="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                  <span class="text-xs font-semibold text-foreground/90 shrink-0 tabular-nums">
+                    {{
+                      t("plan.weeklyVolumeSummary", {
+                        sets: weeklyVolumeSummary.totalWeeklyDirectSets,
+                      })
+                    }}
+                  </span>
+                  <span class="text-xs font-medium text-muted-foreground truncate tabular-nums">
+                    {{
+                      weeklyVolumeSummary.weeklyVolumePreview
+                        .slice(0, 3)
+                        .map((item) => `${t(`muscles.${item.muscle}`)} ${item.directSets}`)
+                        .join(" · ")
+                    }}
+                  </span>
+                </div>
+                <ChevronDown
+                  class="w-4 h-4 text-muted-foreground shrink-0 transition-transform duration-200"
+                  :class="isWeeklyVolumeExpanded ? 'rotate-180 text-primary' : ''"
+                />
+              </button>
+
+              <div
+                v-if="isWeeklyVolumeExpanded"
+                data-testid="plan-weekly-volume-details"
+                class="px-3.5 pb-3 pt-1 border-t border-white/5 flex flex-wrap gap-2"
+              >
+                <UiBadge
+                  v-for="item in weeklyVolumeSummary.allWeeklyMuscles"
+                  :key="item.muscle"
+                  :variant="priorityBadgeVariant(item.priority)"
+                  class="tabular-nums"
+                >
+                  {{ t(`muscles.${item.muscle}`) }} ·
+                  {{
+                    t("plan.weeklyVolumeDirectEffective", {
+                      direct: item.directSets,
+                      effective: item.effectiveSets,
+                    })
+                  }}
+                </UiBadge>
+              </div>
+            </div>
             
             <div class="flex flex-col gap-4 w-full">
               <UiCard
@@ -401,6 +464,18 @@ watch(
                     </div>
 
                     <div class="flex items-center gap-2 shrink-0">
+                      <UiBadge
+                        v-if="sessionEstimatedMinutesById?.[session.id]"
+                        variant="surface"
+                        data-testid="plan-session-duration-badge"
+                        class="tabular-nums"
+                      >
+                        {{
+                          t("plan.estDuration", {
+                            minutes: sessionEstimatedMinutesById[session.id],
+                          })
+                        }}
+                      </UiBadge>
                       <UiBadge
                         v-if="displayState === 'deload_done'"
                         variant="warning"

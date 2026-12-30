@@ -1,0 +1,638 @@
+/**
+ * Shared pure training-plan math — zero imports, zero runtime/platform dependencies.
+ *
+ * Lives under `supabase/functions/_shared/` so Supabase CLI bundles it directly with Edge
+ * Functions while `src/modules/aiCoach/domain` imports the exact same file via the
+ * `@shared-edge/planMath` alias (ADR-0008).
+ *
+ * Language-agnostic by design: every semantic domain property (movement mechanics, muscle groups,
+ * equipment station, unilateral flag, session focus) is evaluated strictly from canonical enums
+ * and numeric/structural fields — never reverse-engineered from localized display strings.
+ */
+
+export const CANONICAL_MUSCLE_GROUPS = [
+  "Chest",
+  "Lats",
+  "Upper Back",
+  "Front Delts",
+  "Side Delts",
+  "Quads",
+  "Hamstrings",
+  "Glutes",
+  "Biceps",
+  "Triceps",
+  "Abs",
+  "Calves",
+] as const;
+
+export type PlanMathMuscleGroup = (typeof CANONICAL_MUSCLE_GROUPS)[number];
+export type PlanMathMusclePriority = "focus" | "maintain";
+export type PlanMathMusclePriorities = Partial<Record<string, PlanMathMusclePriority>>;
+export type PlanMathWorkoutLocation = "gym" | "home" | "both";
+
+export const EXERCISE_MOVEMENT_PATTERNS = [
+  "compound_push",
+  "compound_pull",
+  "compound_squat",
+  "compound_hinge",
+  "isolation",
+  "core",
+  "mobility_stretch",
+  "cardio",
+] as const;
+
+export type ExerciseMovementPattern = (typeof EXERCISE_MOVEMENT_PATTERNS)[number];
+
+export const EQUIPMENT_STATIONS = [
+  "barbell",
+  "dumbbell",
+  "cable",
+  "machine",
+  "bodyweight",
+  "other",
+] as const;
+
+export type EquipmentStation = (typeof EQUIPMENT_STATIONS)[number];
+
+export const SESSION_FOCUS_TYPES = ["upper", "lower", "full_body", "cardio_mobility"] as const;
+
+export type SessionFocusType = (typeof SESSION_FOCUS_TYPES)[number];
+
+export const MAX_FOCUS_MUSCLES = 3;
+export const MAX_MAINTAIN_MUSCLES = 6;
+
+export interface PlanVolumeBaseline {
+  mv: number;
+  mev: number;
+  mavLow: number;
+}
+
+/**
+ * Mirrors `VOLUME_LANDMARKS` (mv/mev/mavLow) in `trainingInsights/domain/volumeLandmarks.ts`.
+ * Locked 1:1 via `src/modules/aiCoach/domain/contractParity.test.ts`.
+ */
+export const PLAN_VOLUME_BASELINES: Record<PlanMathMuscleGroup, PlanVolumeBaseline> = {
+  Chest: { mv: 4, mev: 8, mavLow: 12 },
+  Lats: { mv: 4, mev: 8, mavLow: 14 },
+  "Upper Back": { mv: 4, mev: 8, mavLow: 14 },
+  Quads: { mv: 3, mev: 6, mavLow: 12 },
+  Hamstrings: { mv: 3, mev: 6, mavLow: 10 },
+  "Front Delts": { mv: 2, mev: 4, mavLow: 8 },
+  "Side Delts": { mv: 4, mev: 8, mavLow: 16 },
+  Biceps: { mv: 2, mev: 4, mavLow: 8 },
+  Triceps: { mv: 2, mev: 4, mavLow: 8 },
+  Abs: { mv: 2, mev: 2, mavLow: 8 },
+  Calves: { mv: 3, mev: 6, mavLow: 10 },
+  Glutes: { mv: 3, mev: 6, mavLow: 8 },
+};
+
+export interface PlanMathExercise {
+  exerciseName: string;
+  targetSets: number;
+  targetReps?: string;
+  targetDurationSeconds?: number;
+  targetDistanceMeters?: number;
+  targetWeight?: string;
+  restSeconds?: number;
+  supersetId?: string;
+  isMetabolicProtocol?: boolean;
+  primaryMuscle?: string;
+  secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+  movementPattern?: ExerciseMovementPattern;
+  equipmentType?: EquipmentStation;
+  isUnilateral?: boolean;
+}
+
+export interface PlanMathSession {
+  weekNumber: number;
+  exercises: readonly PlanMathExercise[];
+}
+
+export interface PlanMathMuscleTotals {
+  directSets: number;
+  effectiveSets: number;
+}
+
+export interface PlanMathActivationFallback {
+  primaryMuscle: string;
+  secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+}
+
+export type SupersetHardIssueKind = "superset_set_count_mismatch" | "superset_unsafe_pairing";
+
+export type SupersetSoftIssueKind = "superset_gym_logistics";
+
+export interface SupersetAuditIssue {
+  supersetId: string;
+  kind: SupersetHardIssueKind | SupersetSoftIssueKind;
+  detail: string;
+}
+
+export interface SupersetAuditResult {
+  hardIssues: SupersetAuditIssue[];
+  softIssues: SupersetAuditIssue[];
+}
+
+const CANONICAL_BY_LOWER = new Map<string, PlanMathMuscleGroup>(
+  CANONICAL_MUSCLE_GROUPS.map((m) => [m.toLowerCase(), m]),
+);
+
+const COMPOUND_PATTERNS: ReadonlySet<ExerciseMovementPattern> = new Set([
+  "compound_push",
+  "compound_pull",
+  "compound_squat",
+  "compound_hinge",
+]);
+
+export function resolveCanonicalMuscleName(raw?: string): PlanMathMuscleGroup | null {
+  if (!raw) return null;
+  return CANONICAL_BY_LOWER.get(raw.trim().toLowerCase()) ?? null;
+}
+
+export function splitCanonicalMusclePriorities(priorities?: PlanMathMusclePriorities): {
+  focus: PlanMathMuscleGroup[];
+  maintain: PlanMathMuscleGroup[];
+} {
+  const focus: PlanMathMuscleGroup[] = [];
+  const maintain: PlanMathMuscleGroup[] = [];
+  if (!priorities) return { focus, maintain };
+  for (const [rawMuscle, prio] of Object.entries(priorities)) {
+    const muscle = resolveCanonicalMuscleName(rawMuscle);
+    if (!muscle) continue;
+    if (prio === "focus") focus.push(muscle);
+    else if (prio === "maintain") maintain.push(muscle);
+  }
+  return { focus, maintain };
+}
+
+/** Language-independent check for a positive numeric external load (e.g. "60kg", "22.5 lb"). */
+export function hasNumericExternalWeight(targetWeight?: string): boolean {
+  if (!targetWeight) return false;
+  const match = targetWeight.match(/(\d+(?:[.,]\d+)?)/);
+  if (!match?.[1]) return false;
+  const value = Number.parseFloat(match[1].replace(",", "."));
+  return Number.isFinite(value) && value > 0;
+}
+
+export function isIsolationExercise(ex: Pick<PlanMathExercise, "movementPattern">): boolean {
+  return ex.movementPattern === "isolation";
+}
+
+export function usesShortHypertrophyRest(ex: Pick<PlanMathExercise, "movementPattern">): boolean {
+  return ex.movementPattern === "isolation" || ex.movementPattern === "core";
+}
+
+export function isCompoundExercise(ex: Pick<PlanMathExercise, "movementPattern">): boolean {
+  return ex.movementPattern != null && COMPOUND_PATTERNS.has(ex.movementPattern);
+}
+
+export function isHeavyAxialCompound(
+  ex: Pick<PlanMathExercise, "movementPattern" | "equipmentType">,
+): boolean {
+  if (ex.movementPattern === "compound_squat" || ex.movementPattern === "compound_hinge") {
+    return true;
+  }
+  return ex.movementPattern === "compound_pull" && ex.equipmentType === "barbell";
+}
+
+export function isUnilateralExercise(ex: Pick<PlanMathExercise, "isUnilateral">): boolean {
+  return ex.isUnilateral === true;
+}
+
+/** Language-independent SI/clock duration syntax parser ("45s", "1 min", "30 sec", "1 hr"). */
+function parseDurationFromRepsString(targetReps?: string): number | null {
+  if (!targetReps) return null;
+  const lower = targetReps.toLowerCase().trim();
+  if (
+    !lower.includes("sec") &&
+    !lower.includes("min") &&
+    !lower.includes("hr") &&
+    !/^[\d\s.,-]+s$/.test(lower)
+  ) {
+    return null;
+  }
+  const match = lower.match(/(\d+(?:[.,]\d+)?)/);
+  if (!match?.[1]) return null;
+  const value = Number.parseFloat(match[1].replace(",", "."));
+  if (!Number.isFinite(value) || value <= 0) return null;
+  if (lower.includes("hr")) return Math.round(value * 3600);
+  if (lower.includes("min")) return Math.round(value * 60);
+  return Math.round(value);
+}
+
+export function isStaticStretchExercise(ex: PlanMathExercise): boolean {
+  if (ex.movementPattern === "mobility_stretch") return true;
+  if (ex.movementPattern === "core" || ex.movementPattern === "cardio") return false;
+  const duration = ex.targetDurationSeconds ?? parseDurationFromRepsString(ex.targetReps);
+  return duration != null && duration >= 30 && !hasNumericExternalWeight(ex.targetWeight);
+}
+
+export function isPureTimedOrDistanceExercise(ex: PlanMathExercise): boolean {
+  if (ex.movementPattern === "cardio" || ex.movementPattern === "mobility_stretch") {
+    return true;
+  }
+  const parsedDuration = ex.targetDurationSeconds ?? parseDurationFromRepsString(ex.targetReps);
+  const hasCountableReps = Boolean(ex.targetReps && parsedDuration === null);
+  return (
+    (parsedDuration !== null || ex.targetDistanceMeters != null) &&
+    !hasCountableReps &&
+    !hasNumericExternalWeight(ex.targetWeight)
+  );
+}
+
+function parseMaxRepFromTarget(targetReps?: string): number {
+  if (!targetReps) return 10;
+  const nums = (targetReps.match(/\d+/g) ?? []).map(Number).filter(Number.isFinite);
+  return nums.length > 0 ? Math.max(...nums) : 10;
+}
+
+function estimateSingleSetExecSeconds(ex: PlanMathExercise): number {
+  const duration = ex.targetDurationSeconds ?? parseDurationFromRepsString(ex.targetReps);
+  if (duration !== null && duration > 0) {
+    return isUnilateralExercise(ex) ? Math.round(duration * 2 + 10) : duration;
+  }
+  if (ex.targetDistanceMeters != null && ex.targetDistanceMeters > 0) {
+    return Math.max(30, Math.round(ex.targetDistanceMeters * 0.33));
+  }
+  const maxRep = parseMaxRepFromTarget(ex.targetReps);
+  const baseExec = maxRep <= 5 ? 35 : maxRep <= 12 ? 40 : 45;
+  // Unilateral multiplier (~1.9x) applies strictly to execution time + side-switch, never restSeconds.
+  return isUnilateralExercise(ex) ? Math.round(baseExec * 1.9) : baseExec;
+}
+
+function resolveDefaultRestSeconds(ex: PlanMathExercise, inSuperset: boolean): number {
+  if (typeof ex.restSeconds === "number" && Number.isFinite(ex.restSeconds)) {
+    return Math.max(0, ex.restSeconds);
+  }
+  if (isPureTimedOrDistanceExercise(ex)) return 45;
+  const isShortRest = usesShortHypertrophyRest(ex);
+  const maxRep = parseMaxRepFromTarget(ex.targetReps);
+  if (inSuperset) {
+    if (isShortRest) return 45;
+    return maxRep <= 5 ? 75 : 60;
+  }
+  if (isShortRest) return 75;
+  return maxRep <= 5 ? 180 : 120;
+}
+
+/** Collects superset IDs that have at least 2 exercises in the exercise list. */
+export function collectValidSupersetIds(
+  exercises: readonly { supersetId?: string }[],
+): Set<string> {
+  const counts = new Map<string, number>();
+  for (const ex of exercises) {
+    const id = ex.supersetId?.trim().toUpperCase();
+    if (!id) continue;
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const valid = new Set<string>();
+  for (const [id, count] of counts.entries()) {
+    if (count >= 2) valid.add(id);
+  }
+  return valid;
+}
+
+/**
+ * Estimates total session duration in minutes including scaled warm-up/ramp-up overhead,
+ * equipment transitions, unilateral execution multiplier (on execution only), timed/distance
+ * exercises, and Antagonist Paired Set (APS) rest overlap.
+ */
+export function estimateSessionDurationMinutes(
+  session: PlanMathSession,
+  sessionMinsHint?: number,
+): number {
+  const exercises = session.exercises;
+  if (exercises.length === 0) return 0;
+
+  const hasResistance = exercises.some((ex) => !isPureTimedOrDistanceExercise(ex));
+  const hasHeavyAxialLower = exercises.some((ex) => isHeavyAxialCompound(ex));
+
+  let warmupMinutes = 2;
+  if (hasResistance) {
+    const baseWarmup = sessionMinsHint !== undefined && sessionMinsHint <= 30 ? 4 : 5;
+    warmupMinutes = baseWarmup + (hasHeavyAxialLower ? 2 : 0);
+  }
+
+  const validSupersetIds = collectValidSupersetIds(exercises);
+  const consumedSupersetIds = new Set<string>();
+  let totalSeconds = warmupMinutes * 60 + Math.max(0, exercises.length - 1) * 60;
+
+  for (const ex of exercises) {
+    const ssId = ex.supersetId?.trim().toUpperCase();
+    if (ssId && validSupersetIds.has(ssId)) {
+      if (consumedSupersetIds.has(ssId)) continue;
+      consumedSupersetIds.add(ssId);
+
+      const group = exercises.filter((item) => item.supersetId?.trim().toUpperCase() === ssId);
+      let groupSeconds = 0;
+      let lastRest = 0;
+      for (const member of group) {
+        const sets = Math.max(1, member.targetSets);
+        const exec = estimateSingleSetExecSeconds(member);
+        const rest = resolveDefaultRestSeconds(member, true);
+        groupSeconds += sets * (exec + rest);
+        lastRest = rest;
+      }
+      totalSeconds += Math.max(0, groupSeconds - lastRest);
+      continue;
+    }
+
+    const sets = Math.max(1, ex.targetSets);
+    const exec = estimateSingleSetExecSeconds(ex);
+    const rest = resolveDefaultRestSeconds(ex, false);
+    totalSeconds += sets * exec + Math.max(0, sets - 1) * rest;
+  }
+
+  return Math.max(1, Math.round(totalSeconds / 60));
+}
+
+function resolveExerciseActivation(
+  ex: PlanMathExercise,
+  resolveFallback?: (exerciseName: string) => PlanMathActivationFallback | null,
+): {
+  primary: PlanMathMuscleGroup | null;
+  secondaries: Array<{ muscle: PlanMathMuscleGroup; contribution: number }>;
+} {
+  const fallback = resolveFallback?.(ex.exerciseName) ?? null;
+  const primary =
+    resolveCanonicalMuscleName(ex.primaryMuscle) ??
+    resolveCanonicalMuscleName(fallback?.primaryMuscle);
+
+  const rawSecondaries =
+    ex.secondaryMuscles && ex.secondaryMuscles.length > 0
+      ? ex.secondaryMuscles
+      : (fallback?.secondaryMuscles ?? []);
+
+  const secondaries: Array<{ muscle: PlanMathMuscleGroup; contribution: number }> = [];
+  for (const sec of rawSecondaries) {
+    const muscle = resolveCanonicalMuscleName(sec.muscleGroup);
+    if (!muscle || muscle === primary) continue;
+    const contribution =
+      typeof sec.contribution === "number" &&
+      Number.isFinite(sec.contribution) &&
+      sec.contribution > 0 &&
+      sec.contribution <= 1
+        ? sec.contribution
+        : 0.5;
+    secondaries.push({ muscle, contribution });
+  }
+
+  return { primary, secondaries };
+}
+
+/**
+ * Computes planned weekly direct and effective sets per canonical muscle group
+ * from Week 1 sessions (falling back to averaged weekly sets when Week 1 is absent).
+ */
+export function computePlannedWeeklyMuscleSets(
+  sessions: readonly PlanMathSession[],
+  resolveFallback?: (exerciseName: string) => PlanMathActivationFallback | null,
+): Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>> {
+  if (sessions.length === 0) return {};
+
+  const week1 = sessions.filter((s) => s.weekNumber === 1);
+  const targetSessions = week1.length > 0 ? week1 : sessions;
+  const divisor =
+    week1.length > 0 ? 1 : Math.max(1, new Set(sessions.map((s) => s.weekNumber)).size);
+
+  const totals = new Map<PlanMathMuscleGroup, { direct: number; effective: number }>();
+
+  const add = (muscle: PlanMathMuscleGroup, directDelta: number, effectiveDelta: number) => {
+    const entry = totals.get(muscle) ?? { direct: 0, effective: 0 };
+    entry.direct += directDelta;
+    entry.effective += effectiveDelta;
+    totals.set(muscle, entry);
+  };
+
+  for (const session of targetSessions) {
+    for (const ex of session.exercises) {
+      if (isPureTimedOrDistanceExercise(ex) || isStaticStretchExercise(ex)) continue;
+      const sets = Math.max(0, ex.targetSets);
+      if (sets <= 0) continue;
+
+      const { primary, secondaries } = resolveExerciseActivation(ex, resolveFallback);
+      if (primary) {
+        add(primary, sets, sets);
+      }
+      for (const sec of secondaries) {
+        add(sec.muscle, 0, sets * sec.contribution);
+      }
+    }
+  }
+
+  const result: Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>> = {};
+  for (const muscle of CANONICAL_MUSCLE_GROUPS) {
+    const entry = totals.get(muscle);
+    if (!entry) continue;
+    result[muscle] = {
+      directSets: Math.round((entry.direct / divisor) * 10) / 10,
+      effectiveSets: Math.round((entry.effective / divisor) * 10) / 10,
+    };
+  }
+  return result;
+}
+
+const FIXED_EQUIPMENT_STATIONS: ReadonlySet<EquipmentStation> = new Set([
+  "barbell",
+  "cable",
+  "machine",
+]);
+
+function isDistinctFixedStationPair(a: PlanMathExercise, b: PlanMathExercise): boolean {
+  return (
+    a.equipmentType !== undefined &&
+    b.equipmentType !== undefined &&
+    a.equipmentType !== b.equipmentType &&
+    FIXED_EQUIPMENT_STATIONS.has(a.equipmentType) &&
+    FIXED_EQUIPMENT_STATIONS.has(b.equipmentType)
+  );
+}
+
+function checkSupersetPairSafety(
+  ssId: string,
+  a: PlanMathExercise,
+  b: PlanMathExercise,
+  hasMetabolic: boolean,
+  workoutLocation?: PlanMathWorkoutLocation,
+): { hard?: SupersetAuditIssue; soft?: SupersetAuditIssue } {
+  const aHeavyAxial = isHeavyAxialCompound(a);
+  const bHeavyAxial = isHeavyAxialCompound(b);
+  const aCompound = isCompoundExercise(a);
+  const bCompound = isCompoundExercise(b);
+  const aStretch = isStaticStretchExercise(a);
+  const bStretch = isStaticStretchExercise(b);
+
+  if (aHeavyAxial && bHeavyAxial) {
+    return {
+      hard: {
+        supersetId: ssId,
+        kind: "superset_unsafe_pairing",
+        detail: `Superset ${ssId}: heavy axial compound pair (${a.exerciseName} + ${b.exerciseName})`,
+      },
+    };
+  }
+
+  if ((aStretch && bCompound) || (bStretch && aCompound)) {
+    return {
+      hard: {
+        supersetId: ssId,
+        kind: "superset_unsafe_pairing",
+        detail: `Superset ${ssId}: static stretch paired with compound (${a.exerciseName} + ${b.exerciseName})`,
+      },
+    };
+  }
+
+  const aHinge = a.movementPattern === "compound_hinge";
+  const bHinge = b.movementPattern === "compound_hinge";
+  const aPull = a.movementPattern === "compound_pull";
+  const bPull = b.movementPattern === "compound_pull";
+  if ((aHinge && bPull) || (bHinge && aPull)) {
+    return {
+      hard: {
+        supersetId: ssId,
+        kind: "superset_unsafe_pairing",
+        detail: `Superset ${ssId}: grip collision between hinge and compound pull (${a.exerciseName} + ${b.exerciseName})`,
+      },
+    };
+  }
+
+  if (!hasMetabolic && aCompound && bCompound) {
+    const aPrimary = resolveCanonicalMuscleName(a.primaryMuscle);
+    const bPrimary = resolveCanonicalMuscleName(b.primaryMuscle);
+    if (aPrimary && bPrimary && aPrimary === bPrimary) {
+      return {
+        hard: {
+          supersetId: ssId,
+          kind: "superset_unsafe_pairing",
+          detail: `Superset ${ssId}: agonist compound pair targeting ${aPrimary} (${a.exerciseName} + ${b.exerciseName})`,
+        },
+      };
+    }
+  }
+
+  if (
+    (workoutLocation === "gym" || workoutLocation === "both") &&
+    isDistinctFixedStationPair(a, b)
+  ) {
+    return {
+      soft: {
+        supersetId: ssId,
+        kind: "superset_gym_logistics",
+        detail: `Superset ${ssId}: cross-station commercial gym pair (${a.exerciseName} + ${b.exerciseName})`,
+      },
+    };
+  }
+
+  return {};
+}
+
+/**
+ * Validates superset hygiene within a session using structured movement/equipment enums:
+ * - Cardinality k === 2 (orphan k === 1 and compound tri-sets k > 2 without metabolic protocol flagged as hard)
+ * - Set-count parity N_A === N_B
+ * - Prohibition of heavy axial pairs, compound+static stretch, grip-collision hinge+pull,
+ *   and agonist compound pairs
+ * - Commercial gym cross-station soft warning when workoutLocation is "gym" or "both"
+ */
+export function auditSupersets(
+  session: PlanMathSession,
+  workoutLocation?: PlanMathWorkoutLocation,
+): SupersetAuditResult {
+  const groups = new Map<string, PlanMathExercise[]>();
+  for (const ex of session.exercises) {
+    const ssId = ex.supersetId?.trim().toUpperCase();
+    if (!ssId) continue;
+    const list = groups.get(ssId) ?? [];
+    list.push(ex);
+    groups.set(ssId, list);
+  }
+
+  const hardIssues: SupersetAuditIssue[] = [];
+  const softIssues: SupersetAuditIssue[] = [];
+
+  for (const [ssId, members] of groups.entries()) {
+    if (members.length < 2) {
+      hardIssues.push({
+        supersetId: ssId,
+        kind: "superset_unsafe_pairing",
+        detail: `Superset ${ssId}: orphan single-exercise superset (${members[0]?.exerciseName ?? "unknown"})`,
+      });
+      continue;
+    }
+
+    const hasMetabolic = members.some((m) => m.isMetabolicProtocol === true);
+    if (members.length > 2 && !hasMetabolic && members.some((m) => isCompoundExercise(m))) {
+      hardIssues.push({
+        supersetId: ssId,
+        kind: "superset_unsafe_pairing",
+        detail: `Superset ${ssId}: ${members.length}-exercise compound circuit without metabolic protocol`,
+      });
+    }
+
+    const distinctSets = new Set(members.map((m) => m.targetSets));
+    if (distinctSets.size > 1) {
+      const desc = members.map((m) => `${m.exerciseName} (${m.targetSets})`).join(" vs ");
+      hardIssues.push({
+        supersetId: ssId,
+        kind: "superset_set_count_mismatch",
+        detail: `Superset ${ssId}: mismatched set counts (${desc})`,
+      });
+    }
+
+    for (let i = 0; i < members.length; i++) {
+      for (let j = i + 1; j < members.length; j++) {
+        const a = members[i];
+        const b = members[j];
+        if (!a || !b) continue;
+        const pair = checkSupersetPairSafety(ssId, a, b, hasMetabolic, workoutLocation);
+        if (pair.hard) hardIssues.push(pair.hard);
+        if (pair.soft) softIssues.push(pair.soft);
+      }
+    }
+  }
+
+  return { hardIssues, softIssues };
+}
+
+/**
+ * Formats compact `session_est_mins` and `planned_weekly_sets` header lines shared by
+ * `# program`, `# pending_proposal`, and `# plan_audit_repair`.
+ */
+export function formatPlanMetricsLines(
+  sessionEstimatedMinutes: Record<string, number>,
+  weeklyMuscleSets: Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>>,
+): string[] {
+  const lines: string[] = [];
+  const estParts = Object.entries(sessionEstimatedMinutes).map(
+    ([slotId, mins]) => `${slotId}: ${mins}m`,
+  );
+  if (estParts.length > 0) {
+    lines.push(`session_est_mins: {${estParts.join(", ")}}`);
+  }
+  const volumeParts = Object.entries(weeklyMuscleSets).map(
+    ([muscle, totals]) => `${muscle}: ${totals.directSets}d/${totals.effectiveSets}e`,
+  );
+  if (volumeParts.length > 0) {
+    lines.push(`planned_weekly_sets: {${volumeParts.join(", ")}}`);
+  }
+  return lines;
+}
+
+/**
+ * Computes the budget-scaled direct weekly set floor for a `focus` muscle group.
+ */
+export function computeFocusWeeklyDirectFloor(
+  muscle: PlanMathMuscleGroup,
+  workoutDaysPerWeek: number,
+  workoutDurationMinutes: number,
+  focusCount: number,
+): number {
+  const days = Math.max(1, workoutDaysPerWeek);
+  const sessionMins = Math.max(20, workoutDurationMinutes);
+  const usableMins = days * Math.max(15, sessionMins - 6);
+  const maxWeeklySets = usableMins / (sessionMins <= 45 ? 2.4 : 2.9);
+  const mavLow = PLAN_VOLUME_BASELINES[muscle].mavLow;
+  const unconstrainedFloor = Math.max(8, Math.round(mavLow * 0.85));
+  const budgetScaledCap = Math.max(4, Math.floor((maxWeeklySets * 0.65) / Math.max(1, focusCount)));
+  return Math.min(unconstrainedFloor, budgetScaledCap);
+}

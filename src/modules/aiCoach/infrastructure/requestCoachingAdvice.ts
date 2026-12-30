@@ -10,7 +10,11 @@ import {
   learnFromCoachingAdvice,
   VALID_MUSCLE_GROUPS,
 } from "@/modules/sharedKernel/application";
-import { isoDateString } from "@/modules/sharedKernel/domain";
+import {
+  isoDateString,
+  type MusclePriorities,
+  normalizeMusclePriorities,
+} from "@/modules/sharedKernel/domain";
 import {
   classifyExercise,
   computeNonE1rmExerciseProgression,
@@ -31,12 +35,19 @@ import {
   type CoachingAdviceResult,
   type CoachingMessage,
   type CoachingMode,
+  EQUIPMENT_STATIONS,
+  type EquipmentStation,
+  EXERCISE_MOVEMENT_PATTERNS,
+  type ExerciseMovementPattern,
   extractPriorPrescriptions,
   extractUserQuestion,
+  findLatestPendingPlanProposal,
   type PlannedSession,
   type RecoverCoachingAdviceError,
   type RecoverCoachingAdviceResult,
   resolveCoachingIntent,
+  SESSION_FOCUS_TYPES,
+  type SessionFocusType,
   type SessionSelectionMode,
   sanitizeSuggestedFollowUps,
   type TrainingPlan,
@@ -66,6 +77,15 @@ const plannedExerciseResponseSchema = z.object({
       }),
     )
     .optional(),
+  movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS).optional(),
+  equipmentType: z.enum(EQUIPMENT_STATIONS).optional(),
+  isUnilateral: z.boolean().optional(),
+});
+
+const plannedPlanExerciseResponseSchema = plannedExerciseResponseSchema.extend({
+  primaryMuscle: z.string().trim().min(1),
+  movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS),
+  equipmentType: z.enum(EQUIPMENT_STATIONS),
 });
 
 const coachAdviceSchema = z.object({
@@ -83,7 +103,8 @@ const coachAdviceSchema = z.object({
           weekNumber: z.number().int().min(1),
           sessionLabel: z.string(),
           focusDescription: z.string(),
-          exercises: z.array(plannedExerciseResponseSchema),
+          sessionFocus: z.enum(SESSION_FOCUS_TYPES),
+          exercises: z.array(plannedPlanExerciseResponseSchema),
         }),
       ),
     })
@@ -121,6 +142,7 @@ type TrainingPlanDto = {
     weekNumber: number;
     sessionLabel: string;
     focusDescription: string;
+    sessionFocus?: SessionFocusType;
     exercises: Array<{
       exerciseName: string;
       targetSets: number;
@@ -134,6 +156,10 @@ type TrainingPlanDto = {
       supersetId?: string;
       isMetabolicProtocol?: boolean;
       primaryMuscle?: string;
+      secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+      movementPattern?: ExerciseMovementPattern;
+      equipmentType?: EquipmentStation;
+      isUnilateral?: boolean;
     }>;
   }>;
 };
@@ -162,6 +188,7 @@ export type CoachActionRequestDto = {
     workoutDurationMinutes?: number;
     workoutLocation?: CoachingAdviceRequest["userProfile"]["workoutLocation"];
     equipmentAccess?: CoachingAdviceRequest["userProfile"]["equipmentAccess"];
+    musclePriorities?: MusclePriorities;
     freeUserInput?: string;
   };
   insights: {
@@ -198,6 +225,7 @@ export type CoachActionRequestDto = {
         hoursSinceLastTrained: number | null;
         recoveryReady: boolean;
         trendStatus?: "improving" | "plateau" | "dropping" | "stable";
+        isTrendOverridden?: boolean;
       }
     >;
     e1rm: Record<
@@ -251,6 +279,10 @@ export type CoachActionRequestDto = {
     dates: string[];
   }>;
   activePlan?: TrainingPlanDto | null;
+  pendingProposal?: {
+    cycleWeeks: number;
+    sessions: TrainingPlanDto["sessions"];
+  } | null;
   previousCycle?: (TrainingPlanDto & { completedCount: number }) | null;
   completedSessionKeys?: string[];
 };
@@ -398,6 +430,7 @@ function mapUserProfileDto(
     workoutDurationMinutes: inRange(p.workoutDurationMinutes, 5, 300),
     workoutLocation: p.workoutLocation,
     equipmentAccess: normalizeEquipmentList(p.equipmentAccess),
+    musclePriorities: normalizeMusclePriorities(p.musclePriorities),
     freeUserInput: p.freeUserInput ? p.freeUserInput.slice(0, 2000) : undefined,
   });
 }
@@ -547,6 +580,7 @@ function mapInsightsDto(
       hoursSinceLastTrained: data.hoursSinceLastTrained,
       recoveryReady: data.recoveryReady,
       trendStatus: data.trendStatus,
+      isTrendOverridden: data.isTrendOverridden ? true : undefined,
     });
   }
 
@@ -658,6 +692,7 @@ function mapRecentLogsDto(
 
 function mapPlannedExerciseDto(
   ex: NonNullable<CoachingAdviceRequest["activePlan"]>["sessions"][number]["exercises"][number],
+  muscleMap: Record<string, MuscleActivation>,
 ) {
   const exerciseName = ex.exerciseName.trim().slice(0, 120);
   if (!exerciseName) return null;
@@ -666,6 +701,25 @@ function mapPlannedExerciseDto(
     typeof ex.targetRpe === "number" && Number.isFinite(ex.targetRpe)
       ? clampNumber(ex.targetRpe, 1, 10)
       : undefined;
+
+  const fallbackActivation = getMuscleActivation(exerciseName, muscleMap);
+  const rawSecondaries = ex.secondaryMuscles?.length
+    ? ex.secondaryMuscles
+    : fallbackActivation?.secondaryMuscles;
+  const secondaryMuscles = rawSecondaries
+    ?.slice(0, 6)
+    .map((sec) => {
+      const muscleGroup = sec.muscleGroup.trim().slice(0, 40);
+      if (!muscleGroup) return null;
+      return compactObject({
+        muscleGroup,
+        contribution:
+          typeof sec.contribution === "number" && Number.isFinite(sec.contribution)
+            ? clampNumber(sec.contribution, 0, 1)
+            : undefined,
+      });
+    })
+    .filter((sec): sec is NonNullable<typeof sec> => sec !== null);
 
   return compactObject({
     exerciseName,
@@ -679,7 +733,42 @@ function mapPlannedExerciseDto(
     notes: ex.notes?.slice(0, 300),
     supersetId: ex.supersetId?.slice(0, 20),
     isMetabolicProtocol: ex.isMetabolicProtocol,
-    primaryMuscle: ex.primaryMuscle?.slice(0, 40),
+    primaryMuscle: (ex.primaryMuscle ?? fallbackActivation?.primaryMuscle)?.slice(0, 40),
+    secondaryMuscles: secondaryMuscles?.length ? secondaryMuscles : undefined,
+    movementPattern: ex.movementPattern,
+    equipmentType: ex.equipmentType,
+    isUnilateral: ex.isUnilateral,
+  });
+}
+
+function mapPlanSessionsToDto(
+  sessions: readonly {
+    id?: string;
+    weekNumber: number;
+    sessionLabel: string;
+    focusDescription: string;
+    sessionFocus?: PlannedSession["sessionFocus"];
+    exercises: readonly PlannedSession["exercises"][number][];
+  }[],
+  muscleMap: Record<string, MuscleActivation>,
+): NonNullable<CoachActionRequestDto["activePlan"]>["sessions"] {
+  const ordinalByWeek = new Map<number, number>();
+  return sessions.slice(0, 28).map((sessionItem) => {
+    const weekNumber = clampOptionalInt(sessionItem.weekNumber, 1, 4) ?? 1;
+    const ordinal = (ordinalByWeek.get(weekNumber) ?? 0) + 1;
+    ordinalByWeek.set(weekNumber, ordinal);
+    const id = (sessionItem.id?.trim() || `W${weekNumber}-S${ordinal}`).slice(0, 20);
+    return compactObject({
+      id,
+      weekNumber,
+      sessionLabel: sessionItem.sessionLabel.trim().slice(0, 120),
+      focusDescription: sessionItem.focusDescription.trim().slice(0, 200),
+      sessionFocus: sessionItem.sessionFocus,
+      exercises: sessionItem.exercises
+        .slice(0, 30)
+        .map((ex) => mapPlannedExerciseDto(ex, muscleMap))
+        .filter((ex): ex is NonNullable<typeof ex> => ex !== null),
+    });
   });
 }
 
@@ -688,6 +777,7 @@ function mapActivePlanDto(
   completedSessionIds: ReadonlySet<string>,
   isDeloadActive: boolean,
   sessionSelection: SessionSelectionMode,
+  muscleMap: Record<string, MuscleActivation>,
   precomputedNextSession?: PlannedSession,
   precomputedWeekNumber?: number,
 ): CoachActionRequestDto["activePlan"] {
@@ -706,19 +796,18 @@ function mapActivePlanDto(
     cycleWeeks: clampOptionalInt(plan.cycleWeeks, 1, 4) ?? 2,
     currentWeekNumber: clampOptionalInt(rawWeek, 1, 4) ?? 1,
     nextUncompletedSessionKey: nextSession ? nextSession.id.slice(0, 20) : undefined,
-    sessions: plan.sessions.slice(0, 28).map((sessionItem) => {
-      const weekNumber = clampOptionalInt(sessionItem.weekNumber, 1, 4) ?? 1;
-      return compactObject({
-        id: sessionItem.id.trim().slice(0, 20),
-        weekNumber,
-        sessionLabel: sessionItem.sessionLabel.trim().slice(0, 120),
-        focusDescription: sessionItem.focusDescription.trim().slice(0, 200),
-        exercises: sessionItem.exercises
-          .slice(0, 30)
-          .map(mapPlannedExerciseDto)
-          .filter((ex): ex is NonNullable<typeof ex> => ex !== null),
-      });
-    }),
+    sessions: mapPlanSessionsToDto(plan.sessions, muscleMap),
+  });
+}
+
+function mapPendingProposalDto(
+  proposal: CoachingAdvice["trainingPlan"] | null | undefined,
+  muscleMap: Record<string, MuscleActivation>,
+): CoachActionRequestDto["pendingProposal"] {
+  if (!proposal || proposal.sessions.length === 0) return undefined;
+  return compactObject({
+    cycleWeeks: clampOptionalInt(proposal.cycleWeeks, 1, 4) ?? 2,
+    sessions: mapPlanSessionsToDto(proposal.sessions, muscleMap),
   });
 }
 
@@ -766,9 +855,16 @@ export function buildCoachActionRequestDto(
     phaseSnapshot.effectiveCompletedSessions,
     false,
     "default",
+    muscleMap,
     undefined,
     phaseSnapshot.basePlan ? phaseSnapshot.currentWeekNumber : 1,
   );
+
+  const rawPendingProposal =
+    intent.effectiveMode === "execution"
+      ? (options.pendingProposal ??
+        findLatestPendingPlanProposal(options.previousMessages, options.activePlan?.createdAt))
+      : null;
 
   return compactObject({
     action: "coach" as const,
@@ -813,6 +909,7 @@ export function buildCoachActionRequestDto(
       completedSessionIdSet,
       phaseSnapshot.deload.isActive,
       phaseSnapshot.sessionSelection,
+      muscleMap,
       intent.effectiveMode === "planning" ? undefined : phaseSnapshot.todayTargetSession,
       intent.effectiveMode === "planning"
         ? 1
@@ -820,6 +917,7 @@ export function buildCoachActionRequestDto(
           ? phaseSnapshot.currentWeekNumber
           : undefined,
     ),
+    pendingProposal: mapPendingProposalDto(rawPendingProposal, muscleMap),
     previousCycle: mappedPreviousCycle
       ? {
           ...mappedPreviousCycle,
@@ -909,10 +1007,11 @@ export function requestCoachingAdvice(
     ...options,
     clientRequestId: options.clientRequestId ?? crypto.randomUUID(),
   });
+  const hasQuestion = Boolean(dto.question?.trim());
   const isExtendedExecutionTimeout =
     options.previousMessages.length === 0 || dto.workoutPhase === "planning";
   const clientTimeoutMs =
-    dto.mode === "planning" ? 70_000 : isExtendedExecutionTimeout ? 65_000 : 48_000;
+    dto.mode === "planning" || hasQuestion ? 85_000 : isExtendedExecutionTimeout ? 65_000 : 48_000;
 
   return ResultAsync.fromPromise(
     postAiCoachStream<unknown>({

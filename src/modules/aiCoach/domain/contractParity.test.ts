@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_FOCUS_MUSCLES as CLIENT_MAX_FOCUS_MUSCLES,
+  MAX_MAINTAIN_MUSCLES as CLIENT_MAX_MAINTAIN_MUSCLES,
+  MUSCLE_GROUPS_ORDERED,
+} from "@/modules/sharedKernel/domain";
+import {
   classifyExercise,
   computeDeloadLoadKg,
   computeDeloadTargetSets,
   projectDeloadWorkout,
   resolveProgressionStepKg,
+  VOLUME_LANDMARKS,
 } from "@/modules/trainingInsights/domain";
 import {
   computeDeloadLoadKg as edgeComputeDeloadLoadKg,
@@ -23,7 +29,15 @@ import {
 } from "../../../../supabase/functions/ai-coach/postProcess";
 import { sanitizeSuggestedFollowUps as edgeSanitizeSuggestedFollowUps } from "../../../../supabase/functions/ai-coach/schemas";
 import {
+  auditSupersets,
+  CANONICAL_MUSCLE_GROUPS,
+  computeFocusWeeklyDirectFloor,
+  computePlannedWeeklyMuscleSets,
+  estimateSessionDurationMinutes,
   isDuration,
+  MAX_FOCUS_MUSCLES,
+  MAX_MAINTAIN_MUSCLES,
+  PLAN_VOLUME_BASELINES,
   parseFirstRep,
   sanitizeSuggestedFollowUps,
   splitReps,
@@ -278,5 +292,63 @@ describe("aiCoach Client & Edge cross-boundary contract parity", () => {
       expect(clientResult).toBe(tc.expected);
       expect(edgeResult).toBe(clientResult);
     }
+  });
+
+  it("maintains 100% parity between shared-edge planMath volume baselines, caps, and canonical muscles vs client domain", () => {
+    expect(MAX_FOCUS_MUSCLES).toBe(CLIENT_MAX_FOCUS_MUSCLES);
+    expect(MAX_MAINTAIN_MUSCLES).toBe(CLIENT_MAX_MAINTAIN_MUSCLES);
+    expect([...CANONICAL_MUSCLE_GROUPS]).toEqual([...MUSCLE_GROUPS_ORDERED]);
+    for (const muscle of CANONICAL_MUSCLE_GROUPS) {
+      expect(PLAN_VOLUME_BASELINES[muscle]).toEqual({
+        mv: VOLUME_LANDMARKS[muscle].mv,
+        mev: VOLUME_LANDMARKS[muscle].mev,
+        mavLow: VOLUME_LANDMARKS[muscle].mavLow,
+      });
+    }
+
+    const sampleSession = {
+      weekNumber: 1,
+      sessionLabel: "Upper APS",
+      focusDescription: "Chest & Lats",
+      exercises: [
+        {
+          exerciseName: "Barbell Bench Press",
+          targetSets: 3,
+          targetReps: "6-8",
+          restSeconds: 75,
+          supersetId: "A",
+          primaryMuscle: "Chest",
+          secondaryMuscles: [
+            { muscleGroup: "Triceps", contribution: 0.5 },
+            { muscleGroup: "Front Delts", contribution: 0.3 },
+          ],
+        },
+        {
+          exerciseName: "Seated Cable Row",
+          targetSets: 3,
+          targetReps: "8-10",
+          restSeconds: 75,
+          supersetId: "A",
+          primaryMuscle: "Upper Back",
+          secondaryMuscles: [
+            { muscleGroup: "Lats", contribution: 0.5 },
+            { muscleGroup: "Biceps", contribution: 0.5 },
+          ],
+        },
+      ],
+    };
+
+    expect(estimateSessionDurationMinutes(sampleSession, 45)).toBeGreaterThan(10);
+    expect(estimateSessionDurationMinutes(sampleSession, 45)).toBeLessThan(25);
+    expect(computePlannedWeeklyMuscleSets([sampleSession]).Chest).toEqual({
+      directSets: 3,
+      effectiveSets: 3,
+    });
+    expect(computePlannedWeeklyMuscleSets([sampleSession]).Triceps).toEqual({
+      directSets: 0,
+      effectiveSets: 1.5,
+    });
+    expect(auditSupersets(sampleSession, "home").hardIssues).toEqual([]);
+    expect(computeFocusWeeklyDirectFloor("Chest", 3, 45, 3)).toBe(10);
   });
 });

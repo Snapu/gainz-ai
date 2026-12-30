@@ -539,10 +539,8 @@ async function streamSingleGeminiModel<T>(
       }
       if (!text) return;
 
-      if (onAccumulatedText && accumulatedText.trim().length > 0) {
-        timer.extendToDeadline();
-      }
       if (onAccumulatedText?.(accumulatedText) === true) {
+        timer.extendToDeadline();
         markCommitted();
       }
     };

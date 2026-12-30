@@ -4,11 +4,15 @@ import { z } from "zod";
 import {
   type DailySessionSelection,
   type DeloadCompletionState,
+  EQUIPMENT_STATIONS,
+  EXERCISE_MOVEMENT_PATTERNS,
+  SESSION_FOCUS_TYPES,
   type SessionCompletion,
   TrainingPlan,
 } from "../domain";
 
-const PLAN_STORAGE_KEY = "training-plan-v1";
+const LEGACY_PLAN_STORAGE_KEY = "training-plan-v1";
+const PLAN_STORAGE_KEY = "training-plan-v2";
 const COMPLETED_SESSIONS_STORAGE_KEY = "training-plan-completed-v1";
 const DELOAD_COMPLETED_STORAGE_KEY = "training-plan-deload-completed-v1";
 const DAILY_SELECTION_STORAGE_KEY = "training-plan-daily-selection-v1";
@@ -26,7 +30,7 @@ const plannedExerciseSchema = z
     notes: z.string().optional(),
     supersetId: z.string().optional(),
     isMetabolicProtocol: z.boolean().optional(),
-    primaryMuscle: z.string().optional(),
+    primaryMuscle: z.string().trim().min(1),
     secondaryMuscles: z
       .array(
         z.object({
@@ -35,6 +39,9 @@ const plannedExerciseSchema = z
         }),
       )
       .optional(),
+    movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS),
+    equipmentType: z.enum(EQUIPMENT_STATIONS),
+    isUnilateral: z.boolean().optional(),
     prescriptionMode: z.enum(["standard", "pain_modified", "user_override"]).optional(),
   })
   .passthrough();
@@ -44,6 +51,7 @@ const plannedSessionSchema = z.object({
   weekNumber: z.number().int().min(1),
   sessionLabel: z.string(),
   focusDescription: z.string(),
+  sessionFocus: z.enum(SESSION_FOCUS_TYPES),
   exercises: z.array(plannedExerciseSchema),
 });
 
@@ -130,6 +138,18 @@ function validateWithSchema<T>(schema: z.ZodType<T>, data: unknown): Result<T, "
 export class LocalStoragePlanRepository {
   loadPlan(): Result<TrainingPlan | null, "storage-error"> {
     return readStorageItem(PLAN_STORAGE_KEY).andThen((raw) => {
+      // Clean cutover from pre-v2 legacy plans lacking structured enums: discard v1 + stale completions
+      // so users generate a fresh audited v2 plan rather than running degraded fallbacks.
+      const legacyRaw = readStorageItem(LEGACY_PLAN_STORAGE_KEY).unwrapOr(null);
+      if (legacyRaw !== null) {
+        removeStorageItem(LEGACY_PLAN_STORAGE_KEY);
+        if (!raw) {
+          removeStorageItem(COMPLETED_SESSIONS_STORAGE_KEY);
+          removeStorageItem(DELOAD_COMPLETED_STORAGE_KEY);
+          removeStorageItem(DAILY_SELECTION_STORAGE_KEY);
+        }
+      }
+
       if (!raw) return ok(null);
       return parseJson(raw)
         .andThen((data) => validateWithSchema(storedPlanSchema, data))

@@ -656,4 +656,61 @@ describe("WizardFlow.vue", () => {
       expect(findButtonByText(mountedAt.container, "Female").disabled).toBe(false);
     });
   });
+
+  describe("edit-only priorities step", () => {
+    it("toggles focus muscles up to max 3, switches mutual exclusivity, and toggles Legs maintain preset without adding to onboarding stepper", async () => {
+      route.params = { step: "priorities" };
+      route.query = { mode: "edit" };
+      const mounted = mountWizard();
+      unmountWizard = mounted.unmount;
+      await nextTick();
+
+      expect(mounted.container.querySelector("header h1")?.textContent).toBe("Muscle Priorities");
+
+      const focusContainer = mounted.container.querySelector<HTMLElement>(
+        '[data-testid="priorities-focus-chips"]',
+      )!;
+      const maintainContainer = mounted.container.querySelector<HTMLElement>(
+        '[data-testid="priorities-maintain-chips"]',
+      )!;
+      expect(focusContainer).not.toBeNull();
+      expect(maintainContainer).not.toBeNull();
+
+      findButtonByText(focusContainer, "Chest").click();
+      await nextTick();
+      findButtonByText(focusContainer, "Lats").click();
+      await nextTick();
+      findButtonByText(focusContainer, "Side Delts").click();
+      await nextTick();
+
+      expect(userProfileRef.value.musclePriorities).toEqual({
+        Chest: "focus",
+        Lats: "focus",
+        "Side Delts": "focus",
+      });
+      // 4th focus button is disabled at max 3
+      expect(findButtonByText(focusContainer, "Biceps").disabled).toBe(true);
+
+      // 1-tap Legs preset in Maintain sets Quads, Hamstrings, Glutes
+      const legsPreset = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="priorities-legs-preset"]',
+      )!;
+      legsPreset.click();
+      await nextTick();
+      expect(userProfileRef.value.musclePriorities).toEqual({
+        Chest: "focus",
+        Lats: "focus",
+        "Side Delts": "focus",
+        Quads: "maintain",
+        Hamstrings: "maintain",
+        Glutes: "maintain",
+      });
+
+      // Clicking Chest in Maintain overrides Focus (mutual exclusivity)
+      findButtonByText(maintainContainer, "Chest").click();
+      await nextTick();
+      expect(userProfileRef.value.musclePriorities?.Chest).toBe("maintain");
+      expect(findButtonByText(focusContainer, "Biceps").disabled).toBe(false);
+    });
+  });
 });

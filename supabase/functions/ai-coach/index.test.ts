@@ -338,7 +338,7 @@ describe("handleAiCoachRequest", () => {
     expect(explicitComplete?.advice?.startDeload).toBe(true);
   });
 
-  it("streams SSE with security headers and uses thinkingLevel low without trainingPlan schema for routine execution chat", async () => {
+  it("streams SSE with security headers, low thinking, and optional plan-first schema for execution chat questions while preserving immediate preview streaming", async () => {
     const { deps, streamSpy } = createDeps();
     const response = await handleAiCoachRequest(
       createJsonRequest(createValidCoachDto({ mode: "execution", question: "Weight for Bench?" })),
@@ -372,11 +372,12 @@ describe("handleAiCoachRequest", () => {
 
     const genCall = streamSpy.mock.calls[0]?.[0];
     expect(genCall?.thinkingConfig).toEqual({ level: "low", includeThoughts: false });
-    expect(genCall?.timeoutMs).toBe(55_000);
+    expect(genCall?.timeoutMs).toBe(75_000);
     expect(
       (genCall?.responseJsonSchema.properties as Record<string, unknown>)?.trainingPlan,
-    ).toBeUndefined();
+    ).toBeDefined();
     expect(genCall?.responseJsonSchema.propertyOrdering).toEqual([
+      "trainingPlan",
       "coachMessage",
       "scratchpad",
       "startDeload",
@@ -385,7 +386,7 @@ describe("handleAiCoachRequest", () => {
     ]);
   });
 
-  it("uses timeoutMs 40000 for non-planning mid-workout follow-up questions", async () => {
+  it("uses timeoutMs 40000 without trainingPlan schema for automated mid-workout set reactions", async () => {
     const { deps, streamSpy } = createDeps();
     const response = await handleAiCoachRequest(
       createJsonRequest(
@@ -395,7 +396,7 @@ describe("handleAiCoachRequest", () => {
           previousMessages: [
             { role: "user", content: "Warmup?", timestamp: "2026-11-15T10:00:00.000Z" },
           ],
-          question: "Should I add a drop set?",
+          question: undefined,
         }),
       ),
       deps,
@@ -405,9 +406,12 @@ describe("handleAiCoachRequest", () => {
     await readSseEvents(response);
     const genCall = streamSpy.mock.calls[0]?.[0];
     expect(genCall?.timeoutMs).toBe(40_000);
+    expect(
+      (genCall?.responseJsonSchema.properties as Record<string, unknown>)?.trainingPlan,
+    ).toBeUndefined();
   });
 
-  it("uses thinkingLevel low, 60s timeout, PLANNING_MODELS, isolated contents, and deferred preview for planning mode", async () => {
+  it("uses thinkingLevel medium, 75s timeout, PLANNING_MODELS, isolated contents, and deferred preview for planning mode", async () => {
     const { deps, streamSpy } = createDeps();
     const response = await handleAiCoachRequest(
       createJsonRequest(
@@ -428,16 +432,24 @@ describe("handleAiCoachRequest", () => {
     expect(events.map((e) => e.event)).toEqual(["complete"]);
     const genCall = streamSpy.mock.calls[0]?.[0];
     expect(genCall?.models).toEqual(["gemini-3.8-flash", "gemini-3.5-flash-lite"]);
-    expect(genCall?.thinkingConfig).toEqual({ level: "low", includeThoughts: false });
-    expect(genCall?.timeoutMs).toBe(60_000);
+    expect(genCall?.thinkingConfig).toEqual({ level: "medium", includeThoughts: false });
+    expect(genCall?.timeoutMs).toBe(75_000);
     expect(genCall?.onAccumulatedText).toBeUndefined();
     expect(genCall?.contents).toHaveLength(1);
     expect(
       (genCall?.responseJsonSchema.properties as Record<string, unknown>)?.trainingPlan,
     ).toBeDefined();
+    expect(genCall?.responseJsonSchema.propertyOrdering).toEqual([
+      "trainingPlan",
+      "recommendedWorkout",
+      "coachMessage",
+      "scratchpad",
+      "startDeload",
+      "suggestedFollowUps",
+    ]);
   });
 
-  it("retries fallback model in planning mode when primary model returns a structurally defective trainingPlan", async () => {
+  it("runs a dedicated single-model gemini-3.8-flash repair turn (never flash-lite) on PlanAudit hard violations", async () => {
     const encoder = new TextEncoder();
     const sseBody = (jsonText: string) =>
       new ReadableStream<Uint8Array>({
@@ -471,18 +483,23 @@ describe("handleAiCoachRequest", () => {
             weekNumber: 1,
             sessionLabel: "Unterkörper & Rumpf",
             focusDescription: "Fokus auf Beine",
+            sessionFocus: "lower",
             exercises: [
               {
                 exerciseName: "Barbell Bench Press",
                 targetSets: 3,
                 targetReps: "8-10",
                 primaryMuscle: "Chest",
+                movementPattern: "compound_push",
+                equipmentType: "barbell",
               },
               {
                 exerciseName: "Cable Row",
                 targetSets: 3,
                 targetReps: "10-12",
                 primaryMuscle: "Upper Back",
+                movementPattern: "compound_pull",
+                equipmentType: "cable",
               },
             ],
           },
@@ -503,30 +520,40 @@ describe("handleAiCoachRequest", () => {
             weekNumber: 1,
             sessionLabel: "Unterkörper & Rumpf",
             focusDescription: "Fokus auf Beine",
+            sessionFocus: "lower",
             exercises: [
               {
                 exerciseName: "Barbell Squat",
                 targetSets: 3,
                 targetReps: "6-8",
                 primaryMuscle: "Quads",
+                movementPattern: "compound_squat",
+                equipmentType: "barbell",
               },
               {
                 exerciseName: "Barbell Romanian Deadlift",
                 targetSets: 3,
                 targetReps: "8-10",
                 primaryMuscle: "Hamstrings",
+                movementPattern: "compound_hinge",
+                equipmentType: "barbell",
               },
               {
                 exerciseName: "Bulgarian Split Squat",
                 targetSets: 3,
                 targetReps: "10-12",
                 primaryMuscle: "Quads",
+                movementPattern: "compound_squat",
+                equipmentType: "dumbbell",
+                isUnilateral: true,
               },
               {
                 exerciseName: "Standing Barbell Calf Raise",
                 targetSets: 3,
                 targetReps: "12-15",
                 primaryMuscle: "Calves",
+                movementPattern: "isolation",
+                equipmentType: "barbell",
               },
             ],
           },
@@ -535,8 +562,10 @@ describe("handleAiCoachRequest", () => {
     };
 
     let fetchCount = 0;
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    const capturedUrls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       fetchCount++;
+      capturedUrls.push(String(input));
       return new Response(
         sseBody(JSON.stringify(fetchCount === 1 ? defectivePlanAdvice : validPlanAdvice)),
         { status: 200, headers: { "Content-Type": "text/event-stream" } },
@@ -563,11 +592,344 @@ describe("handleAiCoachRequest", () => {
       const events = await readSseEvents(response);
       expect(events.map((e) => e.event)).toEqual(["complete"]);
       expect(fetchCount).toBe(2);
+      // Both initial planning AND single-model repair stay on gemini-3.8-flash (never downgraded to flash-lite)
+      expect(capturedUrls[0]).toContain("gemini-3.8-flash");
+      expect(capturedUrls[1]).toContain("gemini-3.8-flash");
       const completePayload = events[0]?.data as { advice?: { coachMessage?: string } };
       expect(completePayload.advice?.coachMessage).toBe("Dein ausgewogener Unterkörper-Plan");
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it("suppresses SSE preview when execution chat streams a trainingPlan object, repairs soft/hard violations on 3.8-flash, and strips recommendedWorkout", async () => {
+    const defectiveExecutionPlan = {
+      trainingPlan: {
+        cycleWeeks: 1,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "Brust & Rücken",
+            focusDescription: "Brust Fokus",
+            exercises: [
+              {
+                exerciseName: "Schrägbankdrücken Kurzhanteln",
+                targetSets: 4,
+                targetReps: "6-10",
+                restSeconds: 75,
+                supersetId: "A",
+                primaryMuscle: "Chest",
+              },
+              {
+                exerciseName: "Klimmzüge",
+                targetSets: 3,
+                targetReps: "6-10",
+                restSeconds: 75,
+                supersetId: "A",
+                primaryMuscle: "Lats",
+              },
+              {
+                exerciseName: "Seitheben mit Kurzhanteln",
+                targetSets: 3,
+                targetReps: "10-15",
+                restSeconds: 45,
+                primaryMuscle: "Side Delts",
+              },
+            ],
+          },
+        ],
+      },
+      recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3, restSeconds: 120 }],
+      coachMessage: "Alter Entwurf mit ungleichen Superset-Sätzen.",
+    };
+
+    const repairedExecutionPlan = {
+      trainingPlan: {
+        cycleWeeks: 1,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "Brust & Rücken",
+            focusDescription: "Brust Fokus",
+            exercises: [
+              {
+                exerciseName: "Schrägbankdrücken Kurzhanteln",
+                targetSets: 4,
+                targetReps: "6-10",
+                restSeconds: 75,
+                supersetId: "A",
+                primaryMuscle: "Chest",
+              },
+              {
+                exerciseName: "Klimmzüge",
+                targetSets: 4,
+                targetReps: "6-10",
+                restSeconds: 75,
+                supersetId: "A",
+                primaryMuscle: "Lats",
+              },
+              {
+                exerciseName: "Seitheben mit Kurzhanteln",
+                targetSets: 3,
+                targetReps: "10-15",
+                restSeconds: 45,
+                primaryMuscle: "Side Delts",
+              },
+            ],
+          },
+        ],
+      },
+      coachMessage: "Reparierter Plan mit 4×4 Supersatz.",
+    };
+
+    const streamSpy = vi
+      .fn()
+      .mockImplementationOnce(async (opts: StreamWithFallbackOptions<unknown>) => {
+        // Simulate streaming trainingPlan object followed by coachMessage — preview must be suppressed!
+        const partial = JSON.stringify(defectiveExecutionPlan);
+        const committed = opts.onAccumulatedText?.(partial);
+        expect(committed).toBe(false);
+        return { data: defectiveExecutionPlan, model: "gemini-3.8-flash" };
+      })
+      .mockImplementationOnce(async (opts: StreamWithFallbackOptions<unknown>) => {
+        expect(opts.models).toEqual(["gemini-3.8-flash"]);
+        expect(opts.thinkingConfig).toEqual({ level: "medium", includeThoughts: false });
+        expect(opts.onAccumulatedText).toBeUndefined();
+        const repairUserText = opts.contents.at(-1)?.parts[0]?.text ?? "";
+        expect(repairUserText).toContain("superset_set_count_mismatch");
+        return { data: repairedExecutionPlan, model: "gemini-3.8-flash" };
+      });
+
+    const recordTokenUsageSpy = vi.fn(async () => true);
+    const { deps, waitUntilPromises } = createDeps({
+      streamWithFallback: streamSpy,
+      recordTokenUsage: recordTokenUsageSpy,
+    });
+
+    const response = await handleAiCoachRequest(
+      createJsonRequest(
+        createValidCoachDto({
+          mode: "execution",
+          question: "Bau mir bitte Supersets in den Plan ein",
+          userProfile: {
+            fitnessGoal: ["build_muscle"],
+            workoutDaysPerWeek: 1,
+            workoutDurationMinutes: 45,
+          },
+        }),
+      ),
+      deps,
+    );
+
+    const events = await readSseEvents(response);
+    await Promise.all(waitUntilPromises);
+
+    // Zero premature preview events emitted when trainingPlan object streamed
+    expect(events.map((e) => e.event)).toEqual(["complete"]);
+    expect(streamSpy).toHaveBeenCalledTimes(2);
+    const completeAdvice = (events[0]?.data as { advice?: Record<string, unknown> })?.advice;
+    expect(completeAdvice?.coachMessage).toBe("Reparierter Plan mit 4×4 Supersatz.");
+    expect(completeAdvice?.recommendedWorkout).toBeUndefined();
+  });
+
+  it("refunds quota and emits error when hard violations persist after single-model repair", async () => {
+    const hardBrokenPlan = {
+      trainingPlan: {
+        cycleWeeks: 1,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "Unterkörper",
+            focusDescription: "Beine",
+            sessionFocus: "lower",
+            exercises: [
+              {
+                exerciseName: "Barbell Bench Press",
+                targetSets: 3,
+                primaryMuscle: "Chest",
+                movementPattern: "compound_push",
+                equipmentType: "barbell",
+              },
+              {
+                exerciseName: "Cable Row",
+                targetSets: 3,
+                primaryMuscle: "Upper Back",
+                movementPattern: "compound_pull",
+                equipmentType: "cable",
+              },
+            ],
+          },
+        ],
+      },
+      coachMessage: "Immer noch kaputt.",
+    };
+
+    const streamSpy = vi.fn(async (opts: StreamWithFallbackOptions<unknown>) => ({
+      data: opts.parseResponse(hardBrokenPlan),
+      model: "gemini-3.8-flash",
+    }));
+    const refundSpy = vi.fn(async () => {});
+    const { deps, waitUntilPromises } = createDeps({
+      streamWithFallback: streamSpy as typeof streamWithFallback,
+      refundQuota: refundSpy,
+    });
+
+    const response = await handleAiCoachRequest(
+      createJsonRequest(
+        createValidCoachDto({
+          mode: "planning",
+          userProfile: {
+            fitnessGoal: ["build_muscle"],
+            workoutDaysPerWeek: 1,
+            workoutDurationMinutes: 60,
+          },
+        }),
+      ),
+      deps,
+    );
+
+    const events = await readSseEvents(response);
+    await Promise.all(waitUntilPromises);
+
+    // Exactly 2 calls: 1 initial + max 1 repair turn
+    expect(streamSpy).toHaveBeenCalledTimes(2);
+    expect(events.map((e) => e.event)).toEqual(["error"]);
+    expect(refundSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses Best-of-Two selection when only soft violations remain after repair", async () => {
+    const oneSoftViolationPlan = {
+      trainingPlan: {
+        cycleWeeks: 1,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "Brust & Rücken",
+            focusDescription: "Brust Fokus",
+            sessionFocus: "upper",
+            exercises: [
+              {
+                exerciseName: "Schrägbankdrücken Kurzhanteln",
+                targetSets: 4,
+                targetReps: "6-10",
+                restSeconds: 75,
+                supersetId: "A",
+                primaryMuscle: "Chest",
+                movementPattern: "compound_push",
+                equipmentType: "dumbbell",
+              },
+              {
+                exerciseName: "Klimmzüge",
+                targetSets: 4,
+                targetReps: "6-10",
+                restSeconds: 75,
+                supersetId: "A",
+                primaryMuscle: "Lats",
+                movementPattern: "compound_pull",
+                equipmentType: "bodyweight",
+              },
+              {
+                exerciseName: "Seitheben mit Kurzhanteln",
+                targetSets: 3,
+                targetReps: "10-15",
+                restSeconds: 45,
+                primaryMuscle: "Side Delts",
+                movementPattern: "isolation",
+                equipmentType: "dumbbell",
+              },
+            ],
+          },
+        ],
+      },
+      coachMessage: "Initial 1-soft candidate",
+    };
+
+    const twoSoftViolationsPlan = {
+      trainingPlan: {
+        cycleWeeks: 1,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "Brust & Rücken",
+            focusDescription: "Brust Fokus",
+            sessionFocus: "upper",
+            exercises: [
+              {
+                exerciseName: "Schrägbankdrücken Kurzhanteln",
+                targetSets: 6,
+                targetReps: "6-10",
+                restSeconds: 180,
+                primaryMuscle: "Chest",
+                movementPattern: "compound_push",
+                equipmentType: "dumbbell",
+              },
+              {
+                exerciseName: "Klimmzüge",
+                targetSets: 6,
+                targetReps: "6-10",
+                restSeconds: 180,
+                primaryMuscle: "Lats",
+                movementPattern: "compound_pull",
+                equipmentType: "bodyweight",
+              },
+              {
+                exerciseName: "Seitheben mit Kurzhanteln",
+                targetSets: 6,
+                targetReps: "10-15",
+                restSeconds: 120,
+                primaryMuscle: "Side Delts",
+                movementPattern: "isolation",
+                equipmentType: "dumbbell",
+              },
+            ],
+          },
+        ],
+      },
+      coachMessage: "Worse 2-soft repair candidate",
+    };
+
+    const streamSpy = vi
+      .fn()
+      .mockImplementationOnce(async (opts: StreamWithFallbackOptions<unknown>) => ({
+        data: opts.parseResponse(oneSoftViolationPlan),
+        model: "gemini-3.8-flash",
+      }))
+      .mockImplementationOnce(async (opts: StreamWithFallbackOptions<unknown>) => ({
+        data: opts.parseResponse(twoSoftViolationsPlan),
+        model: "gemini-3.8-flash",
+      }));
+
+    const refundSpy = vi.fn(async () => {});
+    const { deps, waitUntilPromises } = createDeps({
+      streamWithFallback: streamSpy as typeof streamWithFallback,
+      refundQuota: refundSpy,
+    });
+
+    const response = await handleAiCoachRequest(
+      createJsonRequest(
+        createValidCoachDto({
+          mode: "planning",
+          userProfile: {
+            fitnessGoal: ["build_muscle"],
+            workoutDaysPerWeek: 1,
+            workoutDurationMinutes: 45,
+            musclePriorities: { Chest: "focus" },
+          },
+        }),
+      ),
+      deps,
+    );
+
+    const events = await readSseEvents(response);
+    await Promise.all(waitUntilPromises);
+
+    expect(streamSpy).toHaveBeenCalledTimes(2);
+    expect(refundSpy).not.toHaveBeenCalled();
+    expect(events.map((e) => e.event)).toEqual(["complete"]);
+    // Initial had only focus_muscle_under_dosed (score 31); repair added session_duration_exceeded too (score 62) -> initial wins!
+    expect((events[0]?.data as { advice?: { coachMessage?: string } })?.advice?.coachMessage).toBe(
+      "Initial 1-soft candidate",
+    );
   });
 
   it("enables trainingPlan schema in execution mode when user explicitly asks to update plan", async () => {
@@ -1901,6 +2263,7 @@ describe("TICKET-019 token usage metering and cost caps", () => {
           mode: "execution",
           question: "Please update my training plan to swap bench press",
         }) as CoachActionRequestDto,
+        true,
       ),
     ).toBe("plan_update");
 
@@ -1919,11 +2282,12 @@ describe("TICKET-019 token usage metering and cost caps", () => {
           mode: "execution",
           question: "How heavy should I go on my top set today?",
         }) as CoachActionRequestDto,
+        false,
       ),
     ).toBe("chat");
   });
 
-  it("passes explicit mode-specific maxOutputTokens caps for planning, plan_update, chat, and classify", async () => {
+  it("passes explicit mode-specific maxOutputTokens caps for planning, execution question, briefing, and classify, and classifies chat vs plan_update telemetry from actual output", async () => {
     const planningDeps = createDeps();
     const planningRes = await handleAiCoachRequest(
       createJsonRequest(createValidCoachDto({ mode: "planning" })),
@@ -1933,21 +2297,25 @@ describe("TICKET-019 token usage metering and cost caps", () => {
     await Promise.all(planningDeps.waitUntilPromises);
     expect(planningDeps.streamSpy.mock.calls[0]?.[0]?.maxOutputTokens).toBe(8192);
 
-    const planUpdateDeps = createDeps();
-    const planUpdateRes = await handleAiCoachRequest(
-      createJsonRequest(
-        createValidCoachDto({
-          mode: "execution",
-          question: "Please update my training plan to replace squats with hack squats",
-        }),
-      ),
-      planUpdateDeps.deps,
-    );
-    await readSseEvents(planUpdateRes);
-    await Promise.all(planUpdateDeps.waitUntilPromises);
-    expect(planUpdateDeps.streamSpy.mock.calls[0]?.[0]?.maxOutputTokens).toBe(8192);
-
-    const chatDeps = createDeps();
+    const recordTokenUsageSpy = vi.fn(async () => true);
+    const chatStreamSpy = vi.fn(async (opts: StreamWithFallbackOptions<unknown>) => {
+      opts.onAttemptUsage?.({
+        model: "gemini-3.8-flash",
+        unmeasured: false,
+        promptTokens: 500,
+        cachedTokens: 0,
+        outputTokens: 100,
+        thinkingTokens: 10,
+      });
+      return {
+        data: opts.parseResponse({ coachMessage: "Pause 1s on the chest." }),
+        model: "gemini-3.8-flash",
+      };
+    });
+    const chatDeps = createDeps({
+      recordTokenUsage: recordTokenUsageSpy,
+      streamWithFallback: chatStreamSpy as typeof streamWithFallback,
+    });
     const chatRes = await handleAiCoachRequest(
       createJsonRequest(
         createValidCoachDto({
@@ -1959,7 +2327,27 @@ describe("TICKET-019 token usage metering and cost caps", () => {
     );
     await readSseEvents(chatRes);
     await Promise.all(chatDeps.waitUntilPromises);
-    expect(chatDeps.streamSpy.mock.calls[0]?.[0]?.maxOutputTokens).toBe(4096);
+    expect(chatStreamSpy.mock.calls[0]?.[0]?.maxOutputTokens).toBe(8192);
+    // Normal chat without emitted trainingPlan MUST be recorded as "chat", not "plan_update"
+    expect(recordTokenUsageSpy).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(String),
+      expect.objectContaining({ requestKind: "chat" }),
+    );
+
+    const briefingDeps = createDeps();
+    const briefingRes = await handleAiCoachRequest(
+      createJsonRequest(
+        createValidCoachDto({
+          mode: "execution",
+          question: undefined,
+        }),
+      ),
+      briefingDeps.deps,
+    );
+    await readSseEvents(briefingRes);
+    await Promise.all(briefingDeps.waitUntilPromises);
+    expect(briefingDeps.streamSpy.mock.calls[0]?.[0]?.maxOutputTokens).toBe(4096);
 
     const classifyDeps = createDeps();
     const classifyRes = await handleAiCoachRequest(

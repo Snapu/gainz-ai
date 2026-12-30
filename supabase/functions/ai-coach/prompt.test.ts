@@ -115,14 +115,13 @@ describe("shouldAllowPlanUpdate", () => {
     expect(shouldAllowPlanUpdate("planning", "Swap squat")).toBe(true);
   });
 
-  it("enables plan updates in execution mode only for explicit plan/split intents (EN & DE)", () => {
+  it("enables optional trainingPlan schema on any explicit user question in execution mode and disables it on automated turns", () => {
     expect(shouldAllowPlanUpdate("execution", undefined)).toBe(false);
-    expect(shouldAllowPlanUpdate("execution", "Can I swap Squat for Leg Press today?")).toBe(false);
-    expect(shouldAllowPlanUpdate("execution", "I only have 30 minutes today")).toBe(false);
-    expect(
-      shouldAllowPlanUpdate("execution", "Please adjust my training plan for 3 days a week"),
-    ).toBe(true);
-    expect(shouldAllowPlanUpdate("execution", "Change my split to upper/lower")).toBe(true);
+    expect(shouldAllowPlanUpdate("execution", "")).toBe(false);
+    expect(shouldAllowPlanUpdate("execution", "   ")).toBe(false);
+    expect(shouldAllowPlanUpdate("execution", "Can I swap Squat for Leg Press today?")).toBe(true);
+    expect(shouldAllowPlanUpdate("execution", "I only have 30 minutes today")).toBe(true);
+    expect(shouldAllowPlanUpdate("execution", "warum nur 6 Sätze Brust?")).toBe(true);
     expect(
       shouldAllowPlanUpdate("execution", "Kannst du meinen Trainingsplan auf 4 Tage umstellen?"),
     ).toBe(true);
@@ -1104,7 +1103,7 @@ describe("buildBoundedConversationContents", () => {
         daysSinceLastLog: 120,
         recentLogs: [],
         activePlan,
-        question: "Give me a quick 30-min kettlebell circuit",
+        question: undefined,
       }),
     );
 
@@ -1113,7 +1112,7 @@ describe("buildBoundedConversationContents", () => {
     expect(offPlanPrompt).toContain("restDays: 120");
     expect(offPlanPrompt).not.toContain("# program");
 
-    // Asking to edit the training plan even while in off_plan still includes # program
+    // Asking a question while in off_plan includes # program so multi-week edits work without regex gating
     const planEditPrompt = assembleCoachingPrompt(
       createPromptDto({
         sessionSelection: "off_plan",
@@ -1232,14 +1231,116 @@ describe("buildBoundedConversationContents", () => {
     expect(systemInstruction).toMatch(/50–65|50-65/);
   });
 
-  it("enables optional trainingPlan schema in execution mode when athlete flags structural flaws in their program", () => {
-    expect(
-      shouldAllowPlanUpdate("execution", "Why are there upper-body lifts on my Lower Body day?"),
-    ).toBe(true);
-    expect(shouldAllowPlanUpdate("execution", "Warum habe ich Bankdrücken am Beintag?")).toBe(true);
-    expect(shouldAllowPlanUpdate("execution", "Beine fehlen komplett, nur Oberkörper!")).toBe(true);
-    expect(shouldAllowPlanUpdate("execution", "How many warmup sets should I do today?")).toBe(
-      false,
+  it("emits priorities, EWMA # muscles label with trendOverride, deterministic # program metrics, # pending_proposal, and updated physiological system rules", () => {
+    const prompt = assembleCoachingPrompt(
+      createPromptDto({
+        mode: "execution",
+        question: "Kannst du mehr Brustvolumen einbauen?",
+        userProfile: {
+          workoutDaysPerWeek: 3,
+          workoutDurationMinutes: 45,
+          workoutLocation: "home",
+          fitnessGoal: ["build_muscle"],
+          musclePriorities: {
+            Chest: "focus",
+            Lats: "focus",
+            Quads: "maintain",
+            Hamstrings: "maintain",
+          },
+        },
+        insights: {
+          ...createPromptDto().insights,
+          muscleGroups: {
+            Chest: {
+              sets: 7.9,
+              directSets: 7.9,
+              landmark: "at_MEV",
+              frequencyPerWeek: 2,
+              hoursSinceLastTrained: 48,
+              recoveryReady: true,
+              trendStatus: "improving",
+              isTrendOverridden: true,
+            },
+          },
+        },
+        activePlan: {
+          createdAt: "2026-11-01T08:00:00.000Z",
+          cycleWeeks: 2,
+          currentWeekNumber: 1,
+          sessions: [
+            {
+              id: "W1-S1",
+              weekNumber: 1,
+              sessionLabel: "Brust & Rücken",
+              focusDescription: "Brust Fokus",
+              exercises: [
+                {
+                  exerciseName: "Schrägbankdrücken Kurzhanteln",
+                  targetSets: 4,
+                  targetReps: "6-10",
+                  restSeconds: 75,
+                  supersetId: "A",
+                  primaryMuscle: "Chest",
+                },
+                {
+                  exerciseName: "Klimmzüge",
+                  targetSets: 4,
+                  targetReps: "6-10",
+                  restSeconds: 75,
+                  supersetId: "A",
+                  primaryMuscle: "Lats",
+                },
+              ],
+            },
+          ],
+        },
+        pendingProposal: {
+          cycleWeeks: 2,
+          sessions: [
+            {
+              weekNumber: 1,
+              sessionLabel: "Entwurf Tag 1",
+              focusDescription: "Brust Fokus",
+              exercises: [
+                {
+                  exerciseName: "Bankdrücken",
+                  targetSets: 4,
+                  targetReps: "6-10",
+                  restSeconds: 75,
+                  supersetId: "A",
+                  primaryMuscle: "Chest",
+                },
+                {
+                  exerciseName: "Klimmzüge",
+                  targetSets: 4,
+                  targetReps: "6-10",
+                  restSeconds: 75,
+                  supersetId: "A",
+                  primaryMuscle: "Lats",
+                },
+              ],
+            },
+          ],
+        },
+      }),
     );
+
+    expect(prompt).toContain("priorities: {focus: [Chest, Lats], maintain: [Quads, Hamstrings]}");
+    expect(prompt).toContain("# logged 7d EWMA history — NOT planned weekly sets");
+    expect(prompt).toContain("trendOverride");
+    expect(prompt).toContain("session_est_mins: {W1-S1:");
+    expect(prompt).toContain("planned_weekly_sets: {Chest: 4d/4e, Lats: 4d/4e}");
+    expect(prompt).toContain("# pending_proposal");
+    expect(prompt).toContain("Entwurf Tag 1");
+
+    const systemInstruction = buildSystemInstruction("execution");
+    expect(systemInstruction).toContain("days <= 3");
+    expect(systemInstruction).toContain("days >= 4");
+    expect(systemInstruction).toContain("location: home");
+    expect(systemInstruction).toContain("location: gym");
+    expect(systemInstruction).toContain("NEVER leak internal schema or JSON identifiers");
+    expect(systemInstruction).toContain("Anti-Sycophancy");
+    expect(systemInstruction).toContain("Acute Today-Only Boundary");
+    expect(systemInstruction).toContain("# pending_proposal");
   });
 });

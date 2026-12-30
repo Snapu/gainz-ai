@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { ArrowRight, ArrowUp, ChevronDown, Copy, Dumbbell, Sparkles } from "@lucide/vue";
 import { computed } from "vue";
-import { useCoachChatViewModel, WorkoutExerciseList } from "@/modules/aiCoach/presentation";
+import {
+  PlanProposalCard,
+  PlanProposalSheet,
+  useCoachChatViewModel,
+  WorkoutExerciseList,
+} from "@/modules/aiCoach/presentation";
 import { PastDueGraceBanner, UpgradeCard } from "@/modules/billing/presentation";
 import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
@@ -19,6 +24,9 @@ const {
   openRequestPayloads,
   scrollContainerRef,
   chatMessages,
+  inspectedProposal,
+  isProposalSheetOpen,
+  sessionMinsHint,
   quickPrompts,
   isKeyboardVisible,
   showStarterBadge,
@@ -33,7 +41,11 @@ const {
   toggleScratchpad,
   togglePayload,
   copyPayload,
+  openProposalDetails,
+  needsMidWorkoutConfirm,
+  adoptPlanProposal,
   navigateToTrainTab,
+  navigateToPlanTab,
   renderMarkdown,
 } = useCoachChatViewModel();
 
@@ -156,9 +168,19 @@ const showContentContainer = computed(
               v-html="renderMarkdown(message.content)"
             />
 
-            <!-- Recommended Workout Card (Standalone Level 1 Card) -->
+            <!-- Plan Proposal Card (Compact summary + 1-tap Adopt / Bottom Sheet details) -->
+            <PlanProposalCard
+              v-if="message.planProposal"
+              :proposal="message.planProposal"
+              :needs-mid-workout-confirm="needsMidWorkoutConfirm(message.id)"
+              @inspect="openProposalDetails"
+              @adopt="adoptPlanProposal"
+              @open-plan="navigateToPlanTab"
+            />
+
+            <!-- Recommended Workout Card (Standalone Level 1 Card; suppressed when PlanProposal is present) -->
             <UiCard
-              v-if="message.recommendedWorkout?.length"
+              v-else-if="message.recommendedWorkout?.length"
               class="p-4 flex flex-col gap-3 shadow-sm"
               :class="message.workoutStaleReason ? 'opacity-60' : ''"
             >
@@ -376,6 +398,17 @@ const showContentContainer = computed(
         </p>
       </div>
     </div>
+
+    <PlanProposalSheet
+      v-model:open="isProposalSheetOpen"
+      :proposal="inspectedProposal"
+      :session-mins-hint="sessionMinsHint"
+      :needs-mid-workout-confirm="
+        inspectedProposal ? needsMidWorkoutConfirm(inspectedProposal.messageId) : false
+      "
+      @adopt="adoptPlanProposal"
+      @open-plan="navigateToPlanTab"
+    />
   </div>
 </template>
 

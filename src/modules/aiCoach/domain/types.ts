@@ -1,3 +1,8 @@
+import type {
+  EquipmentStation,
+  ExerciseMovementPattern,
+  SessionFocusType,
+} from "@shared-edge/planMath";
 import type { Entitlement } from "@/modules/billing/domain";
 import type { Event } from "@/modules/events/domain";
 import type { UserProfile } from "@/modules/profile/domain";
@@ -27,6 +32,7 @@ export interface CoachingAdviceRequest {
   question?: string;
   mode?: CoachingMode;
   activePlan?: TrainingPlan | null;
+  pendingProposal?: CoachingAdvice["trainingPlan"] | null;
   phaseSnapshot: TrainingPhaseSnapshot;
   priorPrescriptions?: Record<string, PriorPrescriptionTarget>;
   onStreamPreview?: (textSoFar: string) => void;
@@ -49,6 +55,8 @@ export type CoachingMessage = {
   logsCount: number;
   logsChecksum?: string;
   workoutContext?: CoachWorkoutContext;
+  /** ISO timestamp persisted when the user explicitly adopts a chat PlanProposal from this message. */
+  planProposalAppliedAt?: string;
 };
 
 export type CoachingAdviceError =
@@ -142,6 +150,9 @@ export interface CoachingAdvice {
     supersetId?: string;
     primaryMuscle?: string;
     secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+    movementPattern?: ExerciseMovementPattern;
+    equipmentType?: EquipmentStation;
+    isUnilateral?: boolean;
   }[];
   trainingPlan?: {
     cycleWeeks: number;
@@ -186,6 +197,7 @@ export interface PlannedSession {
   weekNumber: number;
   sessionLabel: string;
   focusDescription: string;
+  sessionFocus?: SessionFocusType;
   exercises: PlannedExercise[];
 }
 
@@ -207,5 +219,8 @@ export interface PlannedExercise {
   isMetabolicProtocol?: boolean;
   primaryMuscle?: string;
   secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+  movementPattern?: ExerciseMovementPattern;
+  equipmentType?: EquipmentStation;
+  isUnilateral?: boolean;
   prescriptionMode?: PrescriptionMode;
 }

@@ -28,6 +28,7 @@ function makeSampleDto(): BetaEvalSourceDto & {
       workoutDaysPerWeek: 4,
       workoutDurationMinutes: 60,
       equipmentAccess: ["barbell", "dumbbell"],
+      musclePriorities: { Chest: "focus", Quads: "maintain" },
       freeUserInput: "Sensitive personal injury note that must never be logged",
     },
     insights: {
@@ -98,6 +99,7 @@ Deno.test("buildBetaEvalInputSnapshot retains structured telemetry while omittin
     workoutDaysPerWeek: 4,
     workoutDurationMinutes: 60,
     equipmentAccess: ["barbell", "dumbbell"],
+    musclePriorities: { Chest: "focus", Quads: "maintain" },
   });
   assert.deepEqual(snapshot.workload, {
     acwr: 1.15,

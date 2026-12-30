@@ -44,6 +44,7 @@ export const useUserProfileStore = defineStore("userProfile", () => {
       parsePositiveOptionalNumber(profile.workoutDurationMinutes) ||
       profile.workoutLocation ||
       profile.equipmentAccess?.length ||
+      (profile.musclePriorities && Object.keys(profile.musclePriorities).length > 0) ||
       profile.avatarGender ||
       profile.avatarStartBuild ||
       profile.freeUserInput

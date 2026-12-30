@@ -1,4 +1,18 @@
-import { isPureCardioOrTimedExercise, normalizeExerciseLookupKey } from "../_shared/deloadMath.ts";
+import { normalizeExerciseLookupKey } from "../_shared/deloadMath.ts";
+import {
+  auditSupersets,
+  computeFocusWeeklyDirectFloor,
+  computePlannedWeeklyMuscleSets,
+  estimateSessionDurationMinutes,
+  isPureTimedOrDistanceExercise,
+  PLAN_VOLUME_BASELINES,
+  type PlanMathMuscleGroup,
+  type PlanMathMusclePriorities,
+  type PlanMathMuscleTotals,
+  type PlanMathWorkoutLocation,
+  resolveCanonicalMuscleName,
+  splitCanonicalMusclePriorities,
+} from "../_shared/planMath.ts";
 import {
   type CoachActionRequestDto,
   type PlannedExercise,
@@ -10,22 +24,44 @@ import {
 export interface PlanIntegrityContext {
   workoutDaysPerWeek?: number;
   workoutDurationMinutes?: number;
+  workoutLocation?: PlanMathWorkoutLocation;
   fitnessGoal?: readonly string[];
-  freeUserInput?: string;
+  musclePriorities?: PlanMathMusclePriorities;
   events?: ReadonlyArray<{ type: string; dates: readonly string[] }>;
   localDate?: string;
-  question?: string;
 }
 
-export type PlanIntegrityViolation =
+export type HardPlanViolation =
   | "session_count_mismatch"
   | "focus_muscle_mismatch"
   | "intra_week_duplicate_sessions"
-  | "under_dosed_resistance_session";
+  | "under_dosed_resistance_session"
+  | "superset_set_count_mismatch"
+  | "superset_unsafe_pairing";
+
+export type SoftPlanViolation =
+  | "session_duration_exceeded"
+  | "focus_muscle_under_dosed"
+  | "maintain_muscle_over_dosed"
+  | "maintain_muscle_under_dosed"
+  | "dedicated_maintenance_day"
+  | "superset_gym_logistics";
+
+export type PlanIntegrityViolation = HardPlanViolation | SoftPlanViolation;
+
+export interface PlanIntegrityMetrics {
+  sessionEstimatedMinutes: Record<string, number>;
+  weeklyMuscleSets: Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>>;
+}
 
 export interface PlanIntegrityResult {
   ok: boolean;
+  hardOk: boolean;
   violations: PlanIntegrityViolation[];
+  hardViolations: HardPlanViolation[];
+  softViolations: SoftPlanViolation[];
+  diagnostics: string[];
+  metrics: PlanIntegrityMetrics;
 }
 
 export interface CycleAuditSections {
@@ -44,28 +80,14 @@ const UPPER_MUSCLES: ReadonlySet<string> = new Set([
   "triceps",
 ]);
 
-// Lower checked BEFORE upper so "leg curl" / "hamstring curl" resolves to lower, not upper "curl".
-const LOWER_EXERCISE_RE =
-  /\b(?:squat|kniebeug\w*|deadlift|kreuzheb\w*|rdl|lunge|ausfallschritt\w*|leg\s*press|beinpress\w*|leg\s*curl|hamstring\s*curl|beinbeug\w*|leg\s*extension|beinstreck\w*|hip\s*thrust|glute\s*bridge|calf|waden\w*|bulgarian|split\s*squat|hack\s*squat|step[\s-]*up|good\s*morning|goblet|adductor|abductor)\b/i;
-const UPPER_EXERCISE_RE =
-  /\b(?:bench|bankdr\w*|push[\s-]*up|liegest[üu]tz\w*|dips?|pull[\s-]*up|klimmzug|klimmz[üu]ge|chin[\s-]*up|lat\s*pulldown|latzug|rows?|rudern|overhead\s*press|ohp|shoulder\s*press|schulterdr\w*|military\s*press|lateral\s*raise|seitheben|flys?|flyes?|crossover|pec\s*deck|bicep|curls?|tricep|trizeps\w*|pushdown|skull\s*crusher|face\s*pull|shrugs?)\b/i;
-
-const FULL_BODY_FOCUS_RE = /\b(?:full[\s-]*body|ganzk[öo]rper|total\s*body)/i;
-const LOWER_FOCUS_RE =
-  /\b(?:lower(?:\s*body)?|legs?|beine?|unterk[öo]rper|quads?|hamstrings?|glutes?|ges[äa][ßs]|waden)/i;
-const UPPER_FOCUS_RE =
-  /\b(?:upper(?:\s*body)?|oberk[öo]rper|push\b|pull\b|chest\b|brust|back\b|r[üu]cken|arms?\b|arme\b|shoulders?|schulter)/i;
-
-const INJURY_OR_SICKNESS_RE =
-  /\b(?:injur\w*|verletz\w*|sick\w*|krank\w*|illness|pain|schmerz\w*)\b/i;
-const MINIMAL_OR_MAINTENANCE_RE =
-  /\b(?:maint(?:ain|enance)|erhalt\w*|rehab\w*|minimal(?:ist)?|express|nur\s*[12]\s*[üu]bung\w*|only\s*[12]\s*exercise\w*)\b/i;
-const CARDIO_OR_MOBILITY_SESSION_RE =
-  /\b(?:cardio|liss|hiit|mobility|mobilit[äa]t|stretch\w*|dehn\w*|conditioning|kondition\w*|active\s*recovery|regeneration)\b/i;
+const HEALTH_EVENT_TYPES: ReadonlySet<string> = new Set(["injury", "sickness", "sick", "illness"]);
 
 const DAY_MS = 86_400_000;
 const PAST_EVENT_WINDOW_DAYS = 7;
 const UPCOMING_EVENT_WINDOW_DAYS = 14;
+const DURATION_TOLERANCE_MINS = 5;
+const MAX_MAINTAIN_DIRECT_SETS = 4;
+const DEDICATED_MAINTENANCE_SHARE_THRESHOLD = 0.6;
 
 function sanitizeInline(value: string): string {
   return value
@@ -78,28 +100,21 @@ function sanitizeInline(value: string): string {
 }
 
 function classifyExerciseRegion(ex: PlannedExercise): "lower" | "upper" | "unknown" {
-  const primary = ex.primaryMuscle?.trim().toLowerCase();
-  if (primary) {
-    if (LOWER_MUSCLES.has(primary)) return "lower";
-    if (UPPER_MUSCLES.has(primary)) return "upper";
-  }
-  if (LOWER_EXERCISE_RE.test(ex.exerciseName)) return "lower";
-  if (UPPER_EXERCISE_RE.test(ex.exerciseName)) return "upper";
+  const primary = resolveCanonicalMuscleName(ex.primaryMuscle)?.toLowerCase();
+  if (!primary) return "unknown";
+  if (LOWER_MUSCLES.has(primary)) return "lower";
+  if (UPPER_MUSCLES.has(primary)) return "upper";
   return "unknown";
 }
 
 function classifySessionDeclaredRegion(session: PlannedSession): "lower" | "upper" | "mixed" {
-  const text = `${session.sessionLabel} ${session.focusDescription}`;
-  if (FULL_BODY_FOCUS_RE.test(text)) return "mixed";
-  const hasLower = LOWER_FOCUS_RE.test(text);
-  const hasUpper = UPPER_FOCUS_RE.test(text);
-  if (hasLower && !hasUpper) return "lower";
-  if (hasUpper && !hasLower) return "upper";
+  if (session.sessionFocus === "lower") return "lower";
+  if (session.sessionFocus === "upper") return "upper";
   return "mixed";
 }
 
 function getResistanceExercises(session: PlannedSession): PlannedExercise[] {
-  return session.exercises.filter((ex) => !isPureCardioOrTimedExercise(ex));
+  return session.exercises.filter((ex) => !isPureTimedOrDistanceExercise(ex));
 }
 
 function hasActiveOrUpcomingHealthEvent(
@@ -113,7 +128,9 @@ function hasActiveOrUpcomingHealthEvent(
   const maxMs = refMs + UPCOMING_EVENT_WINDOW_DAYS * DAY_MS;
 
   return events.some((event) => {
-    if (!INJURY_OR_SICKNESS_RE.test(event.type) || event.dates.length === 0) return false;
+    if (!HEALTH_EVENT_TYPES.has(event.type.trim().toLowerCase()) || event.dates.length === 0) {
+      return false;
+    }
     if (!hasRefDate) return true;
     return event.dates.some((rawDate) => {
       const dateMs = Date.parse(`${rawDate.slice(0, 10)}T00:00:00Z`);
@@ -123,15 +140,17 @@ function hasActiveOrUpcomingHealthEvent(
 }
 
 function isDedicatedCardioOrMobilitySession(session: PlannedSession): boolean {
-  const text = `${session.sessionLabel} ${session.focusDescription}`;
+  if (session.sessionFocus === "cardio_mobility") return true;
   return (
-    CARDIO_OR_MOBILITY_SESSION_RE.test(text) &&
-    !LOWER_FOCUS_RE.test(text) &&
-    !UPPER_FOCUS_RE.test(text) &&
-    !FULL_BODY_FOCUS_RE.test(text)
+    session.exercises.length > 0 &&
+    session.exercises.every((ex) => isPureTimedOrDistanceExercise(ex))
   );
 }
 
+/**
+ * Only active/upcoming health events or pure endurance/mobility goals exempt a plan from
+ * resistance volume floors — never global regex matches on freeUserInput (ADR-0008).
+ */
 function isUnderDosingExempt(context: PlanIntegrityContext): boolean {
   if (hasActiveOrUpcomingHealthEvent(context.events, context.localDate)) {
     return true;
@@ -143,8 +162,7 @@ function isUnderDosingExempt(context: PlanIntegrityContext): boolean {
   ) {
     return true;
   }
-  const combinedNotes = `${context.freeUserInput ?? ""} ${context.question ?? ""}`;
-  return MINIMAL_OR_MAINTENANCE_RE.test(combinedNotes);
+  return false;
 }
 
 function hasSessionCountMismatch(
@@ -189,11 +207,11 @@ export function buildPlanIntegrityContext(
   return {
     workoutDaysPerWeek,
     workoutDurationMinutes: dto.userProfile.workoutDurationMinutes,
+    workoutLocation: dto.userProfile.workoutLocation,
     fitnessGoal: dto.userProfile.fitnessGoal,
-    freeUserInput: dto.userProfile.freeUserInput,
+    musclePriorities: dto.userProfile.musclePriorities,
     events: dto.events,
     localDate: dto.localDate,
-    question: dto.question,
   };
 }
 
@@ -247,7 +265,7 @@ function hasIntraWeekDuplicateSessions(
 
   for (const weekSessions of byWeek.values()) {
     const entries: SessionResistanceEntry[] = weekSessions.map((session) => ({
-      isFullBody: FULL_BODY_FOCUS_RE.test(`${session.sessionLabel} ${session.focusDescription}`),
+      isFullBody: session.sessionFocus === "full_body",
       names: new Set(
         getResistanceExercises(session)
           .map((ex) => normalizeExerciseLookupKey(ex.exerciseName))
@@ -284,34 +302,198 @@ function hasUnderDosedResistanceSession(
   return sessions.some((session) => isResistanceSessionUnderDosed(session, mins));
 }
 
+interface AuditCollector {
+  hardViolations: HardPlanViolation[];
+  softViolations: SoftPlanViolation[];
+  diagnostics: string[];
+}
+
+function pushUnique<T>(list: T[], item: T): void {
+  if (!list.includes(item)) list.push(item);
+}
+
+function evaluateSessionsTimeAndSupersets(
+  sessions: readonly PlannedSession[],
+  context: PlanIntegrityContext,
+  collector: AuditCollector,
+): Record<string, number> {
+  const sessionEstimatedMinutes: Record<string, number> = {};
+  const sessionMins = context.workoutDurationMinutes;
+
+  for (const { session, ordinal } of withSessionOrdinals(sessions)) {
+    const slotId = resolveSessionSlotId(session, ordinal);
+    const estMins = estimateSessionDurationMinutes(session, sessionMins);
+    sessionEstimatedMinutes[slotId] = estMins;
+
+    if (sessionMins != null && estMins > sessionMins + DURATION_TOLERANCE_MINS) {
+      pushUnique(collector.softViolations, "session_duration_exceeded");
+      collector.diagnostics.push(
+        `${slotId} (${sanitizeInline(session.sessionLabel)}): estimated ${estMins}m exceeds ${sessionMins}m budget (max ${sessionMins + DURATION_TOLERANCE_MINS}m)`,
+      );
+    }
+
+    const ssAudit = auditSupersets(session, context.workoutLocation);
+    for (const issue of ssAudit.hardIssues) {
+      pushUnique(collector.hardViolations, issue.kind);
+      collector.diagnostics.push(`${slotId}: ${issue.detail}`);
+    }
+    for (const issue of ssAudit.softIssues) {
+      pushUnique(collector.softViolations, issue.kind);
+      collector.diagnostics.push(`${slotId}: ${issue.detail}`);
+    }
+  }
+
+  return sessionEstimatedMinutes;
+}
+
+function evaluatePriorityAllocations(
+  sessions: readonly PlannedSession[],
+  weeklyMuscleSets: Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>>,
+  context: PlanIntegrityContext,
+  collector: AuditCollector,
+): void {
+  if (isUnderDosingExempt(context)) return;
+  const { focus, maintain } = splitCanonicalMusclePriorities(context.musclePriorities);
+  if (focus.length === 0 && maintain.length === 0) return;
+
+  const days =
+    context.workoutDaysPerWeek ??
+    Math.max(1, sessions.filter((s) => s.weekNumber === 1).length || sessions.length);
+  const sessionMins = context.workoutDurationMinutes ?? 45;
+
+  for (const muscle of focus) {
+    const target = computeFocusWeeklyDirectFloor(muscle, days, sessionMins, focus.length);
+    const actual = weeklyMuscleSets[muscle]?.directSets ?? 0;
+    if (actual < target) {
+      pushUnique(collector.softViolations, "focus_muscle_under_dosed");
+      collector.diagnostics.push(`${muscle} (focus): ${actual} direct sets/wk < target ${target}`);
+    }
+  }
+
+  const maintainSet = new Set<PlanMathMuscleGroup>(maintain);
+  const focusSet = new Set<PlanMathMuscleGroup>(focus);
+
+  for (const muscle of maintain) {
+    const totals = weeklyMuscleSets[muscle];
+    const direct = totals?.directSets ?? 0;
+    const effective = totals?.effectiveSets ?? 0;
+    const mv = PLAN_VOLUME_BASELINES[muscle].mv;
+
+    if (direct > MAX_MAINTAIN_DIRECT_SETS) {
+      pushUnique(collector.softViolations, "maintain_muscle_over_dosed");
+      collector.diagnostics.push(
+        `${muscle} (maintain): ${direct} direct sets/wk > max ${MAX_MAINTAIN_DIRECT_SETS}`,
+      );
+    }
+    if (effective < mv) {
+      pushUnique(collector.softViolations, "maintain_muscle_under_dosed");
+      collector.diagnostics.push(`${muscle} (maintain): ${effective} effective sets/wk < MV ${mv}`);
+    }
+  }
+
+  if (focusSet.size === 0 || maintainSet.size === 0) return;
+
+  const week1 = sessions.filter((s) => s.weekNumber === 1);
+  const targetSessions = week1.length > 0 ? week1 : sessions;
+
+  for (const { session, ordinal } of withSessionOrdinals(targetSessions)) {
+    if (isDedicatedCardioOrMobilitySession(session)) continue;
+    const resistance = getResistanceExercises(session);
+    if (resistance.length === 0) continue;
+
+    let focusDirectSets = 0;
+    let nonCoreResistanceSets = 0;
+    let maintainNonCoreSets = 0;
+
+    for (const ex of resistance) {
+      const sets = Math.max(0, ex.targetSets);
+      const primary = resolveCanonicalMuscleName(ex.primaryMuscle);
+      if (primary && focusSet.has(primary)) focusDirectSets += sets;
+      if (ex.movementPattern === "core" || primary === "Abs") continue;
+      nonCoreResistanceSets += sets;
+      if (primary && maintainSet.has(primary)) maintainNonCoreSets += sets;
+    }
+
+    if (
+      focusDirectSets === 0 &&
+      nonCoreResistanceSets > 0 &&
+      maintainNonCoreSets / nonCoreResistanceSets >= DEDICATED_MAINTENANCE_SHARE_THRESHOLD
+    ) {
+      const slotId = resolveSessionSlotId(session, ordinal);
+      pushUnique(collector.softViolations, "dedicated_maintenance_day");
+      collector.diagnostics.push(
+        `${slotId} (${sanitizeInline(session.sessionLabel)}): dedicates ${Math.round((maintainNonCoreSets / nonCoreResistanceSets) * 100)}% of non-core resistance sets to maintain-only muscles with 0 focus sets`,
+      );
+    }
+  }
+}
+
 /**
- * Deterministic structural integrity validator shared by BOTH:
- * - Output gate on newly generated `trainingPlan` (`mode === "planning"`)
- * - Input `CycleAudit` bouncer on `dto.previousCycle`
+ * Deterministic two-tier (`hard` / `soft`) structural, time-budget, volume-priority, and
+ * superset-hygiene validator shared by BOTH:
+ * - Output gate on generated/updated `trainingPlan` (`planning` & `execution`)
+ * - Input `CycleAudit` bouncer on `dto.previousCycle` (hard violations discard defective cycles)
  */
 export function validateTrainingPlanIntegrity(
   plan: { cycleWeeks: number; sessions: PlannedSession[] },
   context: PlanIntegrityContext,
 ): PlanIntegrityResult {
-  const violations: PlanIntegrityViolation[] = [];
+  const collector: AuditCollector = {
+    hardViolations: [],
+    softViolations: [],
+    diagnostics: [],
+  };
   const exemptMinimalist = isUnderDosingExempt(context);
 
   if (hasSessionCountMismatch(plan, context.workoutDaysPerWeek)) {
-    violations.push("session_count_mismatch");
+    collector.hardViolations.push("session_count_mismatch");
+    collector.diagnostics.push(
+      `session_count_mismatch: expected ${context.workoutDaysPerWeek ?? "?"} sessions/week across ${plan.cycleWeeks} weeks, got ${plan.sessions.length}`,
+    );
   }
   if (hasFocusMuscleMismatch(plan.sessions)) {
-    violations.push("focus_muscle_mismatch");
+    collector.hardViolations.push("focus_muscle_mismatch");
+    collector.diagnostics.push(
+      "focus_muscle_mismatch: session exercises contradict declared Upper/Lower focus",
+    );
   }
   if (hasIntraWeekDuplicateSessions(plan.sessions, exemptMinimalist)) {
-    violations.push("intra_week_duplicate_sessions");
+    collector.hardViolations.push("intra_week_duplicate_sessions");
+    collector.diagnostics.push(
+      "intra_week_duplicate_sessions: duplicate non-Full-Body sessions in same week",
+    );
   }
   if (hasUnderDosedResistanceSession(plan.sessions, context)) {
-    violations.push("under_dosed_resistance_session");
+    collector.hardViolations.push("under_dosed_resistance_session");
+    collector.diagnostics.push(
+      "under_dosed_resistance_session: resistance session below minimum sets/exercises",
+    );
   }
+
+  const sessionEstimatedMinutes = evaluateSessionsTimeAndSupersets(
+    plan.sessions,
+    context,
+    collector,
+  );
+  const weeklyMuscleSets = computePlannedWeeklyMuscleSets(plan.sessions);
+  evaluatePriorityAllocations(plan.sessions, weeklyMuscleSets, context, collector);
+
+  const violations: PlanIntegrityViolation[] = [
+    ...collector.hardViolations,
+    ...collector.softViolations,
+  ];
 
   return {
     ok: violations.length === 0,
+    hardOk: collector.hardViolations.length === 0,
     violations,
+    hardViolations: collector.hardViolations,
+    softViolations: collector.softViolations,
+    diagnostics: collector.diagnostics,
+    metrics: {
+      sessionEstimatedMinutes,
+      weeklyMuscleSets,
+    },
   };
 }
 
@@ -339,12 +521,19 @@ function collectUntrainedMuscleLine(dto: CoachActionRequestDto): string | null {
 
 function collectLandmarkAuditLines(
   muscleGroups: CoachActionRequestDto["insights"]["muscleGroups"],
+  musclePriorities?: PlanMathMusclePriorities,
 ): string[] {
+  const { maintain } = splitCanonicalMusclePriorities(musclePriorities);
+  const maintainSet = new Set<string>(maintain.map((m) => m.toLowerCase()));
   const belowMev: string[] = [];
   const aboveMrv: string[] = [];
   for (const [muscle, data] of Object.entries(muscleGroups)) {
     if (!data) continue;
-    if (data.landmark === "below_MEV" || (data.landmark === "detraining" && data.sets > 0)) {
+    const isMaintained = maintainSet.has(muscle.trim().toLowerCase());
+    if (
+      !isMaintained &&
+      (data.landmark === "below_MEV" || (data.landmark === "detraining" && data.sets > 0))
+    ) {
       belowMev.push(sanitizeInline(muscle));
     } else if (data.landmark === "above_MRV") {
       aboveMrv.push(sanitizeInline(muscle));
@@ -378,7 +567,7 @@ function collectMetricAuditLines(dto: CoachActionRequestDto): string[] {
   const untrainedLine = collectUntrainedMuscleLine(dto);
   return [
     ...(untrainedLine ? [untrainedLine] : []),
-    ...collectLandmarkAuditLines(dto.insights.muscleGroups),
+    ...collectLandmarkAuditLines(dto.insights.muscleGroups, dto.userProfile.musclePriorities),
     ...collectExerciseAuditLines(dto.insights.e1rm),
   ];
 }
@@ -421,7 +610,7 @@ function inferPreviousWeekDays(
 
 /**
  * Builds deterministic `# cycle_audit` and optional skeleton-only `# previous_cycle` sections
- * for `mode === "planning"`. Never leaks exercises from defective or prematurely abandoned plans.
+ * for `mode === "planning"`. Never leaks exercises from structurally defective or prematurely abandoned plans.
  */
 export function buildCycleAuditAndPreviousCycleSections(
   dto: CoachActionRequestDto,
@@ -443,9 +632,9 @@ export function buildCycleAuditAndPreviousCycleSections(
     const totalSessions = prev.sessions.length;
     const requiredRotation = Math.max(1, Math.min(prevWeekDays, Math.ceil(totalSessions / 2)));
 
-    if (!integrity.ok) {
+    if (!integrity.hardOk) {
       auditLines.push(
-        `priorPlan: discarded (defective: ${integrity.violations.join(", ")}) — do NOT reuse prior split; rebuild balanced from scratch`,
+        `priorPlan: discarded (defective: ${integrity.hardViolations.join(", ")}) — do NOT reuse prior split; rebuild balanced from scratch`,
       );
     } else if (daysChanged) {
       auditLines.push(`priorPlan: discarded (days_changed: ${prevWeekDays}->${requestedDays})`);

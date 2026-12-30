@@ -3,6 +3,7 @@ import {
   aiCoachRequestDtoSchema,
   createCoachingAdviceJsonSchema,
   extractCoachMessageSoFar,
+  hasTopLevelObjectField,
   parseClassifyResponse,
   parseCoachingAdviceResponse,
 } from "./schemas";
@@ -195,10 +196,85 @@ describe("aiCoachRequestDtoSchema", () => {
       expect(aiCoachRequestDtoSchema.safeParse(invalid).success).toBe(false);
     }
   });
+
+  it("accepts structured musclePriorities and muscleGroup isTrendOverridden while rejecting invalid priorities", () => {
+    const valid = {
+      ...createMinimalCoachDto(),
+      userProfile: {
+        ...createMinimalCoachDto().userProfile,
+        musclePriorities: { Chest: "focus" as const, Quads: "maintain" as const },
+      },
+      insights: {
+        ...createMinimalCoachDto().insights,
+        muscleGroups: {
+          Chest: {
+            sets: 7.9,
+            directSets: 7.9,
+            landmark: "at_MEV" as const,
+            frequencyPerWeek: 2,
+            hoursSinceLastTrained: 48,
+            recoveryReady: true,
+            trendStatus: "improving" as const,
+            isTrendOverridden: true,
+          },
+        },
+      },
+    };
+    expect(aiCoachRequestDtoSchema.safeParse(valid).success).toBe(true);
+
+    const invalidPriority = {
+      ...createMinimalCoachDto(),
+      userProfile: {
+        ...createMinimalCoachDto().userProfile,
+        musclePriorities: { Chest: "max_overload" },
+      },
+    };
+    expect(aiCoachRequestDtoSchema.safeParse(invalidPriority).success).toBe(false);
+
+    const nonCanonicalMuscle = {
+      ...createMinimalCoachDto(),
+      userProfile: {
+        ...createMinimalCoachDto().userProfile,
+        musclePriorities: { "Secret Injury Note": "focus" },
+      },
+    };
+    expect(aiCoachRequestDtoSchema.safeParse(nonCanonicalMuscle).success).toBe(false);
+
+    const tooManyFocus = {
+      ...createMinimalCoachDto(),
+      userProfile: {
+        ...createMinimalCoachDto().userProfile,
+        musclePriorities: {
+          Chest: "focus",
+          Lats: "focus",
+          "Side Delts": "focus",
+          Biceps: "focus",
+        },
+      },
+    };
+    expect(aiCoachRequestDtoSchema.safeParse(tooManyFocus).success).toBe(false);
+
+    const tooManyMaintain = {
+      ...createMinimalCoachDto(),
+      userProfile: {
+        ...createMinimalCoachDto().userProfile,
+        musclePriorities: {
+          Quads: "maintain",
+          Hamstrings: "maintain",
+          Glutes: "maintain",
+          Abs: "maintain",
+          Calves: "maintain",
+          Biceps: "maintain",
+          Triceps: "maintain",
+        },
+      },
+    };
+    expect(aiCoachRequestDtoSchema.safeParse(tooManyMaintain).success).toBe(false);
+  });
 });
 
 describe("createCoachingAdviceJsonSchema", () => {
-  it("sets explicit propertyOrdering with coachMessage first and conditionally includes trainingPlan and startDeload", () => {
+  it("sets explicit propertyOrdering with trainingPlan first when allowPlanUpdate/planning is enabled and coachMessage first otherwise", () => {
     const execNoPlan = createCoachingAdviceJsonSchema(["Chest"], "execution", false, false);
     const execNoPlanProps = execNoPlan.properties as Record<string, unknown>;
     const propKeys = Object.keys(execNoPlanProps);
@@ -225,12 +301,12 @@ describe("createCoachingAdviceJsonSchema", () => {
     expect((execWithPlanAndDeload.properties as Record<string, unknown>).startDeload).toBeDefined();
     expect(execWithPlanAndDeload.required).not.toContain("trainingPlan");
     expect(execWithPlanAndDeload.propertyOrdering).toEqual([
+      "trainingPlan",
       "coachMessage",
       "scratchpad",
       "startDeload",
       "suggestedFollowUps",
       "recommendedWorkout",
-      "trainingPlan",
     ]);
 
     const planningSchema = createCoachingAdviceJsonSchema(["Chest"], "planning", false, false);
@@ -239,11 +315,11 @@ describe("createCoachingAdviceJsonSchema", () => {
     expect(planningProps.startDeload).toBeUndefined();
     expect(planningSchema.required).toContain("trainingPlan");
     expect(planningSchema.propertyOrdering).toEqual([
+      "trainingPlan",
+      "recommendedWorkout",
       "coachMessage",
       "scratchpad",
       "suggestedFollowUps",
-      "recommendedWorkout",
-      "trainingPlan",
     ]);
 
     // Omit FSM-exploding schema bounds (minLength/minItems/maxItems/minimum/maximum) from Gemini responseJsonSchema;
@@ -254,6 +330,7 @@ describe("createCoachingAdviceJsonSchema", () => {
       ?.properties as Record<string, Record<string, unknown>>;
     expect(recItemProps.exerciseName?.minLength).toBeUndefined();
     expect(recItemProps.targetDurationSeconds?.maximum).toBeUndefined();
+    expect(String(recItemProps.restSeconds?.description ?? "")).toContain("supersetId");
 
     const planProps = planningProps.trainingPlan?.properties as Record<
       string,
@@ -271,6 +348,80 @@ describe("createCoachingAdviceJsonSchema", () => {
       ?.properties as Record<string, Record<string, unknown>>;
     expect(planExProps.exerciseName?.minLength).toBeUndefined();
     expect(planExProps.isMetabolicProtocol).toMatchObject({ type: "boolean" });
+    expect(planExProps.movementPattern).toMatchObject({ type: "string" });
+    expect(planExProps.equipmentType).toMatchObject({ type: "string" });
+    expect(planExProps.isUnilateral).toMatchObject({ type: "boolean" });
+    expect(sessionProps.sessionFocus).toMatchObject({ type: "string" });
+  });
+
+  it("accepts optional pendingProposal on coachActionRequestDtoSchema", () => {
+    const withProposal = {
+      ...createMinimalCoachDto(),
+      pendingProposal: {
+        cycleWeeks: 2,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "Tag 1 — Brust & Rücken",
+            focusDescription: "Brust Fokus",
+            exercises: [
+              {
+                exerciseName: "Schrägbankdrücken Kurzhanteln",
+                targetSets: 4,
+                targetReps: "6-10",
+                restSeconds: 75,
+                supersetId: "A",
+                primaryMuscle: "Chest",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    expect(aiCoachRequestDtoSchema.safeParse(withProposal).success).toBe(true);
+  });
+});
+
+describe("hasTopLevelObjectField", () => {
+  it("detects top-level object values while ignoring null, primitives, and string mentions", () => {
+    expect(hasTopLevelObjectField('{"trainingPlan": {"cycleWeeks": 2', "trainingPlan")).toBe(true);
+    expect(
+      hasTopLevelObjectField(
+        '```json\n{"trainingPlan":{"cycleWeeks":2,"sessions":[]},"coachMessage":"Hi"}',
+        "trainingPlan",
+      ),
+    ).toBe(true);
+    // null or omitted does NOT suppress streaming preview
+    expect(
+      hasTopLevelObjectField('{"trainingPlan": null, "coachMessage": "Hi"}', "trainingPlan"),
+    ).toBe(false);
+    // Mention inside coachMessage string is NOT a top-level object field
+    expect(
+      hasTopLevelObjectField(
+        '{"coachMessage": "Here is a \\"trainingPlan\\": {example} for you"}',
+        "trainingPlan",
+      ),
+    ).toBe(false);
+    // Incomplete value after colon returns false until `{` arrives
+    expect(hasTopLevelObjectField('{"trainingPlan": ', "trainingPlan")).toBe(false);
+  });
+
+  it("parses null optional fields (e.g. trainingPlan: null, recommendedWorkout: null) cleanly in execution mode", () => {
+    const parsed = parseCoachingAdviceResponse(
+      {
+        trainingPlan: null,
+        recommendedWorkout: null,
+        scratchpad: null,
+        startDeload: null,
+        coachMessage: "Focus on keeping your elbows tucked today.",
+      },
+      "execution",
+    );
+    expect(parsed.coachMessage).toBe("Focus on keeping your elbows tucked today.");
+    expect(parsed.trainingPlan).toBeUndefined();
+    expect(parsed.recommendedWorkout).toBeUndefined();
+    expect(parsed.scratchpad).toBeUndefined();
+    expect(parsed.startDeload).toBeUndefined();
   });
 });
 
@@ -315,7 +466,7 @@ describe("parseCoachingAdviceResponse", () => {
     expect(parsed.recommendedWorkout?.[0]?.targetDurationSeconds).toBe(45);
   });
 
-  it("validates planning responses with trainingPlan and rejects out-of-range weekNumber or planning without trainingPlan", () => {
+  it("validates planning responses with structured trainingPlan and rejects missing structured metadata or out-of-range fields", () => {
     const validPlan = parseCoachingAdviceResponse(
       {
         coachMessage: "New plan!",
@@ -325,8 +476,18 @@ describe("parseCoachingAdviceResponse", () => {
             {
               weekNumber: 1,
               sessionLabel: "Unit A",
-              focusDescription: "Push",
-              exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+              focusDescription: "Lower",
+              sessionFocus: "lower",
+              exercises: [
+                {
+                  exerciseName: "Squat",
+                  targetSets: 3,
+                  targetReps: "5",
+                  primaryMuscle: "Quads",
+                  movementPattern: "compound_squat",
+                  equipmentType: "barbell",
+                },
+              ],
             },
           ],
         },
@@ -334,6 +495,27 @@ describe("parseCoachingAdviceResponse", () => {
       "planning",
     );
     expect(validPlan.trainingPlan?.sessions[0]?.weekNumber).toBe(1);
+
+    // Rejects unstructured trainingPlan lacking sessionFocus / movementPattern / equipmentType
+    expect(() =>
+      parseCoachingAdviceResponse(
+        {
+          coachMessage: "Unstructured plan",
+          trainingPlan: {
+            cycleWeeks: 2,
+            sessions: [
+              {
+                weekNumber: 1,
+                sessionLabel: "Unit A",
+                focusDescription: "Push",
+                exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+              },
+            ],
+          },
+        },
+        "planning",
+      ),
+    ).toThrow();
 
     expect(() =>
       parseCoachingAdviceResponse(
@@ -435,12 +617,16 @@ describe("parseCoachingAdviceResponse", () => {
               weekNumber: 1,
               sessionLabel: "Conditioning",
               focusDescription: "Metabolic",
+              sessionFocus: "cardio_mobility",
               exercises: [
                 {
                   exerciseName: "Kettlebell Swing",
                   targetSets: 4,
                   targetDurationSeconds: 40,
                   isMetabolicProtocol: true,
+                  primaryMuscle: "Glutes",
+                  movementPattern: "cardio",
+                  equipmentType: "other",
                 },
               ],
             },

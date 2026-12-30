@@ -104,6 +104,9 @@ export default defineConfig(({ mode }) => {
         "@shared-edge/deloadMath": fileURLToPath(
           new URL("./supabase/functions/_shared/deloadMath.ts", import.meta.url),
         ),
+        "@shared-edge/planMath": fileURLToPath(
+          new URL("./supabase/functions/_shared/planMath.ts", import.meta.url),
+        ),
       },
     },
     test: {

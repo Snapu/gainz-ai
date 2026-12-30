@@ -589,9 +589,10 @@ describe("Supabase Edge Function Boundaries", () => {
     expect(violations).toEqual([]);
   });
 
-  it("keeps pure ai-coach backend modules (prompt, schemas, postProcess, planAudit) and shared deloadMath free of HTTP/network side effects", async () => {
+  it("keeps pure ai-coach backend modules (prompt, schemas, postProcess, planAudit) and shared deloadMath/planMath free of HTTP/network side effects", async () => {
     const pureFiles = [
       "_shared/deloadMath.ts",
+      "_shared/planMath.ts",
       "ai-coach/prompt.ts",
       "ai-coach/schemas.ts",
       "ai-coach/postProcess.ts",
@@ -612,14 +613,13 @@ describe("Supabase Edge Function Boundaries", () => {
     expect(violations).toEqual([]);
   });
 
-  it("keeps shared _shared/deloadMath.ts strictly zero-import and restricts frontend imports of @shared-edge/deloadMath to trainingInsights/domain", async () => {
-    const sharedDeloadMathSource = await readFile(
-      path.resolve(SUPABASE_FUNCTIONS_ROOT, "_shared/deloadMath.ts"),
-      "utf-8",
-    );
-    expect(extractImports(sharedDeloadMathSource)).toEqual([]);
-    for (const token of ["Deno.", "getDenoRuntime", "fetch(", "npm:"]) {
-      expect(sharedDeloadMathSource.includes(token)).toBe(false);
+  it("keeps shared _shared/deloadMath.ts and _shared/planMath.ts strictly zero-import and restricts frontend imports to their owning domain layers", async () => {
+    for (const sharedFile of ["_shared/deloadMath.ts", "_shared/planMath.ts"]) {
+      const source = await readFile(path.resolve(SUPABASE_FUNCTIONS_ROOT, sharedFile), "utf-8");
+      expect(extractImports(source)).toEqual([]);
+      for (const token of ["Deno.", "getDenoRuntime", "fetch(", "npm:"]) {
+        expect(source.includes(token)).toBe(false);
+      }
     }
 
     const allSrcFiles = (await listSourceFiles(SRC_ROOT)).filter(
@@ -630,12 +630,16 @@ describe("Supabase Edge Function Boundaries", () => {
     for (const filePath of allSrcFiles) {
       const source = await readFile(filePath, "utf-8");
       const rel = path.relative(SRC_ROOT, filePath).split(path.sep).join("/");
-      const isAllowedOwner = rel.startsWith("modules/trainingInsights/domain/");
+      const isDeloadOwner = rel.startsWith("modules/trainingInsights/domain/");
+      const isPlanMathOwner = rel.startsWith("modules/aiCoach/domain/");
 
       for (const importPath of extractImports(source)) {
         const targetsSharedEdge =
           importPath.startsWith("@shared-edge/") || importPath.includes("supabase/functions");
-        if (targetsSharedEdge && !(isAllowedOwner && importPath === "@shared-edge/deloadMath")) {
+        const isAllowed =
+          (isDeloadOwner && importPath === "@shared-edge/deloadMath") ||
+          (isPlanMathOwner && importPath === "@shared-edge/planMath");
+        if (targetsSharedEdge && !isAllowed) {
           violations.push(`${rel} -> ${importPath}`);
         }
       }

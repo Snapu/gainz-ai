@@ -2,22 +2,22 @@ import { afterEach, describe, expect, it } from "vitest";
 import { getCurrentLocale, setLocale } from "@/shared/presentation/i18n";
 import {
   formatDurationMinutes,
+  formatDurationRangeLabel,
   formatDurationSeconds,
   formatExercisePrescription,
+  formatPlannedMuscleSets,
   formatTrainingPlanForShare,
-  getValidSupersetId,
   groupWorkout,
   isDuration,
-  isSupersetStart,
   parseFirstRep,
   parseWeight,
+  priorityBadgeVariant,
   renderMarkdown,
   resolveTodaysCoachWorkoutWithMeta,
   setSegments,
   shouldShowWeekBadge,
   splitReps,
   splitWeight,
-  supersetConnectorClass,
   titleClass,
   tryParseCoachingAdvice,
 } from "./aiCoachPageHelpers";
@@ -408,25 +408,8 @@ describe("setSegments", () => {
 });
 
 // ---------------------------------------------------------------------------
-// getValidSupersetId & shouldShowWeekBadge
+// shouldShowWeekBadge, priorityBadgeVariant, duration & set formatting
 // ---------------------------------------------------------------------------
-describe("getValidSupersetId", () => {
-  it("returns supersetId when 2 or more exercises share the same id", () => {
-    const exercises = [{ supersetId: "ss-1" }, { supersetId: "ss-1" }, { supersetId: "ss-2" }];
-    expect(getValidSupersetId(exercises[0], exercises)).toBe("ss-1");
-  });
-
-  it("returns undefined for solitary superset exercises", () => {
-    const exercises = [{ supersetId: "ss-orphan" }, { supersetId: "ss-2" }];
-    expect(getValidSupersetId(exercises[0], exercises)).toBeUndefined();
-  });
-
-  it("returns undefined when exercise has no supersetId or is undefined", () => {
-    expect(getValidSupersetId(undefined, [])).toBeUndefined();
-    expect(getValidSupersetId({}, [{ supersetId: "ss-1" }])).toBeUndefined();
-  });
-});
-
 describe("shouldShowWeekBadge", () => {
   it("returns false if label contains week or woche case-insensitively", () => {
     expect(shouldShowWeekBadge("Woche 1 - Einheit 1")).toBe(false);
@@ -445,34 +428,24 @@ describe("shouldShowWeekBadge", () => {
   });
 });
 
-describe("supersetConnectorClass and isSupersetStart", () => {
-  const exercises = [
-    { supersetId: "ss-1" },
-    { supersetId: "ss-1" },
-    { supersetId: "ss-2" },
-    { supersetId: "ss-2" },
-    { supersetId: "ss-2" },
-    {},
-  ];
-
-  it("returns top rounded class for the first exercise in a pair", () => {
-    expect(supersetConnectorClass(0, exercises)).toBe("top-2 bottom-0 rounded-t-full");
-    expect(isSupersetStart(0, exercises)).toBe(true);
+describe("priorityBadgeVariant, formatDurationRangeLabel, and formatPlannedMuscleSets", () => {
+  it("maps focus, maintain, and normal to info, warning, and surface", () => {
+    expect(priorityBadgeVariant("focus")).toBe("info");
+    expect(priorityBadgeVariant("maintain")).toBe("warning");
+    expect(priorityBadgeVariant("normal")).toBe("surface");
   });
 
-  it("returns bottom rounded class for the last exercise in a pair", () => {
-    expect(supersetConnectorClass(1, exercises)).toBe("top-0 bottom-2 rounded-b-full");
-    expect(isSupersetStart(1, exercises)).toBe(false);
+  it("formats single vs ranged session durations", () => {
+    expect(formatDurationRangeLabel(42, 42)).toBe("42");
+    expect(formatDurationRangeLabel(38, 45)).toBe("38–45");
   });
 
-  it("returns middle continuous class for the middle exercise in a triplet", () => {
-    expect(supersetConnectorClass(3, exercises)).toBe("top-0 bottom-0");
-    expect(isSupersetStart(3, exercises)).toBe(false);
-  });
-
-  it("returns empty string and false for non-superset exercises", () => {
-    expect(supersetConnectorClass(5, exercises)).toBe("");
-    expect(isSupersetStart(5, exercises)).toBe(false);
+  it("shows direct and effective sets when secondary volume differs from direct sets", () => {
+    setLocale("en");
+    expect(formatPlannedMuscleSets({ directSets: 10, effectiveSets: 10 })).toContain("10");
+    const withSecondary = formatPlannedMuscleSets({ directSets: 0, effectiveSets: 3.5 });
+    expect(withSecondary).toContain("0");
+    expect(withSecondary).toContain("3.5");
   });
 });
 
@@ -757,5 +730,72 @@ describe("resolveTodaysCoachWorkoutWithMeta", () => {
     });
     expect(withClosedWindow?.workout[0]?.targetSets).toBe(3);
     expect(withClosedWindow?.timestamp).toBe("2026-12-03T07:00:00.000Z");
+  });
+
+  it("supersedes earlier same-day recommendedWorkout after a non-structural PlanProposal is adopted", () => {
+    const todayIso = "2026-12-30";
+    const planCreatedAt = "2026-12-20T00:00:00.000Z";
+    const messages = [
+      {
+        id: "coach-old-workout",
+        role: "coach" as const,
+        content: JSON.stringify({
+          coachMessage: "Original today workout",
+          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        }),
+        timestamp: "2026-12-30T09:00:00.000Z",
+        sessionId: "W1-S1",
+        logsCount: 0,
+        workoutContext: { trainingDay: todayIso, planCreatedAt, sessionId: "W1-S1" },
+      },
+      {
+        id: "coach-adopted-proposal",
+        role: "coach" as const,
+        content: JSON.stringify({
+          coachMessage: "Adopted updated plan with supersets",
+          trainingPlan: { cycleWeeks: 2, sessions: [] },
+        }),
+        timestamp: "2026-12-30T10:00:00.000Z",
+        sessionId: "W1-S1",
+        logsCount: 0,
+        planProposalAppliedAt: "2026-12-30T10:05:00.000Z",
+      },
+    ];
+
+    expect(
+      resolveTodaysCoachWorkoutWithMeta({
+        messages,
+        trainingDay: todayIso,
+        planCreatedAt,
+        activeSessionId: "W1-S1",
+      }),
+    ).toBeUndefined();
+
+    // A subsequent acute same-day coaching card after adoption still resolves normally
+    const withPostAdoptionCard = [
+      ...messages,
+      {
+        id: "coach-later-tweak",
+        role: "coach" as const,
+        content: JSON.stringify({
+          coachMessage: "Lighter today due to mild soreness",
+          recommendedWorkout: [
+            { exerciseName: "Incline DB Press", targetSets: 2, targetReps: "10" },
+          ],
+        }),
+        timestamp: "2026-12-30T10:15:00.000Z",
+        sessionId: "W1-S1",
+        logsCount: 0,
+        workoutContext: { trainingDay: todayIso, planCreatedAt, sessionId: "W1-S1" },
+      },
+    ];
+
+    const resolved = resolveTodaysCoachWorkoutWithMeta({
+      messages: withPostAdoptionCard,
+      trainingDay: todayIso,
+      planCreatedAt,
+      activeSessionId: "W1-S1",
+    });
+    expect(resolved?.workout[0]?.exerciseName).toBe("Incline DB Press");
   });
 });

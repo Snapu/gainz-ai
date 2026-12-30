@@ -108,6 +108,7 @@ Single-context repository layout centered around `GLOSSARY.md` and strict DDD bo
 3. **Vue & State**: `<script setup lang="ts">` exclusively. Props down, events up. Prefer local `ref`/`reactive` for UI state. Extract view orchestration and reusable logic to composables (`use*ViewModel`). Use Pinia ONLY for cross-component domain state (`defineStore` setup pattern).
 4. **Error Handling (`neverthrow`)**: Prefer `.map()`/`.andThen()`/`.orElse()`/`.andTee()` expressive chains over manual `.isErr()` branching. Use semantic error unions (e.g., `'missing-api-key' | 'coaching-request-failed'`) rather than generic strings or thrown exceptions.
 5. **Formatting/Linting**: Biome (`biome.json`). 2 spaces, 100 char line width, double quotes. Run `pnpm lint`, `pnpm format`, `pnpm type-check`, and `pnpm test:unit`.
+6. **Structured Schemas Over Natural-Language Regexes**: Represent every semantic domain property (exercise mechanics, muscle groups, equipment station, unilateral flag, session focus, user priorities, intents) with typed canonical enums, booleans, or explicit UI state — emitted directly by the LLM in `responseJsonSchema` or selected via structured controls, never reverse-engineered from localized display strings (`exerciseName`, `sessionLabel`, `focusDescription`, `question`, `freeUserInput`) via keyword lists or regexes. Reserve regexes strictly for language-independent syntax/format checks (ISO dates, numeric units, UUIDs, prompt-injection sanitization).
 
 ## Testing
 

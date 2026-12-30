@@ -9,3 +9,11 @@ export const WIZARD_STEPS = [
   { id: "avatar", title: "Avatar" },
   { id: "extra", title: "Additional Info" },
 ] as const;
+
+const PROFILE_EDIT_ONLY_STEPS = [{ id: "priorities", title: "Muscle Priorities" }] as const;
+
+export const PROFILE_EDIT_MENU_STEPS = [
+  WIZARD_STEPS[0],
+  PROFILE_EDIT_ONLY_STEPS[0],
+  ...WIZARD_STEPS.slice(1),
+] as const;

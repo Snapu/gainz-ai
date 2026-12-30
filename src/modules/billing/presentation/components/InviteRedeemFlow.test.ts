@@ -44,6 +44,7 @@ vi.mock("@/modules/platform/presentation", () => ({
 
 vi.mock("@/modules/profile/presentation", () => ({
   WIZARD_STEPS: [],
+  PROFILE_EDIT_MENU_STEPS: [],
 }));
 
 vi.mock("@/modules/trainingLogs/presentation", () => ({
