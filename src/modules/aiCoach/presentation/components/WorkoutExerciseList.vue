@@ -109,22 +109,19 @@ const exerciseBlocks = computed<ExerciseBlock[]>(() => {
         <div
           v-for="row in block.items"
           :key="row.key"
-          class="flex flex-col gap-0.5 py-2 min-w-0"
-          :class="block.kind === 'superset' ? 'first:pt-1 last:pb-1' : 'first:pt-1 last:pb-0'"
+          class="flex items-baseline justify-between gap-3 py-2.5 min-w-0"
+          :class="block.kind === 'superset' ? 'first:pt-1 last:pb-1' : 'first:pt-1.5 last:pb-1'"
         >
-          <span class="text-sm font-semibold text-foreground/95 leading-snug break-words">
+          <span class="text-sm font-semibold text-foreground/95 leading-snug break-words min-w-0">
             {{ row.name }}
           </span>
-          <div class="flex items-center gap-2 tabular-nums text-xs">
-            <span class="font-medium text-foreground/75">
+          <div class="flex items-center gap-2 shrink-0 tabular-nums text-xs">
+            <span class="font-bold text-foreground/85">
               {{ row.prescription }}
             </span>
-            <template v-if="row.load">
-              <span aria-hidden="true" class="text-muted-foreground/40">·</span>
-              <span class="font-bold text-primary">
-                {{ row.load }}
-              </span>
-            </template>
+            <span v-if="row.load" class="font-bold text-primary">
+              {{ row.load }}
+            </span>
           </div>
         </div>
       </div>

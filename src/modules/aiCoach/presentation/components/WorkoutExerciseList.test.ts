@@ -3,7 +3,7 @@ import { createApp, defineComponent, h, nextTick } from "vue";
 import WorkoutExerciseList from "./WorkoutExerciseList.vue";
 
 describe("WorkoutExerciseList", () => {
-  it("renders calm 2-line rows without truncating exercise names or showing rest seconds", async () => {
+  it("renders horizontal rows with right-aligned targets, no rest seconds, and non-truncated exercise names", async () => {
     const Host = defineComponent({
       setup() {
         return () =>
