@@ -150,73 +150,81 @@ function handleAdoptClick(): void {
       </UiBadge>
     </div>
 
-    <!-- Quiet Week Tabs (only when cycle spans multiple weeks) -->
-    <div
-      v-if="weekNumbers.length > 1"
-      role="tablist"
-      :aria-label="t('coach.proposal.title', { weeks: proposal.summary.cycleWeeks })"
-      data-testid="plan-proposal-week-toggle"
-      class="flex items-center gap-4 border-b border-white/5 text-xs"
-    >
-      <button
-        v-for="wk in weekNumbers"
-        :key="wk"
-        type="button"
-        role="tab"
-        :data-testid="`plan-proposal-week-${wk}`"
-        :aria-selected="selectedWeek === wk"
-        class="pb-2 border-b-2 transition-colors duration-200 cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded-lg"
-        :class="
-          selectedWeek === wk
-            ? 'border-primary text-foreground font-semibold'
-            : 'border-transparent text-muted-foreground font-medium hover:text-foreground/80'
-        "
-        @click="selectWeek(wk)"
-      >
-        {{ t("coach.proposal.weekToggle", { week: wk }) }}
-      </button>
-    </div>
-
-    <!-- Collapsible Session Rows -->
-    <div
-      class="flex flex-col divide-y divide-white/5"
-      :class="weekNumbers.length <= 1 ? 'border-t border-white/5' : ''"
-    >
+    <!-- Week Tabs + Collapsible Session Rows -->
+    <div class="flex flex-col">
+      <!-- Quiet Week Tabs (only when cycle spans multiple weeks) -->
       <div
-        v-for="entry in visibleSessions"
-        :key="entry.key"
-        data-testid="plan-proposal-session"
-        class="flex flex-col"
+        v-if="weekNumbers.length > 1"
+        role="tablist"
+        :aria-label="t('coach.proposal.title', { weeks: proposal.summary.cycleWeeks })"
+        data-testid="plan-proposal-week-toggle"
+        class="flex items-center gap-4 border-b border-white/5 text-xs"
       >
         <button
+          v-for="wk in weekNumbers"
+          :key="wk"
           type="button"
-          :data-testid="`plan-proposal-session-toggle-${entry.key}`"
-          :aria-expanded="expandedSessionKey === entry.key"
-          :aria-controls="entry.panelId"
-          class="w-full py-2.5 flex items-baseline justify-between gap-3 text-left cursor-pointer hover:bg-white/5 rounded-lg px-1 -mx-1 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95"
-          @click="toggleSession(entry.key)"
+          role="tab"
+          :data-testid="`plan-proposal-week-${wk}`"
+          :aria-selected="selectedWeek === wk"
+          class="relative pb-2 transition-colors duration-200 cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded-lg"
+          :class="
+            selectedWeek === wk
+              ? 'text-foreground font-semibold'
+              : 'text-muted-foreground font-medium hover:text-foreground/80'
+          "
+          @click="selectWeek(wk)"
         >
-          <span class="text-sm font-semibold text-foreground/95 leading-snug break-words min-w-0">
-            {{ entry.session.sessionLabel }}
-          </span>
-          <div class="flex items-center gap-2 shrink-0 tabular-nums text-xs text-muted-foreground">
-            <span v-if="entry.estimatedMinutes > 0" class="font-medium">
-              {{ t("plan.estDuration", { minutes: entry.estimatedMinutes }) }}
-            </span>
-            <ChevronDown
-              class="w-3.5 h-3.5 transition-transform duration-200"
-              :class="expandedSessionKey === entry.key ? 'rotate-180 text-primary' : ''"
-            />
-          </div>
+          {{ t("coach.proposal.weekToggle", { week: wk }) }}
+          <span
+            v-if="selectedWeek === wk"
+            aria-hidden="true"
+            class="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-primary"
+          />
         </button>
+      </div>
 
+      <!-- Collapsible Session Rows -->
+      <div
+        class="flex flex-col divide-y divide-white/5"
+        :class="weekNumbers.length <= 1 ? 'border-t border-white/5' : ''"
+      >
         <div
-          v-if="expandedSessionKey === entry.key"
-          :id="entry.panelId"
-          :data-testid="`plan-proposal-session-body-${entry.key}`"
-          class="pb-3 pt-0.5 pl-1"
+          v-for="entry in visibleSessions"
+          :key="entry.key"
+          data-testid="plan-proposal-session"
+          class="flex flex-col"
         >
-          <WorkoutExerciseList :exercises="entry.session.exercises" />
+          <button
+            type="button"
+            :data-testid="`plan-proposal-session-toggle-${entry.key}`"
+            :aria-expanded="expandedSessionKey === entry.key"
+            :aria-controls="entry.panelId"
+            class="w-full py-2.5 flex items-baseline justify-between gap-3 text-left cursor-pointer hover:bg-white/5 rounded-lg px-1 -mx-1 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95"
+            @click="toggleSession(entry.key)"
+          >
+            <span class="text-sm font-semibold text-foreground/95 leading-snug break-words min-w-0">
+              {{ entry.session.sessionLabel }}
+            </span>
+            <div class="flex items-center gap-2 shrink-0 tabular-nums text-xs text-muted-foreground">
+              <span v-if="entry.estimatedMinutes > 0" class="font-medium">
+                {{ t("plan.estDuration", { minutes: entry.estimatedMinutes }) }}
+              </span>
+              <ChevronDown
+                class="w-3.5 h-3.5 transition-transform duration-200"
+                :class="expandedSessionKey === entry.key ? 'rotate-180 text-primary' : ''"
+              />
+            </div>
+          </button>
+
+          <div
+            v-if="expandedSessionKey === entry.key"
+            :id="entry.panelId"
+            :data-testid="`plan-proposal-session-body-${entry.key}`"
+            class="pb-3 pt-0.5 pl-1"
+          >
+            <WorkoutExerciseList :exercises="entry.session.exercises" />
+          </div>
         </div>
       </div>
     </div>
