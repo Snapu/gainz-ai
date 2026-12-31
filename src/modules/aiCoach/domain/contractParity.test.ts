@@ -1,76 +1,64 @@
 import { describe, expect, it } from "vitest";
 import {
+  EQUIPMENT_STATIONS as CLIENT_EQUIPMENT_STATIONS,
+  EXERCISE_MOVEMENT_PATTERNS as CLIENT_EXERCISE_MOVEMENT_PATTERNS,
+  LOAD_TYPES as CLIENT_LOAD_TYPES,
+  MAX_FOCUS_MUSCLES as CLIENT_MAX_FOCUS_MUSCLES,
+  MAX_MAINTAIN_MUSCLES as CLIENT_MAX_MAINTAIN_MUSCLES,
+  TARGET_METRICS as CLIENT_TARGET_METRICS,
+  MUSCLE_GROUPS_ORDERED,
+} from "@/modules/sharedKernel/domain";
+import {
   classifyExercise,
   computeDeloadLoadKg,
   computeDeloadTargetSets,
+  getMuscleActivation,
   projectDeloadWorkout,
   resolveProgressionStepKg,
+  VOLUME_LANDMARKS,
 } from "@/modules/trainingInsights/domain";
 import {
+  DELOAD_EQUIPMENT_STATIONS,
+  DELOAD_LOAD_TYPES,
+  DELOAD_MOVEMENT_PATTERNS,
+  DELOAD_TARGET_METRICS,
   computeDeloadLoadKg as edgeComputeDeloadLoadKg,
   computeDeloadTargetSets as edgeComputeDeloadTargetSets,
   computeFallbackDeloadLoadKg as edgeComputeFallbackDeloadLoadKg,
-  parseNumericTargetWeightKg as edgeParseNumericTargetWeightKg,
   resolveFallbackDeloadStepKg as edgeResolveFallbackDeloadStepKg,
 } from "../../../../supabase/functions/_shared/deloadMath";
 import {
-  isDuration as edgeIsDuration,
   isStructuralReplacement as edgeIsStructuralReplacement,
   normalizePlanSessions as edgeNormalizePlanSessions,
-  parseFirstRep as edgeParseFirstRep,
-  splitReps as edgeSplitReps,
-  upcastLegacyExercise as edgeUpcastLegacyExercise,
 } from "../../../../supabase/functions/ai-coach/postProcess";
 import { sanitizeSuggestedFollowUps as edgeSanitizeSuggestedFollowUps } from "../../../../supabase/functions/ai-coach/schemas";
 import {
-  isDuration,
-  parseFirstRep,
+  auditSupersets,
+  CANONICAL_MUSCLE_GROUPS,
+  computeFocusWeeklyDirectFloor,
+  computePlannedWeeklyMuscleSets,
+  EQUIPMENT_STATIONS,
+  EXERCISE_MOVEMENT_PATTERNS,
+  estimateSessionDurationMinutes,
+  LOAD_TYPES,
+  MAX_FOCUS_MUSCLES,
+  MAX_MAINTAIN_MUSCLES,
+  PLAN_VOLUME_BASELINES,
   sanitizeSuggestedFollowUps,
-  splitReps,
+  TARGET_METRICS,
   TrainingPlan,
-  upcastLegacyExercise,
 } from "./index";
 
 describe("aiCoach Client & Edge cross-boundary contract parity", () => {
-  const repEdgeCases: Array<string | undefined> = [
-    "45s",
-    "8-12",
-    "0m",
-    "30 secs",
-    "1 min",
-    "30 sec hold",
-    "500m",
-    "10",
-    "AMRAP",
-    "to failure",
-    "10 reps",
-    "",
-    undefined,
-  ];
-
-  it("maintains 100% parity on isDuration across all rep and duration edge cases", () => {
-    for (const input of repEdgeCases) {
-      expect(isDuration(input)).toBe(edgeIsDuration(input));
-    }
-  });
-
-  it("maintains 100% parity on parseFirstRep across all rep range and duration edge cases", () => {
-    for (const input of repEdgeCases) {
-      expect(parseFirstRep(input)).toBe(edgeParseFirstRep(input));
-    }
-  });
-
-  it("maintains 100% parity on splitReps across all rep and unit edge cases", () => {
-    for (const input of repEdgeCases) {
-      expect(splitReps(input)).toEqual(edgeSplitReps(input));
-    }
-  });
-
-  it("maintains 100% parity on upcastLegacyExercise across all rep, distance, and duration cases", () => {
-    for (const targetReps of [...repEdgeCases, "0s", "2 hr", "1.5 min"]) {
-      const legacy = { exerciseName: "Plank", targetReps };
-      expect(upcastLegacyExercise(legacy)).toEqual(edgeUpcastLegacyExercise(legacy));
-    }
+  it("maintains 100% parity across TARGET_METRICS, LOAD_TYPES, EQUIPMENT_STATIONS, and EXERCISE_MOVEMENT_PATTERNS", () => {
+    expect([...TARGET_METRICS]).toEqual([...CLIENT_TARGET_METRICS]);
+    expect([...DELOAD_TARGET_METRICS]).toEqual([...CLIENT_TARGET_METRICS]);
+    expect([...LOAD_TYPES]).toEqual([...CLIENT_LOAD_TYPES]);
+    expect([...DELOAD_LOAD_TYPES]).toEqual([...CLIENT_LOAD_TYPES]);
+    expect([...EQUIPMENT_STATIONS]).toEqual([...CLIENT_EQUIPMENT_STATIONS]);
+    expect([...DELOAD_EQUIPMENT_STATIONS]).toEqual([...CLIENT_EQUIPMENT_STATIONS]);
+    expect([...EXERCISE_MOVEMENT_PATTERNS]).toEqual([...CLIENT_EXERCISE_MOVEMENT_PATTERNS]);
+    expect([...DELOAD_MOVEMENT_PATTERNS]).toEqual([...CLIENT_EXERCISE_MOVEMENT_PATTERNS]);
   });
 
   it("maintains 100% parity on sanitizeSuggestedFollowUps across edge cases and sanitization boundaries", () => {
@@ -138,7 +126,7 @@ describe("aiCoach Client & Edge cross-boundary contract parity", () => {
     }
   });
 
-  it("maintains 100% parity on resolveFallbackDeloadStepKg vs client resolveProgressionStepKg across equipment and movement categories", () => {
+  it("maintains 100% parity on resolveFallbackDeloadStepKg vs client resolveProgressionStepKg across structured metadata", () => {
     const cases: Array<[string, number]> = [
       ["Squat", 85],
       ["Bench Press", 80],
@@ -150,31 +138,42 @@ describe("aiCoach Client & Edge cross-boundary contract parity", () => {
       ["Dips", 20],
       ["One-Arm Dumbbell Row", 20],
       ["Hip Abduction", 85],
-      ["Hip Adduction", 85],
     ];
     for (const [name, weight] of cases) {
-      expect(edgeResolveFallbackDeloadStepKg(name, weight)).toBe(
+      const metadata = getMuscleActivation(name) ?? undefined;
+      expect(edgeResolveFallbackDeloadStepKg(metadata, weight)).toBe(
         resolveProgressionStepKg(name, classifyExercise(name), [], weight),
       );
     }
-    expect(edgeResolveFallbackDeloadStepKg("Hip Abduction", 85)).toBe(2.5);
-    expect(edgeResolveFallbackDeloadStepKg("Hip Adduction", 85)).toBe(2.5);
+    expect(
+      edgeResolveFallbackDeloadStepKg(getMuscleActivation("Hip Abduction") ?? undefined, 85),
+    ).toBe(2.5);
+    expect(
+      edgeResolveFallbackDeloadStepKg(getMuscleActivation("Hip Adduction") ?? undefined, 85),
+    ).toBe(2.5);
   });
 
-  it("maintains 100% parity between client projectDeloadWorkout and Edge parseNumericTargetWeightKg on annotated weights", () => {
+  it("maintains 100% parity between client projectDeloadWorkout and Edge deloadMath on structured LoadPrescription", () => {
     const [clientProjected] = projectDeloadWorkout([
       {
         exerciseName: "Barbell Row",
         targetSets: 3,
-        targetReps: "8-10",
-        targetWeight: "80kg total",
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 10,
+        loadType: "external",
+        targetWeightKg: 80,
+        equipmentType: "barbell",
+        movementPattern: "compound_pull",
       },
     ]);
-    const parsedEdgeKg = edgeParseNumericTargetWeightKg("80kg total");
-    expect(parsedEdgeKg).toBe(80);
-    const edgeProjectedKg = edgeComputeFallbackDeloadLoadKg("Barbell Row", parsedEdgeKg ?? 0);
+    const edgeProjectedKg = edgeComputeFallbackDeloadLoadKg(
+      { equipmentType: "barbell", movementPattern: "compound_pull" },
+      80,
+    );
     expect(edgeProjectedKg).toBe(72.5);
-    expect(clientProjected?.targetWeight).toBe(`${edgeProjectedKg}kg`);
+    expect(clientProjected?.loadType).toBe("external");
+    expect(clientProjected?.targetWeightKg).toBe(edgeProjectedKg);
   });
 
   it("maintains 100% parity between TrainingPlan.isStructuralReplacementFor and Edge isStructuralReplacement", () => {
@@ -278,5 +277,67 @@ describe("aiCoach Client & Edge cross-boundary contract parity", () => {
       expect(clientResult).toBe(tc.expected);
       expect(edgeResult).toBe(clientResult);
     }
+  });
+
+  it("maintains 100% parity between shared-edge planMath volume baselines, caps, and canonical muscles vs client domain", () => {
+    expect(MAX_FOCUS_MUSCLES).toBe(CLIENT_MAX_FOCUS_MUSCLES);
+    expect(MAX_MAINTAIN_MUSCLES).toBe(CLIENT_MAX_MAINTAIN_MUSCLES);
+    expect([...CANONICAL_MUSCLE_GROUPS]).toEqual([...MUSCLE_GROUPS_ORDERED]);
+    for (const muscle of CANONICAL_MUSCLE_GROUPS) {
+      expect(PLAN_VOLUME_BASELINES[muscle]).toEqual({
+        mv: VOLUME_LANDMARKS[muscle].mv,
+        mev: VOLUME_LANDMARKS[muscle].mev,
+        mavLow: VOLUME_LANDMARKS[muscle].mavLow,
+      });
+    }
+
+    const sampleSession = {
+      weekNumber: 1,
+      sessionLabel: "Upper APS",
+      focusDescription: "Chest & Lats",
+      exercises: [
+        {
+          exerciseName: "Barbell Bench Press",
+          targetSets: 3,
+          targetMetric: "reps" as const,
+          targetRepsMin: 6,
+          targetRepsMax: 8,
+          restSeconds: 75,
+          supersetId: "A",
+          primaryMuscle: "Chest",
+          secondaryMuscles: [
+            { muscleGroup: "Triceps", contribution: 0.5 },
+            { muscleGroup: "Front Delts", contribution: 0.3 },
+          ],
+        },
+        {
+          exerciseName: "Seated Cable Row",
+          targetSets: 3,
+          targetMetric: "reps" as const,
+          targetRepsMin: 8,
+          targetRepsMax: 10,
+          restSeconds: 75,
+          supersetId: "A",
+          primaryMuscle: "Upper Back",
+          secondaryMuscles: [
+            { muscleGroup: "Lats", contribution: 0.5 },
+            { muscleGroup: "Biceps", contribution: 0.5 },
+          ],
+        },
+      ],
+    };
+
+    expect(estimateSessionDurationMinutes(sampleSession, 45)).toBeGreaterThan(10);
+    expect(estimateSessionDurationMinutes(sampleSession, 45)).toBeLessThan(25);
+    expect(computePlannedWeeklyMuscleSets([sampleSession]).Chest).toEqual({
+      directSets: 3,
+      effectiveSets: 3,
+    });
+    expect(computePlannedWeeklyMuscleSets([sampleSession]).Triceps).toEqual({
+      directSets: 0,
+      effectiveSets: 1.5,
+    });
+    expect(auditSupersets(sampleSession, "home").hardIssues).toEqual([]);
+    expect(computeFocusWeeklyDirectFloor("Chest", 3, 45, 3)).toBe(10);
   });
 });

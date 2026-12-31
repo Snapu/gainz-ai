@@ -83,6 +83,8 @@ vi.mock("@/modules/deload/presentation", () => ({
   }),
 }));
 
+import { getMuscleActivation } from "@/modules/trainingInsights/domain";
+
 vi.mock("@/modules/platform/presentation", () => ({
   useRestTimerStore: () => ({
     start: startRestTimerMock,
@@ -90,6 +92,7 @@ vi.mock("@/modules/platform/presentation", () => ({
   }),
   useExerciseMuscleMapStore: () => ({
     learnedMap: {},
+    resolveExerciseMetadata: (name: string) => getMuscleActivation(name, {}),
   }),
 }));
 
@@ -1456,5 +1459,109 @@ describe("LogExerciseSheet", () => {
       mockDeloadExcludeRanges.value = [];
       mockLogs.splice(initialLen);
     }
+  });
+
+  it("shows live (2 × halfKg) paired-dumbbell hint strictly for paired dumbbells and honors prefillData precedence over catalog", async () => {
+    const pairedContainer = document.createElement("div");
+    const pairedApp = createApp(LogExerciseSheet, {
+      open: true,
+      prefillData: {
+        exerciseName: "Seitheben mit Kurzhanteln",
+        weight: 26,
+        reps: 12,
+        isPairedDumbbell: true,
+      },
+    });
+    pairedApp.mount(pairedContainer);
+    await nextTick();
+    expect(pairedContainer.textContent).toContain("(2 × 13 kg)");
+    pairedApp.unmount();
+
+    // Single-dumbbell Goblet Squat must NOT show paired hint
+    const singleContainer = document.createElement("div");
+    const singleApp = createApp(LogExerciseSheet, {
+      open: true,
+      prefillData: {
+        exerciseName: "Dumbbell Goblet Squat",
+        weight: 24,
+        reps: 10,
+      },
+    });
+    singleApp.mount(singleContainer);
+    await nextTick();
+    expect(singleContainer.textContent).not.toContain("(2 × 12 kg)");
+    expect(singleContainer.textContent).not.toContain("both dumbbells");
+    singleApp.unmount();
+
+    // Explicit prefillData.isPairedDumbbell=false overrides catalog entry for the same name
+    const overrideContainer = document.createElement("div");
+    const overrideApp = createApp(LogExerciseSheet, {
+      open: true,
+      prefillData: {
+        exerciseName: "Seitheben mit Kurzhanteln",
+        weight: 12,
+        reps: 12,
+        isPairedDumbbell: false,
+      },
+    });
+    overrideApp.mount(overrideContainer);
+    await nextTick();
+    expect(overrideContainer.textContent).not.toContain("both dumbbells");
+    overrideApp.unmount();
+  });
+
+  it("hides empty Weight field by default on loadType bodyweight/none while keeping + Weight chip available", async () => {
+    const bwContainer = document.createElement("div");
+    const bwApp = createApp(LogExerciseSheet, {
+      open: true,
+      prefillData: {
+        exerciseName: "Pull-Ups",
+        reps: 10,
+        loadType: "bodyweight",
+      },
+    });
+    bwApp.mount(bwContainer);
+    await nextTick();
+
+    expect(getMetricLabels(bwContainer)).toContain("Reps");
+    expect(getMetricLabels(bwContainer)).not.toContain("Weight (kg)");
+    expect(bwContainer.querySelector('[data-testid="show-metric-weight"]')).not.toBeNull();
+    bwApp.unmount();
+
+    const noneContainer = document.createElement("div");
+    const noneApp = createApp(LogExerciseSheet, {
+      open: true,
+      prefillData: {
+        exerciseName: "Hip Flexor Stretch",
+        duration: 1,
+        loadType: "none",
+      },
+    });
+    noneApp.mount(noneContainer);
+    await nextTick();
+
+    expect(getMetricLabels(noneContainer)).toContain("Duration");
+    expect(getMetricLabels(noneContainer)).not.toContain("Weight (kg)");
+    expect(noneContainer.querySelector('[data-testid="show-metric-weight"]')).not.toBeNull();
+    noneApp.unmount();
+  });
+
+  it("displays localized per-side hint on Reps/Duration when prefillData.isUnilateral is true", async () => {
+    const uniContainer = document.createElement("div");
+    const uniApp = createApp(LogExerciseSheet, {
+      open: true,
+      prefillData: {
+        exerciseName: "Bulgarian Split Squat",
+        reps: 8,
+        weight: 40,
+        loadType: "external",
+        isUnilateral: true,
+      },
+    });
+    uniApp.mount(uniContainer);
+    await nextTick();
+
+    expect(uniContainer.textContent).toContain("/ side");
+    uniApp.unmount();
   });
 });

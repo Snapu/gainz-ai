@@ -90,9 +90,14 @@ describe("requestCoachingAdvice", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               restSeconds: 120,
               primaryMuscle: "Chest",
+              equipmentType: "barbell",
+              loadType: "external",
+              targetWeightKg: 80,
             },
           ],
           suggestedFollowUps: [{ label: "Swap Bench?", prompt: "Can we swap Bench Press?" }],
@@ -169,13 +174,29 @@ describe("requestCoachingAdvice", () => {
         weekNumber: 1,
         sessionLabel: "Day 1",
         focusDescription: "Squat",
-        exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+        exercises: [
+          {
+            exerciseName: "Squat",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 5,
+            targetRepsMax: 5,
+          },
+        ],
       },
       {
         weekNumber: 1,
         sessionLabel: "Day 2",
         focusDescription: "Bench",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
 
@@ -247,7 +268,15 @@ describe("requestCoachingAdvice", () => {
         weekNumber: 1,
         sessionLabel: "Push A",
         focusDescription: "Chest",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+          },
+        ],
       },
     ]);
 
@@ -492,8 +521,14 @@ describe("requestCoachingAdvice", () => {
               {
                 exerciseName: "Cable Lateral Raise XYZ",
                 targetSets: 3,
-                targetReps: "12-15",
+                targetMetric: "reps",
+                targetRepsMin: 12,
+                targetRepsMax: 15,
                 primaryMuscle: "Side Delts",
+                equipmentType: "cable",
+                movementPattern: "isolation",
+                loadType: "external",
+                targetWeightKg: 10,
               },
             ],
           },
@@ -518,9 +553,10 @@ describe("requestCoachingAdvice", () => {
     if (completedRes.isOk() && completedRes.value.status === "completed") {
       expect(completedRes.value.advice.coachMessage).toBe("Recovered plan!");
     }
-    // Verify persistLearnedMuscleGroups persisted primaryMuscle from recovered response
-    const storedMuscles = localStorage.getItem("exerciseMuscleMap");
+    // Verify persistLearnedMuscleGroups persisted full ExerciseMetadata into exerciseMetadata-v2
+    const storedMuscles = localStorage.getItem("exerciseMetadata-v2");
     expect(storedMuscles).toContain("Side Delts");
+    expect(storedMuscles).toContain("cable");
 
     const notFoundRes = await recoverCoachingAdvice(clientRequestId, "token");
     expect(notFoundRes.isErr() && notFoundRes.error).toBe("not-found");
@@ -541,8 +577,15 @@ describe("requestCoachingAdvice", () => {
             {
               exerciseName: "Incline DB Press",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               primaryMuscle: "Chest",
+              equipmentType: "dumbbell",
+              movementPattern: "compound_push",
+              loadType: "external",
+              targetWeightKg: 50,
+              isPairedDumbbell: true,
             },
           ],
         },
@@ -580,7 +623,7 @@ describe("requestCoachingAdvice", () => {
     if (result.isOk()) {
       expect(result.value.advice.coachMessage).toBe("Focus on Progressive Overload 💪");
     }
-    expect(localStorage.getItem("exerciseMuscleMap")).toContain("Chest");
+    expect(localStorage.getItem("exerciseMetadata-v2")).toContain("Chest");
     expect(body.locked).toBe(false);
   });
 
@@ -668,7 +711,7 @@ describe("requestCoachingAdvice", () => {
       }),
     );
 
-    await vi.advanceTimersByTimeAsync(70_100);
+    await vi.advanceTimersByTimeAsync(85_100);
     const result = await pending;
 
     expect(result.isErr() && result.error).toBe("coaching-request-failed");
@@ -690,12 +733,18 @@ describe("requestCoachingAdvice", () => {
                 weekNumber: 1,
                 sessionLabel: "Metabolic",
                 focusDescription: "Conditioning",
+                sessionFocus: "cardio_mobility",
                 exercises: [
                   {
                     exerciseName: "Battle Ropes",
                     targetSets: 4,
+                    targetMetric: "duration",
                     targetDurationSeconds: 30,
                     isMetabolicProtocol: true,
+                    primaryMuscle: "Upper Back",
+                    movementPattern: "cardio",
+                    equipmentType: "other",
+                    loadType: "none",
                   },
                 ],
               },
@@ -973,7 +1022,7 @@ describe("requestCoachingAdvice", () => {
       },
     ];
     localStorage.setItem(
-      "ai-sessions-v1",
+      "ai-sessions-v2",
       JSON.stringify({
         "2026-11-28": [
           {
@@ -988,8 +1037,11 @@ describe("requestCoachingAdvice", () => {
                 {
                   exerciseName: "Bankdrücken",
                   targetSets: 3,
-                  targetReps: "6-10",
-                  targetWeight: "78kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
+                  loadType: "external",
+                  targetWeightKg: 78,
                   targetRpe: 8.5,
                 },
               ],
@@ -1015,7 +1067,12 @@ describe("requestCoachingAdvice", () => {
       prescribedWeightKg: 78,
       allowWeightIncrease: false,
       lastReps: [6, 5, 5],
-      adherence: { status: "missed_floor", prescribedWeightKg: 78, prescribedReps: "6-10" },
+      adherence: {
+        status: "missed_floor",
+        prescribedWeightKg: 78,
+        prescribedRepsMin: 6,
+        prescribedRepsMax: 10,
+      },
     });
     expect(dto.insights.e1rm["Seitheben mit Kurzhanteln"]?.progressionIncrementKg).toBe(4);
     expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
@@ -1049,7 +1106,8 @@ describe("requestCoachingAdvice", () => {
         exerciseLogs: logs,
         priorPrescriptions: {
           bankdrücken: {
-            targetReps: "x".repeat(60),
+            targetRepsMin: 6,
+            targetRepsMax: 10,
             targetWeightKg: 1500,
             targetRpe: 3,
           },
@@ -1066,7 +1124,8 @@ describe("requestCoachingAdvice", () => {
     expect(prog?.lastWeightKg).toBe(1000);
     expect(prog?.lastMaxRpe).toBe(10);
     expect(prog?.targetRpe).toBe(5);
-    expect(prog?.adherence.prescribedReps).toHaveLength(40);
+    expect(prog?.adherence.prescribedRepsMin).toBe(6);
+    expect(prog?.adherence.prescribedRepsMax).toBe(10);
     expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
   });
 
@@ -1099,7 +1158,7 @@ describe("requestCoachingAdvice", () => {
     ];
 
     localStorage.setItem(
-      "ai-sessions-v1",
+      "ai-sessions-v2",
       JSON.stringify({
         "2026-11-21": [
           {
@@ -1114,8 +1173,11 @@ describe("requestCoachingAdvice", () => {
                 {
                   exerciseName: "Bench Press",
                   targetSets: 3,
-                  targetReps: "6-10",
-                  targetWeight: "80kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
+                  loadType: "external",
+                  targetWeightKg: 80,
                   targetRpe: 8.5,
                 },
               ],
@@ -1135,8 +1197,11 @@ describe("requestCoachingAdvice", () => {
                 {
                   exerciseName: "Bench Press",
                   targetSets: 2,
-                  targetReps: "6-10",
-                  targetWeight: "60kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
+                  loadType: "external",
+                  targetWeightKg: 60,
                   targetRpe: 6.5,
                 },
               ],
@@ -1185,13 +1250,29 @@ describe("requestCoachingAdvice", () => {
         weekNumber: 1,
         sessionLabel: "Einheit 1",
         focusDescription: "Upper",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
       {
         weekNumber: 2,
         sessionLabel: "Einheit 2",
         focusDescription: "Lower",
-        exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Squat",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
     const activePhase = {
@@ -1265,7 +1346,8 @@ describe("requestCoachingAdvice", () => {
             exerciseName: "Weighted Plank",
             targetSets: 3,
             targetDurationSeconds: 60,
-            targetWeight: "15kg",
+            loadType: "external",
+            targetWeightKg: 15,
           },
         ],
       },
@@ -1437,19 +1519,35 @@ describe("requestCoachingAdvice", () => {
         weekNumber: 1,
         sessionLabel: "Push",
         focusDescription: "Chest",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
       {
         weekNumber: 1,
         sessionLabel: "Pull",
         focusDescription: "Back",
-        exercises: [{ exerciseName: "Barbell Row", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Barbell Row",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
 
     // Seed a late-night prescription from 23:30 on 2026-12-16 (same TrainingDay as 00:15 on 2026-12-17)
     localStorage.setItem(
-      "ai-sessions-v1",
+      "ai-sessions-v2",
       JSON.stringify({
         "2026-12-16": [
           {
@@ -1464,8 +1562,11 @@ describe("requestCoachingAdvice", () => {
                 {
                   exerciseName: "Bench Press",
                   targetSets: 3,
-                  targetReps: "8",
-                  targetWeight: "95kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 8,
+                  loadType: "external",
+                  targetWeightKg: 95,
                 },
               ],
             }),
@@ -1539,7 +1640,137 @@ describe("requestCoachingAdvice", () => {
       expect(offPlanDto.activePlan?.nextUncompletedSessionKey).toBeUndefined();
       expect(() => coachActionRequestDtoSchema.parse(offPlanDto)).not.toThrow();
     } finally {
-      localStorage.removeItem("ai-sessions-v1");
+      localStorage.removeItem("ai-sessions-v2");
     }
+  });
+
+  it("forwards normalized musclePriorities and muscle isTrendOverridden in buildCoachActionRequestDto", () => {
+    const baseInsights = createBaseRequest().insights;
+    const dto = buildCoachActionRequestDto(
+      createBaseRequest({
+        userProfile: {
+          workoutDaysPerWeek: 3,
+          workoutDurationMinutes: 45,
+          musclePriorities: {
+            Chest: "focus",
+            Lats: "focus",
+            Quads: "maintain",
+            Hamstrings: "maintain",
+          },
+        },
+        insights: {
+          ...baseInsights,
+          muscleGroups: {
+            Chest: {
+              sets: 7.9,
+              directSets: 7.9,
+              isoWeekSets: 6,
+              isoWeekDirectSets: 6,
+              landmark: "at_MEV",
+              resolvedLandmarks: { mv: 4, mev: 8, mavLow: 12, mavHigh: 18, mrv: 22 },
+              isTrendOverridden: true,
+              frequencyPerWeek: 2,
+              hoursSinceLastTrained: 48,
+              recoveryHours: 48,
+              recoveryReady: true,
+              trendStatus: "improving",
+              volumeTrend: "flat",
+            },
+          },
+        },
+      }),
+    );
+
+    expect(dto.userProfile.musclePriorities).toEqual({
+      Chest: "focus",
+      Lats: "focus",
+      Quads: "maintain",
+      Hamstrings: "maintain",
+    });
+    expect(dto.insights.muscleGroups.Chest?.isTrendOverridden).toBe(true);
+    expect(() => coachActionRequestDtoSchema.parse(dto)).not.toThrow();
+  });
+
+  it("forwards latest unapplied pending PlanProposal as pendingProposal in execution DTO and omits once applied or in planning mode", () => {
+    const draftPlan = {
+      cycleWeeks: 2,
+      sessions: [
+        {
+          weekNumber: 1,
+          sessionLabel: "Tag 1 — Brust",
+          focusDescription: "Brust Fokus",
+          sessionFocus: "upper" as const,
+          exercises: [
+            {
+              exerciseName: "Schrägbankdrücken Kurzhanteln",
+              targetSets: 4,
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
+              restSeconds: 75,
+              supersetId: "A",
+              primaryMuscle: "Chest",
+              movementPattern: "compound_push" as const,
+              equipmentType: "dumbbell" as const,
+              loadType: "external" as const,
+              targetWeightKg: 64,
+            },
+          ],
+        },
+      ],
+    };
+
+    const existingActivePlan = TrainingPlan.create("2026-11-01T08:00:00.000Z", 2, [
+      {
+        weekNumber: 1,
+        sessionLabel: "Old Push",
+        focusDescription: "Chest",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3, primaryMuscle: "Chest" }],
+      },
+    ]);
+
+    const pendingDto = buildCoachActionRequestDto(
+      createBaseRequest({
+        mode: "execution",
+        activePlan: existingActivePlan,
+        question: "Mach daraus bitte 3 Sätze statt 4",
+        previousMessages: [
+          {
+            id: "c-prop",
+            role: "coach",
+            content: JSON.stringify({ coachMessage: "Entwurf", trainingPlan: draftPlan }),
+            timestamp: "2026-11-15T10:00:00.000Z",
+            sessionId: "2026-11-15",
+            logsCount: 0,
+          },
+        ],
+      }),
+    );
+    expect(pendingDto.pendingProposal?.sessions[0]?.sessionLabel).toBe("Tag 1 — Brust");
+    expect(pendingDto.pendingProposal?.sessions[0]?.exercises[0]?.movementPattern).toBe(
+      "compound_push",
+    );
+    expect(() => coachActionRequestDtoSchema.parse(pendingDto)).not.toThrow();
+
+    // Once applied, pendingProposal is omitted
+    const appliedDto = buildCoachActionRequestDto(
+      createBaseRequest({
+        mode: "execution",
+        activePlan: existingActivePlan,
+        question: "Wie schwer heute?",
+        previousMessages: [
+          {
+            id: "c-prop",
+            role: "coach",
+            content: JSON.stringify({ coachMessage: "Entwurf", trainingPlan: draftPlan }),
+            timestamp: "2026-11-15T10:00:00.000Z",
+            sessionId: "2026-11-15",
+            logsCount: 0,
+            planProposalAppliedAt: "2026-11-15T10:02:00.000Z",
+          },
+        ],
+      }),
+    );
+    expect(appliedDto.pendingProposal).toBeUndefined();
   });
 });

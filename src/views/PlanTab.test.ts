@@ -9,7 +9,15 @@ const samplePlan = TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
     weekNumber: 1,
     sessionLabel: "Upper A",
     focusDescription: "Push & Pull",
-    exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
+    exercises: [
+      {
+        exerciseName: "Bench Press",
+        targetSets: 3,
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 10,
+      },
+    ],
   },
 ]);
 
@@ -71,6 +79,47 @@ const mockPlanVm = {
       };
     }),
   ),
+  sessionEstimatedMinutesById: computed<Record<string, number>>(() => {
+    const map: Record<string, number> = {};
+    for (const s of activePlanRef.value?.sessions ?? []) {
+      map[s.id] = 42;
+    }
+    return map;
+  }),
+  weeklyVolumeSummary: computed(() =>
+    activePlanRef.value
+      ? {
+          cycleWeeks: activePlanRef.value.cycleWeeks,
+          sessionsPerWeek: 1,
+          minSessionMinutes: 42,
+          maxSessionMinutes: 42,
+          week1Sessions: [],
+          weeklyVolumePreview: [
+            {
+              muscle: "Chest" as const,
+              directSets: 12,
+              effectiveSets: 12,
+              priority: "focus" as const,
+            },
+          ],
+          allWeeklyMuscles: [
+            {
+              muscle: "Chest" as const,
+              directSets: 12,
+              effectiveSets: 12,
+              priority: "focus" as const,
+            },
+            {
+              muscle: "Quads" as const,
+              directSets: 3,
+              effectiveSets: 3,
+              priority: "maintain" as const,
+            },
+          ],
+          totalWeeklyDirectSets: 15,
+        }
+      : null,
+  ),
   activeSessionIndex: activeSessionIndexRef,
   isSwappedSession: mockIsSwappedSession,
   isOffPlanMode: mockIsOffPlanMode,
@@ -113,7 +162,8 @@ vi.mock("@/modules/aiCoach/presentation", () => ({
     });
     return mockPlanVm;
   },
-  shouldShowWeekBadge: () => true,
+  priorityBadgeVariant: (priority: "focus" | "maintain" | "normal") =>
+    priority === "focus" ? "info" : priority === "maintain" ? "warning" : "surface",
   WorkoutExerciseList: defineComponent({ template: '<div data-testid="exercise-list" />' }),
 }));
 
@@ -319,19 +369,43 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
         weekNumber: 1,
         sessionLabel: "Einheit 3",
         focusDescription: "Pre-deload",
-        exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Squat",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
       {
         weekNumber: 2,
         sessionLabel: "Einheit 4",
         focusDescription: "Deload done",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
       {
         weekNumber: 2,
         sessionLabel: "Einheit 5",
         focusDescription: "Up next",
-        exercises: [{ exerciseName: "RDL", targetSets: 2, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "RDL",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
     mockPlanVm.activeSessionIndex.value = 2;
@@ -372,7 +446,15 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
         weekNumber: 1,
         sessionLabel: "Einheit 1",
         focusDescription: "Push",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
     mockPlanVm.activeSessionIndex.value = 0;
@@ -411,13 +493,29 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
         weekNumber: 1,
         sessionLabel: "Einheit 1",
         focusDescription: "Push",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
       {
         weekNumber: 1,
         sessionLabel: "Einheit 2",
         focusDescription: "Pull",
-        exercises: [{ exerciseName: "Row", targetSets: 2, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Row",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
     mockPlanVm.activeSessionIndex.value = 1;
@@ -455,7 +553,15 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
         weekNumber: 1,
         sessionLabel: "Einheit 1",
         focusDescription: "Push",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
     mockPlanVm.activeSessionIndex.value = 0;
@@ -491,19 +597,43 @@ describe("auto-scroll to next workout", () => {
       weekNumber: 1,
       sessionLabel: "Upper A",
       focusDescription: "Push & Pull",
-      exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
+      exercises: [
+        {
+          exerciseName: "Bench Press",
+          targetSets: 3,
+          targetMetric: "reps",
+          targetRepsMin: 8,
+          targetRepsMax: 10,
+        },
+      ],
     },
     {
       weekNumber: 1,
       sessionLabel: "Lower A",
       focusDescription: "Squat & Hinge",
-      exercises: [{ exerciseName: "Back Squat", targetSets: 3, targetReps: "6-8" }],
+      exercises: [
+        {
+          exerciseName: "Back Squat",
+          targetSets: 3,
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 8,
+        },
+      ],
     },
     {
       weekNumber: 1,
       sessionLabel: "Upper B",
       focusDescription: "Overhead & Row",
-      exercises: [{ exerciseName: "Overhead Press", targetSets: 3, targetReps: "8-10" }],
+      exercises: [
+        {
+          exerciseName: "Overhead Press",
+          targetSets: 3,
+          targetMetric: "reps",
+          targetRepsMin: 8,
+          targetRepsMax: 10,
+        },
+      ],
     },
   ]);
 
@@ -717,7 +847,15 @@ describe("auto-scroll to next workout", () => {
           weekNumber: 2,
           sessionLabel: "Lower B",
           focusDescription: "Deadlift & Lunge",
-          exercises: [{ exerciseName: "Romanian Deadlift", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Romanian Deadlift",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ]);
       await nextTick();
@@ -993,6 +1131,35 @@ describe("auto-scroll to next workout", () => {
       isPlanSessionCompletedMock.mockReset();
       activePlanRef.value = initialPlan;
       activeSessionIndexRef.value = initialActiveIdx;
+      mounted.unmount();
+    }
+  });
+
+  it("renders session duration badges and a default-collapsed weekly volume summary that expands on tap", async () => {
+    setLocale("en");
+    const mounted = mountPlanTab();
+    try {
+      await nextTick();
+      const durationBadge = mounted.host.querySelector(
+        '[data-testid="plan-session-duration-badge"]',
+      );
+      expect(durationBadge?.textContent).toContain("~42 min");
+
+      // Default-collapsed: toggle row is visible, detailed muscle badges are hidden
+      const toggleBtn = mounted.host.querySelector<HTMLButtonElement>(
+        '[data-testid="plan-weekly-volume-toggle"]',
+      );
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn?.textContent).toContain("Weekly Volume · 15 sets");
+      expect(mounted.host.querySelector('[data-testid="plan-weekly-volume-details"]')).toBeNull();
+
+      toggleBtn?.click();
+      await nextTick();
+      const details = mounted.host.querySelector('[data-testid="plan-weekly-volume-details"]');
+      expect(details).not.toBeNull();
+      expect(details?.textContent).toContain("Chest");
+      expect(details?.textContent).toContain("12 direct · 12 eff.");
+    } finally {
       mounted.unmount();
     }
   });

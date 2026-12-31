@@ -8,7 +8,12 @@ describe("resolveSessionRecoveryStatus", () => {
         { exerciseName: "Barbell Row", targetSets: 4, primaryMuscle: "Upper Back" },
         { exerciseName: "Lat Pulldown", targetSets: 4, primaryMuscle: "Lats" },
         { exerciseName: "Push-Up", targetSets: 1, primaryMuscle: "Chest" }, // 1/9 = 11% < 25%
-        { exerciseName: "Treadmill Run", targetSets: 4, targetDurationSeconds: 600 },
+        {
+          exerciseName: "Treadmill Run",
+          targetSets: 4,
+          movementPattern: "cardio",
+          loadType: "none",
+        },
       ],
       {
         Chest: { recoveryReady: false, landmark: "MAV" },

@@ -18,6 +18,7 @@ export type VolumeLandmark =
   "detraining" | "below_MEV" | "at_MEV" | "at_MAV" | "approaching_MRV" | "above_MRV";
 
 export interface VolumeLandmarks {
+  mv: number;
   mev: number;
   mavLow: number;
   mavHigh: number;
@@ -97,18 +98,18 @@ export interface MuscleGroupInsight {
  *   (direct sets + weighted secondary contributions), not strict direct-only sets.
  */
 export const VOLUME_LANDMARKS: Record<MuscleGroup, VolumeLandmarks> = {
-  Chest: { mev: 8, mavLow: 12, mavHigh: 18, mrv: 22 },
-  Lats: { mev: 8, mavLow: 14, mavHigh: 20, mrv: 25 },
-  "Upper Back": { mev: 8, mavLow: 14, mavHigh: 20, mrv: 25 },
-  Quads: { mev: 6, mavLow: 12, mavHigh: 18, mrv: 20 },
-  Hamstrings: { mev: 6, mavLow: 10, mavHigh: 16, mrv: 20 },
-  "Front Delts": { mev: 6, mavLow: 12, mavHigh: 20, mrv: 24 },
-  "Side Delts": { mev: 8, mavLow: 16, mavHigh: 22, mrv: 26 },
-  Biceps: { mev: 4, mavLow: 8, mavHigh: 18, mrv: 24 },
-  Triceps: { mev: 4, mavLow: 8, mavHigh: 16, mrv: 20 },
-  Abs: { mev: 2, mavLow: 8, mavHigh: 16, mrv: 22 },
-  Calves: { mev: 6, mavLow: 10, mavHigh: 18, mrv: 22 },
-  Glutes: { mev: 6, mavLow: 8, mavHigh: 16, mrv: 20 },
+  Chest: { mv: 4, mev: 8, mavLow: 12, mavHigh: 18, mrv: 22 },
+  Lats: { mv: 4, mev: 8, mavLow: 14, mavHigh: 20, mrv: 25 },
+  "Upper Back": { mv: 4, mev: 8, mavLow: 14, mavHigh: 20, mrv: 25 },
+  Quads: { mv: 3, mev: 6, mavLow: 12, mavHigh: 18, mrv: 20 },
+  Hamstrings: { mv: 3, mev: 6, mavLow: 10, mavHigh: 16, mrv: 20 },
+  "Front Delts": { mv: 2, mev: 4, mavLow: 8, mavHigh: 16, mrv: 20 },
+  "Side Delts": { mv: 4, mev: 8, mavLow: 16, mavHigh: 22, mrv: 26 },
+  Biceps: { mv: 2, mev: 4, mavLow: 8, mavHigh: 18, mrv: 24 },
+  Triceps: { mv: 2, mev: 4, mavLow: 8, mavHigh: 16, mrv: 20 },
+  Abs: { mv: 2, mev: 2, mavLow: 8, mavHigh: 16, mrv: 22 },
+  Calves: { mv: 3, mev: 6, mavLow: 10, mavHigh: 18, mrv: 22 },
+  Glutes: { mv: 3, mev: 6, mavLow: 8, mavHigh: 16, mrv: 20 },
 };
 
 /**
@@ -208,7 +209,7 @@ export function resolveVolumeLandmarks(
   const mavHigh = Math.round(Math.min(blendedMavHigh, maxAllowedMavHigh) * 10) / 10;
   const mavLow = Math.min(base.mavLow, mavHigh);
 
-  return { mev: base.mev, mavLow, mavHigh, mrv };
+  return { mv: base.mv, mev: base.mev, mavLow, mavHigh, mrv };
 }
 
 /**
@@ -216,7 +217,7 @@ export function resolveVolumeLandmarks(
  * (without empirical e1RM trend overrides).
  */
 export function classifyStaticLandmark(sets: number, landmarks: VolumeLandmarks): VolumeLandmark {
-  if (sets < landmarks.mev / 2) return "detraining";
+  if (sets <= 0 || sets < landmarks.mv) return "detraining";
   if (sets >= landmarks.mrv) return "above_MRV";
   if (sets >= landmarks.mavHigh) return "approaching_MRV";
   if (sets >= landmarks.mavLow) return "at_MAV";
@@ -229,11 +230,11 @@ function classifyLandmarkWithResolved(
   landmarks: VolumeLandmarks,
   trendStatus?: "improving" | "plateau" | "dropping" | "stable",
 ): VolumeLandmark {
-  const { mev, mavLow, mavHigh } = landmarks;
+  const { mv, mev, mavLow, mavHigh } = landmarks;
 
-  // Absolute floor: If you are doing basically zero volume, you are detraining,
+  // Absolute floor: If you are doing basically zero volume (below maintenance), you are detraining,
   // regardless of what a lagging 1RM trend says.
-  if (sets < mev / 2) {
+  if (sets <= 0 || sets < mv) {
     return "detraining";
   }
 
@@ -563,9 +564,10 @@ function computeWeeklyVolume(
 
       // Adaptive Recovery Calculation uses ONLY real logged exposure, never imputed deload values.
       if (realDailySets > 0) {
-        const mev = VOLUME_LANDMARKS[mg].mev;
+        const { mev, mavLow } = VOLUME_LANDMARKS[mg];
+        const recoveryScaleRef = mev > 0 ? mev : Math.max(1, mavLow / 2);
         const baseHours = RECOVERY_HOURS[mg];
-        const ratio = Math.min(realDailySets / mev, 1.25);
+        const ratio = Math.min(realDailySets / recoveryScaleRef, 1.25);
         const adaptiveHours = baseHours * ratio;
 
         const sessionDate = dayBucket?.muscleLastTrained.get(mg);

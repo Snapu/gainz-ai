@@ -64,6 +64,30 @@ export const useCoachChatStore = defineStore("coachChat", () => {
     messageRepository.saveMessages(currentSessionId.value, messages.value);
   }
 
+  function markPlanProposalApplied(messageId: string, appliedAtIso: string) {
+    let changed = false;
+    messages.value = messages.value.map((msg) => {
+      if (msg.id !== messageId) return msg;
+      changed = true;
+      return { ...msg, planProposalAppliedAt: appliedAtIso };
+    });
+    if (changed) {
+      messageRepository.saveMessages(currentSessionId.value, messages.value);
+    }
+  }
+
+  function markDeloadProposalAccepted(messageId: string, acceptedAtIso: string) {
+    let changed = false;
+    messages.value = messages.value.map((msg) => {
+      if (msg.id !== messageId) return msg;
+      changed = true;
+      return { ...msg, deloadProposalAcceptedAt: acceptedAtIso };
+    });
+    if (changed) {
+      messageRepository.saveMessages(currentSessionId.value, messages.value);
+    }
+  }
+
   function removeMessage(messageId: string) {
     messages.value = messages.value.filter((msg) => msg.id !== messageId);
     messageRepository.saveMessages(currentSessionId.value, messages.value);
@@ -123,6 +147,8 @@ export const useCoachChatStore = defineStore("coachChat", () => {
     currentSessionId,
     addMessage,
     updateMessageContent,
+    markPlanProposalApplied,
+    markDeloadProposalAccepted,
     removeMessage,
     clearMessages,
     resetAllSessions,

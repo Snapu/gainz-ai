@@ -5,7 +5,7 @@ import {
   trainingDayStartMs,
 } from "@/modules/sharedKernel/domain";
 import {
-  isPureCardioOrTimedExercise,
+  isCardioOrMobilityExercise,
   type MuscleActivation,
   normalizeExerciseName,
   projectDeloadWorkout,
@@ -366,7 +366,7 @@ function evaluateCappedWorkingSetCompletion(
     return { isSatisfied: false, latestMatchingLogMs: -Infinity };
   }
 
-  const resistance = workout.filter((ex) => !isPureCardioOrTimedExercise(ex));
+  const resistance = workout.filter((ex) => !isCardioOrMobilityExercise(ex));
   const scoringExercises = resistance.length > 0 ? resistance : workout;
 
   const plannedSetsByExercise = new Map<string, number>();

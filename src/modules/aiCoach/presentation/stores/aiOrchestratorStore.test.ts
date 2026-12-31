@@ -5,7 +5,7 @@ import { nextTick, ref } from "vue";
 import { TrainingPlan } from "@/modules/aiCoach/domain";
 import { LocalStorageMessageRepository } from "@/modules/aiCoach/infrastructure";
 import { useBillingStore } from "@/modules/billing/presentation";
-import { isoDateString } from "@/modules/sharedKernel/domain";
+import { isoDateString, trainingDayIso } from "@/modules/sharedKernel/domain";
 
 const { sentryCaptureMessageMock, sentryCaptureExceptionMock } = vi.hoisted(() => ({
   sentryCaptureMessageMock: vi.fn(),
@@ -247,6 +247,19 @@ vi.mock("@/modules/deload/presentation", () => {
           },
         };
       },
+      get history() {
+        return mockDeloadActive.value
+          ? [
+              {
+                startedAt: new Date(Date.now() - 86_400_000).toISOString(),
+                endsAt: new Date(Date.now() + 6 * 86_400_000).toISOString(),
+                status: "active" as const,
+                fatigueRiskScore: 3,
+                triggeredBy: ["manual" as const],
+              },
+            ]
+          : [];
+      },
       isTimestampInActiveDeload,
       getTimestampStaleReason,
       filterLogsForCurrentPhase,
@@ -284,6 +297,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     mockExerciseLogs.value = [];
     mockIsLogsLoading.value = false;
     mockIsLogsRefreshing.value = false;
+    mockLearnedMap.value = {};
+    mockDeloadActive.value = false;
+    mockDeloadStatusOverride.value = null;
+    mockDeloadLoading.value = false;
+    mockShowPostDeloadTransition.value = false;
+    mockDeloadExcludeRanges.value = [];
+    mockDeloadClosedWindows.value = [];
+    mockDeloadActiveRange.value = null;
+    mockLastCompletedPhase.value = null;
     mockAccessToken.value = null;
     mockIdToken.value = null;
     mockRefreshToken.value = null;
@@ -322,7 +344,9 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           {
             exerciseName: "Bench Press",
             targetSets: 2,
-            targetReps: "8-10",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
             restSeconds: 120,
           },
         ],
@@ -335,7 +359,9 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           {
             exerciseName: "Barbell Row",
             targetSets: 2,
-            targetReps: "8-10",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
             restSeconds: 120,
           },
         ],
@@ -449,13 +475,29 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           weekNumber: 1,
           sessionLabel: "Einheit A",
           focusDescription: "Chest",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
         {
           weekNumber: 1,
           sessionLabel: "Einheit C",
           focusDescription: "Back",
-          exercises: [{ exerciseName: "Barbell Row", targetSets: 2, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Barbell Row",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ]);
 
@@ -474,7 +516,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         okAsync({
           advice: {
             coachMessage: "Ready for Einheit C",
-            recommendedWorkout: [{ exerciseName: "Barbell Row", targetSets: 2, targetReps: "8" }],
+            recommendedWorkout: [
+              {
+                exerciseName: "Barbell Row",
+                targetSets: 2,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+              },
+            ],
           },
           requestPayload: "# session\n...",
         }),
@@ -535,13 +585,29 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           weekNumber: 1,
           sessionLabel: "Einheit A",
           focusDescription: "Chest",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
         {
           weekNumber: 1,
           sessionLabel: "Einheit C",
           focusDescription: "Back",
-          exercises: [{ exerciseName: "Barbell Row", targetSets: 2, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Barbell Row",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ]);
 
@@ -572,7 +638,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         role: "coach",
         content: JSON.stringify({
           coachMessage: "Stale Einheit A workout",
-          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+          recommendedWorkout: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         }),
         timestamp: "2026-10-28T08:00:05.000Z",
         sessionId: "2026-10-28",
@@ -619,25 +693,61 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           weekNumber: 1,
           sessionLabel: "Einheit A",
           focusDescription: "Chest",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+          sessionFocus: "upper",
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              primaryMuscle: "Chest",
+              movementPattern: "compound_push",
+              equipmentType: "barbell",
+              loadType: "external",
+              targetWeightKg: 80,
+            },
+          ],
         },
         {
           weekNumber: 1,
           sessionLabel: "Einheit C",
           focusDescription: "Back",
-          exercises: [{ exerciseName: "Barbell Row", targetSets: 2, targetReps: "8" }],
+          sessionFocus: "upper",
+          exercises: [
+            {
+              exerciseName: "Barbell Row",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              primaryMuscle: "Upper Back",
+              movementPattern: "compound_pull",
+              equipmentType: "barbell",
+              loadType: "external",
+              targetWeightKg: 70,
+            },
+          ],
         },
       ]);
 
       // Seed localStorage with the plan, but with EMPTY completedSessions
-      localStorage.setItem("training-plan-v1", JSON.stringify(plan));
+      localStorage.setItem("training-plan-v3", JSON.stringify(plan));
       localStorage.setItem("training-plan-completed-v1", JSON.stringify([]));
 
       mockAsk.mockReturnValue(
         okAsync({
           advice: {
             coachMessage: "Focus on Einheit A debrief",
-            recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+            recommendedWorkout: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 2,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+              },
+            ],
           },
           requestPayload: "# session\n...",
         }),
@@ -674,7 +784,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           weekNumber: 1,
           sessionLabel: "Einheit A",
           focusDescription: "Chest",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ]);
       const planStore = useTrainingPlanStore();
@@ -1105,6 +1223,39 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     expect(mockClassifyExercises.mock.calls[1]?.[1]).toBe("fresh-access-token");
   });
 
+  it("delegates all > 25 unclassified exercises to classifyExerciseNames and persists returned classifications", async () => {
+    mockRefreshToken.value = "valid-refresh-token";
+    mockEnsureValidIdToken = vi.fn().mockReturnValue(okAsync("valid-id-token"));
+    mockExerciseLogs.value = Array.from({ length: 30 }, (_, i) => ({
+      id: `log-${i}`,
+      exerciseName: `Custom Unclassified Lift ${i + 1}`,
+      weight: 20,
+      reps: 10,
+      loggedAt: new Date("2026-11-13T10:00:00Z"),
+    }));
+
+    mockClassifyExercises.mockReturnValueOnce(
+      okAsync({
+        classifications: [
+          {
+            exerciseName: "Custom Unclassified Lift 1",
+            primaryMuscle: "Chest",
+            equipmentType: "dumbbell",
+            movementPattern: "compound_push",
+            isPairedDumbbell: true,
+            confidence: 0.95,
+          },
+        ],
+      }),
+    );
+
+    const orchestrator = useAiOrchestratorStore();
+    await orchestrator.classifyExercisesIfNeeded("valid-id-token");
+
+    expect(mockClassifyExercises).toHaveBeenCalledTimes(1);
+    expect(mockClassifyExercises.mock.calls[0]?.[0]).toHaveLength(30);
+  });
+
   it("acquires wake lock while loading, releases on completion, and silently degrades on iOS NotAllowedError", async () => {
     const releaseMock = vi.fn().mockResolvedValue(undefined);
     const requestWakeLockMock = vi
@@ -1185,7 +1336,6 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
             status: "completed" as const,
             advice: {
               coachMessage: "Recovered mesocycle!",
-              startDeload: true,
               trainingPlan: {
                 cycleWeeks: 2,
                 sessions: [
@@ -1193,7 +1343,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
                     weekNumber: 1,
                     sessionLabel: "Push A",
                     focusDescription: "Chest",
-                    exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
+                    exercises: [
+                      {
+                        exerciseName: "Bench Press",
+                        targetSets: 3,
+                        targetMetric: "reps",
+                        targetRepsMin: 8,
+                        targetRepsMax: 10,
+                      },
+                    ],
                   },
                 ],
               },
@@ -1216,7 +1374,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       await flushMicrotasks();
 
       // Verify minimal metadata persisted (no profile/logs/health fields)
-      const rawPending = localStorage.getItem("ai-coach:pending-request");
+      const rawPending = localStorage.getItem("ai-coach:pending-request-v2");
       expect(rawPending).not.toBeNull();
       const parsedPending = JSON.parse(rawPending ?? "{}") as Record<string, unknown>;
       expect(Object.keys(parsedPending).sort()).toEqual([
@@ -1236,7 +1394,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       await flushMicrotasks();
 
       // Pending request remains preserved for recovery while hidden
-      expect(localStorage.getItem("ai-coach:pending-request")).not.toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).not.toBeNull();
 
       // Simulate user unlocking phone -> visibility resumes
       currentVisibility = "visible";
@@ -1250,7 +1408,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
 
       expect(result.isOk()).toBe(true);
       expect(mockRecover).toHaveBeenCalledTimes(2);
-      expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
       expect(chatStore.isLoading).toBe(false);
       expect(
         chatStore.messages.some(
@@ -1259,7 +1417,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       ).toBe(true);
       expect(planStore.activePlan?.sessions).toHaveLength(1);
       expect(mockRefreshMuscleMap).toHaveBeenCalled();
-      expect(mockStartDeload).toHaveBeenCalled();
+      expect(mockStartDeload).not.toHaveBeenCalled();
     } finally {
       if (originalVisibility) {
         Object.defineProperty(document, "visibilityState", originalVisibility);
@@ -1270,7 +1428,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
 
   it("clears pendingCoachRequest and removes user placeholder when server recovery returns failed (502)", async () => {
     localStorage.setItem(
-      "ai-coach:pending-request",
+      "ai-coach:pending-request-v2",
       JSON.stringify({
         clientRequestId: "11111111-1111-4111-8111-111111111111",
         userMessageId: "orphan-user-msg",
@@ -1298,7 +1456,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       await Promise.resolve();
     }
 
-    expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+    expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
     expect(chatStore.messages.some((m) => m.id === "orphan-user-msg")).toBe(false);
     expect(chatStore.messages.some((m) => m.role === "coach")).toBe(false);
     expect(chatStore.isLoading).toBe(false);
@@ -1310,7 +1468,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       vi.setSystemTime(new Date("2026-11-15T12:00:00.000Z"));
       // 1. Expired (>30 minutes) entry is wiped on initialize without calling recover
       localStorage.setItem(
-        "ai-coach:pending-request",
+        "ai-coach:pending-request-v2",
         JSON.stringify({
           clientRequestId: "11111111-1111-4111-8111-111111111111",
           userMessageId: "expired-msg",
@@ -1327,7 +1485,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       }
 
       expect(mockRecover).not.toHaveBeenCalled();
-      expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
 
       // 2. Active entry is cleared immediately when authStore.isLoggedIn turns false
       mockAsk.mockReturnValueOnce(new ResultAsync(new Promise<never>(() => {})));
@@ -1336,11 +1494,11 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         await Promise.resolve();
       }
       await nextTick();
-      expect(localStorage.getItem("ai-coach:pending-request")).not.toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).not.toBeNull();
 
       mockIsLoggedIn.value = false;
       await nextTick();
-      expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -1348,7 +1506,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
 
   it("clears pendingCoachRequest on logged-out initialize and resets pendingEnsureSessionAdvice", async () => {
     localStorage.setItem(
-      "ai-coach:pending-request",
+      "ai-coach:pending-request-v2",
       JSON.stringify({
         clientRequestId: "11111111-1111-4111-8111-111111111111",
         userMessageId: "pre-init-msg",
@@ -1362,7 +1520,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     orchestrator.ensureSessionAdvice();
     orchestrator.initialize();
     for (let i = 0; i < 5; i++) await Promise.resolve();
-    expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+    expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
 
     // Verify pendingEnsureSessionAdvice was cleared (re-logging in synchronously won't spuriously ask)
     mockIsLoggedIn.value = true;
@@ -1374,7 +1532,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
   it("terminates recovery immediately on non-retryable errors and fails fast on offline or consecutive transport failures", async () => {
     // 1. Non-retryable recovery errors stop polling immediately (1 call, not 35)
     localStorage.setItem(
-      "ai-coach:pending-request",
+      "ai-coach:pending-request-v2",
       JSON.stringify({
         clientRequestId: "22222222-2222-4222-8222-222222222222",
         userMessageId: "term-err-msg",
@@ -1388,7 +1546,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     orchestrator.initialize();
     for (let i = 0; i < 15; i++) await Promise.resolve();
     expect(mockRecover).toHaveBeenCalledTimes(1);
-    expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+    expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
 
     // 2. Consecutive transport errors pause polling fast (2 calls, not 35) while keeping pendingCoachRequest intact
     vi.useFakeTimers();
@@ -1403,20 +1561,20 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const res = await reqPromise;
       expect(res.isErr()).toBe(true);
       expect(mockRecover).toHaveBeenCalledTimes(2);
-      expect(localStorage.getItem("ai-coach:pending-request")).not.toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).not.toBeNull();
 
       // 3. Offline skips polling immediately without forfeiting pendingCoachRequest, then recovers once back online
       const hadOwnOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
       let isOnline = false;
       Object.defineProperty(navigator, "onLine", { get: () => isOnline, configurable: true });
       try {
-        localStorage.removeItem("ai-coach:pending-request");
+        localStorage.removeItem("ai-coach:pending-request-v2");
         mockRecover.mockClear();
         mockAsk.mockReturnValueOnce(errAsync("coaching-request-failed" as const));
         const offlineRes = await orchestrator.requestAdvice("While offline");
         expect(offlineRes.isErr()).toBe(true);
         expect(mockRecover).not.toHaveBeenCalled();
-        expect(localStorage.getItem("ai-coach:pending-request")).not.toBeNull();
+        expect(localStorage.getItem("ai-coach:pending-request-v2")).not.toBeNull();
 
         isOnline = true;
         mockRecover.mockReturnValueOnce(
@@ -1428,7 +1586,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         window.dispatchEvent(new Event("online"));
         for (let i = 0; i < 15; i++) await Promise.resolve();
         expect(mockRecover).toHaveBeenCalledTimes(1);
-        expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+        expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
         expect(
           useCoachChatStore().messages.some(
             (m) => m.role === "coach" && m.content.includes("Recovered once back online!"),
@@ -1465,7 +1623,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           ),
       );
       localStorage.setItem(
-        "ai-coach:pending-request",
+        "ai-coach:pending-request-v2",
         JSON.stringify({
           clientRequestId: "33333333-3333-4333-8333-333333333333",
           userMessageId: "stale-pending",
@@ -1534,7 +1692,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     const serverErrRes = await orchestrator.requestAdvice("Check form");
     expect(serverErrRes.isErr() && serverErrRes._unsafeUnwrapErr()).toBe("coaching-request-failed");
     expect(mockRecover).not.toHaveBeenCalled();
-    expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+    expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
 
     // 2. Brief lock/unlock during a live slow request does NOT race recoverPendingRequest
     const originalVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
@@ -1605,7 +1763,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
   it("removes orphan user message when initializing while logged out", async () => {
     mockIsLoggedIn.value = false;
     localStorage.setItem(
-      "ai-coach:pending-request",
+      "ai-coach:pending-request-v2",
       JSON.stringify({
         clientRequestId: "11111111-1111-4111-8111-111111111111",
         userMessageId: "orphan-logged-out-msg",
@@ -1629,7 +1787,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     orchestrator.initialize();
     for (let i = 0; i < 15; i++) await Promise.resolve();
 
-    expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+    expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
     expect(chatStore.messages.some((m) => m.id === "orphan-logged-out-msg")).toBe(false);
   });
 
@@ -1656,7 +1814,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
 
       // 2. Transient poll failure retries cleanly & planning recovery deduplicates generateNewPlan()
       localStorage.setItem(
-        "ai-coach:pending-request",
+        "ai-coach:pending-request-v2",
         JSON.stringify({
           clientRequestId: "11111111-1111-4111-8111-111111111111",
           userMessageId: "planning-user-msg",
@@ -1687,13 +1845,13 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       const dupPlanRes = await coldStartOrchestrator.generateNewPlan();
       expect(dupPlanRes.isOk()).toBe(true);
       expect(mockAsk).toHaveBeenCalledTimes(1);
-      expect(localStorage.getItem("ai-coach:pending-request")).not.toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).not.toBeNull();
 
       await vi.advanceTimersByTimeAsync(2000);
       for (let i = 0; i < 15; i++) await Promise.resolve();
 
       expect(mockRecover).toHaveBeenCalledTimes(2);
-      expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
       const chatStore = useCoachChatStore();
       expect(
         chatStore.messages.some(
@@ -1708,7 +1866,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
   it("defers ensureSessionAdvice during pending cold-start recovery", async () => {
     const originalId = "11111111-1111-4111-8111-111111111111";
     localStorage.setItem(
-      "ai-coach:pending-request",
+      "ai-coach:pending-request-v2",
       JSON.stringify({
         clientRequestId: originalId,
         userMessageId: "cold-start-user-msg",
@@ -1729,7 +1887,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
                 weekNumber: 1,
                 sessionLabel: "Upper A",
                 focusDescription: "Chest",
-                exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
+                exercises: [
+                  {
+                    exerciseName: "Bench Press",
+                    targetSets: 3,
+                    targetMetric: "reps",
+                    targetRepsMin: 8,
+                    targetRepsMax: 10,
+                  },
+                ],
               },
             ],
           },
@@ -1751,7 +1917,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     vi.useFakeTimers();
     try {
       localStorage.setItem(
-        "ai-coach:pending-request",
+        "ai-coach:pending-request-v2",
         JSON.stringify({
           clientRequestId: "11111111-1111-4111-8111-111111111111",
           userMessageId: "exhausted-user-msg",
@@ -1781,7 +1947,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
 
       expect(mockRecover).toHaveBeenCalledTimes(35);
       expect(vi.getTimerCount()).toBe(baselineTimers);
-      expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
       expect(chatStore.messages.some((m) => m.id === "exhausted-user-msg")).toBe(false);
       expect(chatStore.isLoading).toBe(false);
     } finally {
@@ -1796,7 +1962,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     let completePromiseResolve!: (val: {
       advice: {
         coachMessage: string;
-        startDeload?: boolean;
+        deloadProposal?: { reason: string };
         trainingPlan?: {
           cycleWeeks: number;
           sessions: Array<{
@@ -1840,7 +2006,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     completePromiseResolve({
       advice: {
         coachMessage: "Great progress today!",
-        startDeload: true,
+        deloadProposal: { reason: "High systemic fatigue." },
         trainingPlan: {
           cycleWeeks: 2,
           sessions: [
@@ -1859,7 +2025,8 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     expect(chatStore.streamingCoachMessage).toBe("");
     expect(chatStore.messages.some((m) => m.role === "coach")).toBe(true);
     expect(planStore.activePlan?.sessions).toHaveLength(1);
-    expect(mockStartDeload).toHaveBeenCalledTimes(1);
+    // DeloadProposal must NEVER silently auto-start a deload upon response completion
+    expect(mockStartDeload).not.toHaveBeenCalled();
   });
 
   it("clears streamingCoachMessage on error before foreground recovery delivers final result", async () => {
@@ -1897,7 +2064,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     });
     try {
       localStorage.setItem(
-        "ai-coach:pending-request",
+        "ai-coach:pending-request-v2",
         JSON.stringify({
           clientRequestId: "44444444-4444-4444-8444-444444444444",
           userMessageId: "bg-pause-user",
@@ -1928,14 +2095,14 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
 
       // Suspend in background longer than RECOVERY_MAX_WALL_CLOCK_MS (90s), well inside 30m TTL
       await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
-      expect(localStorage.getItem("ai-coach:pending-request")).not.toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).not.toBeNull();
 
       vis = "visible";
       document.dispatchEvent(new Event("visibilitychange"));
       for (let i = 0; i < 20; i++) await Promise.resolve();
 
       expect(pollCount).toBe(2);
-      expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
       expect(
         useCoachChatStore().messages.some(
           (m) => m.role === "coach" && m.content.includes("Recovered after 2m background lock!"),
@@ -1953,7 +2120,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     try {
       const baseTime = Date.now();
       localStorage.setItem(
-        "ai-coach:pending-request",
+        "ai-coach:pending-request-v2",
         JSON.stringify({
           clientRequestId: "55555555-5555-4555-8555-555555555555",
           userMessageId: "os-freeze-user",
@@ -1982,7 +2149,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       for (let i = 0; i < 15; i++) await Promise.resolve();
 
       expect(mockRecover).toHaveBeenCalledTimes(2);
-      expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
       expect(
         useCoachChatStore().messages.some(
           (m) => m.role === "coach" && m.content.includes("Recovered after OS timer freeze!"),
@@ -1994,7 +2161,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
   });
 
   it("preserves persisted day messages when clearPendingRequest is called before chatStore initializes", () => {
-    const todayId = isoDateString(new Date());
+    const todayId = trainingDayIso(new Date());
     const repo = new LocalStorageMessageRepository();
     repo.saveMessages(todayId, [
       {
@@ -2015,7 +2182,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       },
     ]);
     localStorage.setItem(
-      "ai-coach:pending-request",
+      "ai-coach:pending-request-v2",
       JSON.stringify({
         clientRequestId: "55555555-5555-4555-8555-555555555555",
         userMessageId: "pending-user-msg",
@@ -2029,7 +2196,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     expect(chatStore.hasInitialized).toBe(false);
     useAiOrchestratorStore().clearPendingRequest();
 
-    expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
+    expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
     const persisted = repo.loadMessages(todayId)._unsafeUnwrap();
     expect(persisted.map((m) => m.id)).toEqual(["saved-before-logout"]);
   });
@@ -2145,7 +2312,21 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
                   weekNumber: 1,
                   sessionLabel: "Push",
                   focusDescription: "Chest & Triceps",
-                  exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetWeight: "85kg" }],
+                  sessionFocus: "upper",
+                  exercises: [
+                    {
+                      exerciseName: "Bench Press",
+                      targetSets: 2,
+                      targetMetric: "reps",
+                      targetRepsMin: 8,
+                      targetRepsMax: 10,
+                      loadType: "external",
+                      targetWeightKg: 85,
+                      primaryMuscle: "Chest",
+                      movementPattern: "compound_push",
+                      equipmentType: "barbell",
+                    },
+                  ],
                 },
               ],
             },
@@ -2189,7 +2370,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       }
       expect(mockAsk).toHaveBeenCalledTimes(1);
 
-      // In-place plan update via user question (execution mode) preserves createdAt & completedSessions
+      // In-place plan update via user question (execution mode) arrives as a pending PlanProposal
       await orchestrator.requestAdvice("Increase bench weight to 85kg", "execution");
       for (let i = 0; i < 80 && useCoachChatStore().isLoading; i++) {
         await Promise.resolve();
@@ -2198,7 +2379,20 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       for (let i = 0; i < 80; i++) await Promise.resolve();
 
       expect(mockAsk).toHaveBeenCalledTimes(2);
-      expect(planStore.activePlan?.sessions[0]?.exercises[0]?.targetWeight).toBe("85kg");
+      // Not silently overwritten before explicit adoption
+      expect(planStore.activePlan?.sessions[0]?.exercises[0]?.targetWeightKg).toBeUndefined();
+
+      // Explicit adoption applies in-place adjustment while preserving createdAt & attemptedRegenerationPlanKey
+      const proposalMsg = [...useCoachChatStore().messages]
+        .reverse()
+        .find((m) => m.role === "coach");
+      expect(proposalMsg).toBeDefined();
+      expect(orchestrator.adoptPlanProposal(proposalMsg!.id)).toBe(true);
+      await nextTick();
+      for (let i = 0; i < 80; i++) await Promise.resolve();
+
+      expect(mockAsk).toHaveBeenCalledTimes(2);
+      expect(planStore.activePlan?.sessions[0]?.exercises[0]?.targetWeightKg).toBe(85);
       expect(planStore.activePlan?.createdAt).toBe("2026-11-01T00:00:00.000Z");
     } finally {
       vi.useRealTimers();
@@ -2455,7 +2649,7 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       hasCustomerPortal: false,
     };
     localStorage.setItem(
-      "ai-coach:pending-request",
+      "ai-coach:pending-request-v2",
       JSON.stringify({
         clientRequestId: "recover-ent-req-1",
         userMessageId: "u-rec-1",
@@ -2529,7 +2723,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         weekNumber: 1,
         sessionLabel: "Upper",
         focusDescription: "Chest",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
     planStore.setPlan(expiredPlan);
@@ -2564,18 +2766,27 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       );
       expect(planningCallsDuringTransition).toHaveLength(0);
 
-      // Chat-initiated startDeload defaults triggeredBy to ["manual"] when fatigue.triggeredBy is empty
+      // Chat-emitted DeloadProposal NEVER silently starts deload; explicit acceptDeloadProposal triggers startDeload with accurate trigger provenance
       mockShowPostDeloadTransition.value = false;
       mockAsk.mockReturnValueOnce(
         okAsync({
           advice: {
-            coachMessage: "Starting your deload.",
-            startDeload: true,
+            coachMessage: "Consider taking a 7-day deload.",
+            deloadProposal: { reason: "Fatigue elevated." },
           },
         }),
       );
       await orchestrator.requestAdvice("Start a deload", "execution");
+      expect(mockStartDeload).not.toHaveBeenCalled();
+
+      const chatStore = useCoachChatStore();
+      const proposalMsg = [...chatStore.messages].reverse().find((m) => m.role === "coach");
+      expect(proposalMsg).toBeDefined();
+      expect(orchestrator.acceptDeloadProposal(proposalMsg!.id)).toBe(true);
       expect(mockStartDeload).toHaveBeenCalledWith(0, ["manual"]);
+      expect(
+        chatStore.messages.find((m) => m.id === proposalMsg!.id)?.deloadProposalAcceptedAt,
+      ).toBeTruthy();
     } finally {
       mockDeloadActive.value = false;
       mockShowPostDeloadTransition.value = false;
@@ -2599,13 +2810,29 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           weekNumber: 1,
           sessionLabel: "Einheit 4",
           focusDescription: "Push",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
         {
           weekNumber: 1,
           sessionLabel: "Einheit 5",
           focusDescription: "Legs",
-          exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Squat",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ]),
     );
@@ -2651,7 +2878,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       okAsync({
         advice: {
           coachMessage: "Heute Einheit 5.",
-          recommendedWorkout: [{ exerciseName: "Squat", targetSets: 2, targetReps: "8" }],
+          recommendedWorkout: [
+            {
+              exerciseName: "Squat",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       }),
     );
@@ -2682,7 +2917,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           weekNumber: 1,
           sessionLabel: "Einheit 1",
           focusDescription: "Push",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ]),
     );
@@ -2721,7 +2964,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           weekNumber: 1,
           sessionLabel: "Einheit 1",
           focusDescription: "Push",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ]),
     );
@@ -2774,7 +3025,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           weekNumber: 1,
           sessionLabel: "Einheit 1",
           focusDescription: "Push",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ]),
     );
@@ -2878,7 +3137,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
         weekNumber: 1,
         sessionLabel: "Upper A",
         focusDescription: "Push",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
     planStore.setPlan(plan);
@@ -2900,7 +3167,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       okAsync({
         advice: {
           coachMessage: "Deload-Wiederholung Einheit 1.",
-          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+          recommendedWorkout: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       }),
     );
@@ -2935,7 +3210,14 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       content: JSON.stringify({
         coachMessage: "Deload-Einheit mit 52kg.",
         recommendedWorkout: [
-          { exerciseName: "Bench Press", targetSets: 2, targetReps: "8", targetWeight: "52kg" },
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+            targetWeight: "52kg",
+          },
         ],
       }),
       timestamp: inDeloadCoachTime.toISOString(),
@@ -2949,7 +3231,14 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       content: JSON.stringify({
         coachMessage: "Normale Einheit mit 64kg.",
         recommendedWorkout: [
-          { exerciseName: "Bench Press", targetSets: 3, targetReps: "8", targetWeight: "64kg" },
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+            targetWeight: "64kg",
+          },
         ],
       }),
       timestamp: postCancelCoachTime.toISOString(),
@@ -3006,7 +3295,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
           weekNumber: 1,
           sessionLabel: "Upper A",
           focusDescription: "Push",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ]),
     );
@@ -3026,7 +3323,15 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
       okAsync({
         advice: {
           coachMessage: "Deload-Start Briefing.",
-          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+          recommendedWorkout: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       }),
     );
@@ -3292,5 +3597,166 @@ describe("useAiOrchestratorStore & useCoachChatViewModel reactivity", () => {
     expect(planStore.dailySelection).toBeNull();
 
     mockDeloadStatusOverride.value = null;
+  });
+
+  it("keeps execution-mode trainingPlan as pending PlanProposal without wiping chat, persists planProposalAppliedAt on adoptPlanProposal, and guards structural mid-workout resets", async () => {
+    const planStore = useTrainingPlanStore();
+    const chatStore = useCoachChatStore();
+    const originalPlan = TrainingPlan.create("2026-11-01T00:00:00.000Z", 2, [
+      {
+        weekNumber: 1,
+        sessionLabel: "Old Push",
+        focusDescription: "Chest",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3, primaryMuscle: "Chest" }],
+      },
+      {
+        weekNumber: 1,
+        sessionLabel: "Old Legs",
+        focusDescription: "Legs",
+        exercises: [{ exerciseName: "Back Squat", targetSets: 3, primaryMuscle: "Quads" }],
+      },
+    ]);
+    planStore.setPlan(originalPlan);
+    planStore.markSessionCompleted("W1-S1");
+
+    // Seed existing chat conversation that MUST NOT be wiped on execution PlanProposal or adoptPlanProposal
+    chatStore.addMessage({
+      id: "u-earlier",
+      role: "user",
+      content: "Why only 6 chest sets?",
+      sessionId: chatStore.currentSessionId,
+      timestamp: "2026-11-05T09:00:00.000Z",
+      logsCount: 0,
+    });
+    chatStore.addMessage({
+      id: "c-earlier",
+      role: "coach",
+      content: JSON.stringify({ coachMessage: "Let me check your volume." }),
+      sessionId: chatStore.currentSessionId,
+      timestamp: "2026-11-05T09:00:05.000Z",
+      logsCount: 0,
+    });
+
+    const redesignedPlan = {
+      cycleWeeks: 2,
+      sessions: [
+        {
+          weekNumber: 1,
+          sessionLabel: "Upper Focus A",
+          focusDescription: "Chest & Lats APS",
+          sessionFocus: "upper" as const,
+          exercises: [
+            {
+              exerciseName: "Incline DB Press",
+              targetSets: 4,
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              primaryMuscle: "Chest",
+              movementPattern: "compound_push" as const,
+              equipmentType: "dumbbell" as const,
+              loadType: "external" as const,
+              targetWeightKg: 60,
+            },
+            {
+              exerciseName: "Pull-Ups",
+              targetSets: 4,
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              primaryMuscle: "Lats",
+              movementPattern: "compound_pull" as const,
+              equipmentType: "bodyweight" as const,
+              loadType: "bodyweight" as const,
+            },
+          ],
+        },
+        {
+          weekNumber: 1,
+          sessionLabel: "Upper Focus B",
+          focusDescription: "Chest & Back APS",
+          sessionFocus: "upper" as const,
+          exercises: [
+            {
+              exerciseName: "Dips",
+              targetSets: 4,
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 12,
+              primaryMuscle: "Chest",
+              movementPattern: "compound_push" as const,
+              equipmentType: "bodyweight" as const,
+              loadType: "bodyweight" as const,
+            },
+            {
+              exerciseName: "Cable Row",
+              targetSets: 4,
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 12,
+              primaryMuscle: "Upper Back",
+              movementPattern: "compound_pull" as const,
+              equipmentType: "cable" as const,
+              loadType: "external" as const,
+              targetWeightKg: 65,
+            },
+          ],
+        },
+      ],
+    };
+
+    mockAsk.mockReturnValueOnce(
+      okAsync({
+        advice: {
+          coachMessage: "Here is your redesigned 2-week plan.",
+          trainingPlan: redesignedPlan,
+        },
+      }),
+    );
+
+    const orchestrator = useAiOrchestratorStore();
+    await orchestrator.requestAdvice("Redesign my whole 2-week split for Chest focus", "execution");
+    for (let i = 0; i < 80 && chatStore.isLoading; i++) {
+      await Promise.resolve();
+    }
+
+    // 1. Active plan NOT overwritten silently; chat history NOT wiped
+    expect(planStore.activePlan?.sessions[0]?.sessionLabel).toBe("Old Push");
+    expect(chatStore.messages.some((m) => m.id === "u-earlier")).toBe(true);
+    expect(chatStore.messages.some((m) => m.id === "c-earlier")).toBe(true);
+
+    const proposalMsg = [...chatStore.messages].reverse().find((m) => m.role === "coach")!;
+    expect(proposalMsg.planProposalAppliedAt).toBeUndefined();
+
+    // 2. Mid-workout guard: false with 0 logs today, true once a set is logged today on a structural replacement
+    expect(orchestrator.wouldProposalResetActiveWorkout(proposalMsg.id)).toBe(false);
+    mockExerciseLogs.value = [
+      {
+        id: "today-set-1",
+        exerciseName: "Bench Press",
+        reps: 8,
+        weight: 80,
+        loggedAt: new Date(),
+      },
+    ];
+    expect(orchestrator.wouldProposalResetActiveWorkout(proposalMsg.id)).toBe(true);
+
+    // 3. Explicit adoptPlanProposal activates plan, resets completions on <50% redesign, keeps chat intact, and persists planProposalAppliedAt
+    expect(orchestrator.adoptPlanProposal(proposalMsg.id)).toBe(true);
+    expect(planStore.activePlan?.sessions[0]?.sessionLabel).toBe("Upper Focus A");
+    expect(planStore.completedSessions).toEqual([]);
+    expect(chatStore.messages.some((m) => m.id === "u-earlier")).toBe(true);
+    const updatedMsg = chatStore.messages.find((m) => m.id === proposalMsg.id);
+    expect(updatedMsg?.planProposalAppliedAt).toBeTruthy();
+
+    // Persisted in localStorage across reload
+    const storedSessions = JSON.parse(localStorage.getItem("ai-sessions-v2") ?? "{}") as Record<
+      string,
+      Array<{ id: string; planProposalAppliedAt?: string }>
+    >;
+    const persistedMsg = storedSessions[chatStore.currentSessionId]?.find(
+      (m) => m.id === proposalMsg.id,
+    );
+    expect(persistedMsg?.planProposalAppliedAt).toBe(updatedMsg?.planProposalAppliedAt);
   });
 });

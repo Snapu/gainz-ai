@@ -36,6 +36,8 @@ const createMockSheet = (rows: unknown[] = [], headerValues?: string[]) => {
       "workoutDurationMinutes",
       "workoutLocation",
       "equipmentAccess",
+      "focusMuscles",
+      "maintainMuscles",
       "avatarGender",
       "avatarStartBuild",
       "freeUserInput",
@@ -175,6 +177,8 @@ describe("userProfile service", () => {
           "workoutDurationMinutes",
           "workoutLocation",
           "equipmentAccess",
+          "focusMuscles",
+          "maintainMuscles",
           "avatarGender",
           "avatarStartBuild",
           "freeUserInput",
@@ -205,6 +209,8 @@ describe("userProfile service", () => {
       expect(legacySheet.setHeaderRow).toHaveBeenCalledWith([
         ...legacyHeaders,
         "workoutDurationMinutes",
+        "focusMuscles",
+        "maintainMuscles",
       ]);
       expect(result.isOk()).toBe(true);
       if (result.isOk()) {
@@ -270,6 +276,8 @@ describe("userProfile service", () => {
         workoutDurationMinutes: "45",
         workoutLocation: "gym",
         equipmentAccess: "dumbbells",
+        focusMuscles: "",
+        maintainMuscles: "",
         avatarGender: "",
         avatarStartBuild: "",
         freeUserInput: "test",
@@ -294,6 +302,8 @@ describe("userProfile service", () => {
         workoutDurationMinutes: "",
         workoutLocation: "",
         equipmentAccess: "",
+        focusMuscles: "",
+        maintainMuscles: "",
         avatarGender: "",
         avatarStartBuild: "",
         freeUserInput: "",
@@ -406,6 +416,103 @@ describe("userProfile service", () => {
       expect(mockSheet.addRow).toHaveBeenCalledWith(
         expect.objectContaining({ equipmentAccess: "Smith Machine,dumbbells" }),
       );
+    });
+
+    it("hydrates and round-trips flat focusMuscles and maintainMuscles sheet columns tolerantly", async () => {
+      const storedRows: {
+        toObject: () => Record<string, string | undefined>;
+        assign: (next: Record<string, string>) => void;
+        save: () => Promise<void>;
+      }[] = [];
+      const headers = [
+        "age",
+        "heightCm",
+        "weightKg",
+        "fitnessGoal",
+        "fitnessLevel",
+        "workoutDaysPerWeek",
+        "workoutDurationMinutes",
+        "workoutLocation",
+        "equipmentAccess",
+        "focusMuscles",
+        "maintainMuscles",
+        "avatarGender",
+        "avatarStartBuild",
+        "freeUserInput",
+      ];
+      const statefulSheet = {
+        headerValues: headers,
+        loadHeaderRow: vi.fn().mockResolvedValue(undefined),
+        setHeaderRow: vi.fn().mockResolvedValue(undefined),
+        getRows: vi.fn().mockImplementation(async () => storedRows),
+        addRow: vi.fn().mockImplementation(async (data: Record<string, string>) => {
+          const cellData: Record<string, string> = {};
+          const write = (incoming: Record<string, string>) => {
+            for (const header of statefulSheet.headerValues) {
+              if (header in incoming) cellData[header] = incoming[header] ?? "";
+            }
+          };
+          write(data);
+          const row = {
+            toObject: () =>
+              Object.fromEntries(statefulSheet.headerValues.map((h) => [h, cellData[h]])),
+            assign: vi.fn((next: Record<string, string>) => write(next)),
+            save: vi.fn().mockResolvedValue(undefined),
+          };
+          storedRows.push(row);
+          return row;
+        }),
+      };
+      const repository = createUserProfileRepository(createMockDoc(statefulSheet));
+
+      await saveUserProfile(
+        {
+          musclePriorities: {
+            Chest: "focus",
+            Lats: "focus",
+            Quads: "maintain",
+            Hamstrings: "maintain",
+            Glutes: "maintain",
+          },
+        },
+        repository,
+      );
+
+      expect(statefulSheet.addRow).toHaveBeenCalledWith(
+        expect.objectContaining({
+          focusMuscles: "Chest,Lats",
+          maintainMuscles: "Quads,Hamstrings,Glutes",
+        }),
+      );
+
+      const loaded = await loadUserProfile(repository);
+      expect(loaded.isOk()).toBe(true);
+      if (loaded.isOk()) {
+        expect(loaded.value?.musclePriorities).toEqual({
+          Chest: "focus",
+          Lats: "focus",
+          Quads: "maintain",
+          Hamstrings: "maintain",
+          Glutes: "maintain",
+        });
+      }
+
+      // Tolerates manual sheet edits with invalid entries or duplicate conflict
+      const manualRow = createMockRow({
+        focusMuscles: "chest, invalid_muscle, Side Delts",
+        maintainMuscles: "chest, Quads",
+      });
+      const manualRes = await loadUserProfile(
+        createUserProfileRepository(createMockDoc(createMockSheet([manualRow]))),
+      );
+      expect(manualRes.isOk()).toBe(true);
+      if (manualRes.isOk()) {
+        expect(manualRes.value?.musclePriorities).toEqual({
+          Chest: "focus",
+          "Side Delts": "focus",
+          Quads: "maintain",
+        });
+      }
     });
 
     it("round-trips custom equipment across save, reload, and removal", async () => {

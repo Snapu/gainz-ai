@@ -9,23 +9,32 @@ describe("postProcessCoachingAdvice", () => {
       {
         exerciseName: "Bicep Curls",
         targetSets: 3,
-        targetReps: "10",
+        targetMetric: "reps",
+        targetRepsMin: 10,
+        targetRepsMax: 10,
         restSeconds: 60,
+        movementPattern: "isolation",
       },
       {
         exerciseName: "Bench Press",
         targetSets: 3,
-        targetReps: "5",
+        targetMetric: "reps",
+        targetRepsMin: 5,
+        targetRepsMax: 5,
         restSeconds: 120,
+        movementPattern: "compound_push",
       },
       {
         exerciseName: "Squat",
         targetSets: 3,
-        targetReps: "8-12",
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 12,
         restSeconds: 200,
+        movementPattern: "compound_squat",
       },
     ],
-    startDeload: true,
+    deloadProposal: { reason: "Accumulated fatigue warrants a 7-day deload." },
   };
 
   it("removes recommendedWorkout during post-workout phase", () => {
@@ -34,60 +43,72 @@ describe("postProcessCoachingAdvice", () => {
     expect(result.coachMessage).toBe("Here is your workout.");
   });
 
-  it("enforces user-authorized startDeload boundaries and records typed deload_strip overrides", () => {
+  it("enforces DeloadProposal boundaries (strips on active deload, planning mode, and automated reentry) without user-text regexes", () => {
     const activeOverrides: GuardrailOverride[] = [];
     expect(
       postProcessCoachingAdvice(baseResponse, "planning", "active", new Set(), undefined, {
+        mode: "execution",
         question: "Start a deload please",
         overridesOut: activeOverrides,
-      }).startDeload,
+      }).deloadProposal,
     ).toBeUndefined();
     expect(activeOverrides).toEqual([{ kind: "deload_strip", reasonCode: "active_deload" }]);
 
-    // Automated/missing question even when workoutPhase === "planning" -> strip unsolicited startDeload
-    const unsolicitedOverrides: GuardrailOverride[] = [];
+    // Planning mode always strips deloadProposal
     expect(
       postProcessCoachingAdvice(baseResponse, "planning", "none", new Set(), undefined, {
-        overridesOut: unsolicitedOverrides,
-      }).startDeload,
+        mode: "planning",
+      }).deloadProposal,
     ).toBeUndefined();
-    expect(unsolicitedOverrides).toEqual([
-      { kind: "deload_strip", reasonCode: "unsolicited_start_deload" },
-    ]);
 
-    // Pre-workout user chat message uses workoutPhase === "planning" -> explicit deload request MUST NOT be stripped!
-    const preWorkoutConsent = postProcessCoachingAdvice(
+    // Automated turn during PostDeloadReentry strips deloadProposal to avoid stale back-to-back proposals
+    expect(
+      postProcessCoachingAdvice(baseResponse, "planning", "completed", new Set(), undefined, {
+        mode: "execution",
+        isInPostDeloadReentry: true,
+      }).deloadProposal,
+    ).toBeUndefined();
+
+    // Explicit athlete question during execution (even skeptical/negated or during reentry) preserves non-destructive DeloadProposal without auto-activating deload clamping
+    const skepticalResult = postProcessCoachingAdvice(
       {
-        coachMessage: "Starting your deload.",
-        recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
-        startDeload: true,
+        coachMessage: "Here is why a deload helps.",
+        recommendedWorkout: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
+        deloadProposal: { reason: "High systemic fatigue over 5 weeks." },
       },
       "planning",
       "none",
       new Set(),
       undefined,
-      { question: "Yes, let's start a deload week today" },
+      { mode: "execution", question: "Why should I deload right now?" },
     );
-    expect(preWorkoutConsent.startDeload).toBe(true);
-    expect(preWorkoutConsent.recommendedWorkout?.[0]?.targetRpe).toBe(6.5);
-
-    // Negated or skeptical question -> stripped with typed override
-    const negatedOverrides: GuardrailOverride[] = [];
-    expect(
-      postProcessCoachingAdvice(baseResponse, "mid-workout", "none", new Set(), undefined, {
-        question: "Why should I deload right now?",
-        overridesOut: negatedOverrides,
-      }).startDeload,
-    ).toBeUndefined();
-    expect(negatedOverrides).toEqual([
-      { kind: "deload_strip", reasonCode: "negated_or_skeptical_deload" },
-    ]);
+    expect(skepticalResult.deloadProposal).toEqual({
+      reason: "High systemic fatigue over 5 weeks.",
+    });
+    // Proposal does NOT activate deload clamping on recommendedWorkout (stays normal RPE 8.5)
+    expect(skepticalResult.recommendedWorkout?.[0]?.targetRpe).toBe(8.5);
   });
 
   it("defaults omitted targetRpe to 6.5 during deload, 7.5 during post_deload_reentry, and 8.5 normally", () => {
     const workoutAdvice: CoachingAdvice = {
       coachMessage: "Workout",
-      recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+      recommendedWorkout: [
+        {
+          exerciseName: "Bench Press",
+          targetSets: 3,
+          targetMetric: "reps",
+          targetRepsMin: 8,
+          targetRepsMax: 8,
+        },
+      ],
     };
     expect(
       postProcessCoachingAdvice(workoutAdvice, "planning", "completed", new Set(), undefined, {
@@ -110,7 +131,9 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Lateral Raises",
             targetSets: 1,
-            targetReps: "15",
+            targetMetric: "reps",
+            targetRepsMin: 15,
+            targetRepsMax: 15,
             restSeconds: 15,
             isMetabolicProtocol: true,
           },
@@ -122,39 +145,140 @@ describe("postProcessCoachingAdvice", () => {
     expect(metabolic.recommendedWorkout?.[0]?.restSeconds).toBe(15);
   });
 
-  it("normalizes and defaults targetRpe for resistance exercises", () => {
+  it("normalizes and defaults targetRpe for resistance exercises including unweighted isometric core holds, while leaving unloaded mobility stretches untouched", () => {
     const advice: CoachingAdvice = {
       coachMessage: "Workout",
       recommendedWorkout: [
-        { exerciseName: "Squat", targetSets: 3, targetReps: "5" },
-        { exerciseName: "Bench Press", targetSets: 3, targetReps: "8", targetRpe: 8.3 },
-        { exerciseName: "Plank", targetSets: 3, targetDurationSeconds: 60 },
+        {
+          exerciseName: "Squat",
+          targetSets: 3,
+          targetMetric: "reps",
+          targetRepsMin: 5,
+          targetRepsMax: 5,
+          movementPattern: "compound_squat",
+          loadType: "external",
+          targetWeightKg: 100,
+        },
+        {
+          exerciseName: "Bench Press",
+          targetSets: 3,
+          targetMetric: "reps",
+          targetRepsMin: 8,
+          targetRepsMax: 8,
+          targetRpe: 8.3,
+          movementPattern: "compound_push",
+          loadType: "external",
+          targetWeightKg: 80,
+        },
+        {
+          exerciseName: "Plank",
+          targetSets: 3,
+          targetMetric: "duration",
+          targetDurationSeconds: 60,
+          movementPattern: "core",
+          loadType: "bodyweight",
+        },
+        {
+          exerciseName: "Hip Flexor Stretch",
+          targetSets: 2,
+          targetMetric: "duration",
+          targetDurationSeconds: 45,
+          movementPattern: "mobility_stretch",
+          loadType: "none",
+        },
       ],
     };
 
     const normal = postProcessCoachingAdvice(advice, "planning", "none");
     expect(normal.recommendedWorkout?.[0]?.targetRpe).toBe(8.5);
     expect(normal.recommendedWorkout?.[1]?.targetRpe).toBe(8.5);
-    expect(normal.recommendedWorkout?.[2]?.targetRpe).toBeUndefined();
+    // Unweighted isometric core resistance receives normal resistance RPE
+    expect(normal.recommendedWorkout?.[2]?.targetRpe).toBe(8.5);
+    // Unloaded mobility stretch stays untouched
+    expect(normal.recommendedWorkout?.[3]?.targetRpe).toBeUndefined();
 
     const deload = postProcessCoachingAdvice(advice, "planning", "active");
     expect(deload.recommendedWorkout?.[0]?.targetRpe).toBe(6.5);
+    expect(deload.recommendedWorkout?.[2]?.targetRpe).toBe(6.5);
+    expect(deload.recommendedWorkout?.[3]?.targetRpe).toBeUndefined();
   });
 
-  it("upcasts legacy string duration/distance in targetReps into explicit numeric fields", () => {
-    const legacy: CoachingAdvice = {
-      coachMessage: "Conditioning",
+  it("enforces rest bounds on loaded carries and weighted holds regardless of targetMetric", () => {
+    const loadedNonRep: CoachingAdvice = {
+      coachMessage: "Loaded conditioning",
       recommendedWorkout: [
-        { exerciseName: "Plank", targetSets: 3, targetReps: "45 secs" },
-        { exerciseName: "Rowing", targetSets: 1, targetReps: "500m" },
+        {
+          exerciseName: "Farmer's Walk",
+          targetSets: 3,
+          targetMetric: "distance",
+          targetDistanceMeters: 40,
+          loadType: "external",
+          targetWeightKg: 48,
+          movementPattern: "compound_hinge",
+          restSeconds: 15,
+        },
+        {
+          exerciseName: "Weighted Dead Hang",
+          targetSets: 3,
+          targetMetric: "duration",
+          targetDurationSeconds: 45,
+          loadType: "weighted_bodyweight",
+          targetWeightKg: 15,
+          movementPattern: "isolation",
+          restSeconds: 20,
+        },
+        {
+          exerciseName: "Hip Flexor Stretch",
+          targetSets: 2,
+          targetMetric: "duration",
+          targetDurationSeconds: 45,
+          loadType: "none",
+          movementPattern: "mobility_stretch",
+          restSeconds: 30,
+        },
       ],
     };
 
-    const result = postProcessCoachingAdvice(legacy, "planning", "none");
-    expect(result.recommendedWorkout?.[0]?.targetDurationSeconds).toBe(45);
-    expect(result.recommendedWorkout?.[0]?.targetReps).toBeUndefined();
-    expect(result.recommendedWorkout?.[1]?.targetDistanceMeters).toBe(500);
-    expect(result.recommendedWorkout?.[1]?.targetReps).toBeUndefined();
+    const result = postProcessCoachingAdvice(loadedNonRep, "planning", "none");
+    // Loaded compound carry clamps up to compound hypertrophy rest floor (120s)
+    expect(result.recommendedWorkout?.[0]?.restSeconds).toBe(120);
+    // Weighted isolation hold clamps up to isolation rest floor (60s)
+    expect(result.recommendedWorkout?.[1]?.restSeconds).toBe(60);
+    // Unloaded mobility stretch keeps short 30s rest untouched
+    expect(result.recommendedWorkout?.[2]?.restSeconds).toBe(30);
+
+    // Unweighted isometric core holds clamp to isolation hypertrophy rest bounds (60-120s) and high-rep compounds get 90-150s
+    const isometricAndHighRep = postProcessCoachingAdvice(
+      {
+        coachMessage: "Core & high-rep legs",
+        recommendedWorkout: [
+          {
+            exerciseName: "Plank",
+            targetSets: 3,
+            targetMetric: "duration",
+            targetDurationSeconds: 60,
+            loadType: "bodyweight",
+            movementPattern: "core",
+            restSeconds: 15,
+          },
+          {
+            exerciseName: "Leg Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 16,
+            targetRepsMax: 20,
+            loadType: "external",
+            targetWeightKg: 140,
+            movementPattern: "compound_squat",
+            restSeconds: 120,
+          },
+        ],
+      },
+      "planning",
+      "none",
+    );
+    expect(isometricAndHighRep.recommendedWorkout?.[0]?.restSeconds).toBe(60);
+    expect(isometricAndHighRep.recommendedWorkout?.[1]?.restSeconds).toBe(120);
   });
 
   it("backfills today's workout in planning phase when omitted, respecting completed keys & structural replacement", () => {
@@ -167,13 +291,29 @@ describe("postProcessCoachingAdvice", () => {
             weekNumber: 1,
             sessionLabel: "Day 1",
             focusDescription: "Legs",
-            exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+            exercises: [
+              {
+                exerciseName: "Squat",
+                targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 5,
+                targetRepsMax: 5,
+              },
+            ],
           },
           {
             weekNumber: 1,
             sessionLabel: "Day 2",
             focusDescription: "Chest",
-            exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+              },
+            ],
           },
         ],
       },
@@ -199,7 +339,15 @@ describe("postProcessCoachingAdvice", () => {
           weekNumber: 1,
           sessionLabel: "Old",
           focusDescription: "Pull",
-          exercises: [{ exerciseName: "Deadlift", targetSets: 3, targetReps: "5" }],
+          exercises: [
+            {
+              exerciseName: "Deadlift",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 5,
+              targetRepsMax: 5,
+            },
+          ],
         },
       ],
     };
@@ -231,14 +379,30 @@ describe("postProcessCoachingAdvice", () => {
             weekNumber: 1,
             sessionLabel: "Push",
             focusDescription: "Chest",
-            exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+              },
+            ],
           },
           {
             // Collides with dayOfWeek: 1 -> normalized to W1-D2 cleanly
             weekNumber: 1,
             sessionLabel: "Pull",
             focusDescription: "Back",
-            exercises: [{ exerciseName: "Barbell Row", targetSets: 3, targetReps: "8" }],
+            exercises: [
+              {
+                exerciseName: "Barbell Row",
+                targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+              },
+            ],
           },
         ],
       },
@@ -252,13 +416,29 @@ describe("postProcessCoachingAdvice", () => {
           weekNumber: 1,
           sessionLabel: "Push",
           focusDescription: "Chest",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
         {
           weekNumber: 1,
           sessionLabel: "Pull",
           focusDescription: "Back",
-          exercises: [{ exerciseName: "Barbell Row", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Barbell Row",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ],
     };
@@ -280,27 +460,21 @@ describe("postProcessCoachingAdvice", () => {
           weekNumber: 1,
           sessionLabel: `Day ${idx + 1}`,
           focusDescription: "Full Body",
-          exercises: [{ exerciseName: `Exercise ${idx + 1}`, targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: `Exercise ${idx + 1}`,
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         })),
       },
     };
     const capped = postProcessCoachingAdvice(eightSessionWeekAdvice, "planning", "none");
     expect(capped.recommendedWorkout?.[0]?.exerciseName).toBe("Exercise 1");
     expect(capped.trainingPlan?.sessions).toHaveLength(7);
-  });
-
-  it("does not coerce zero duration or zero distance strings into invalid zero targets", () => {
-    const zeroAdvice: CoachingAdvice = {
-      coachMessage: "Keep moving",
-      recommendedWorkout: [
-        { exerciseName: "Rowing", targetSets: 1, targetReps: "0m" },
-        { exerciseName: "Plank", targetSets: 3, targetReps: "0 secs" },
-      ],
-    };
-
-    const result = postProcessCoachingAdvice(zeroAdvice, "planning", "none");
-    expect(result.recommendedWorkout?.[0]?.targetDistanceMeters).toBeUndefined();
-    expect(result.recommendedWorkout?.[1]?.targetDurationSeconds).toBeUndefined();
   });
 
   it("clamps disallowed weight increases when progression.allowWeightIncrease is false, even on skeptical questions", () => {
@@ -320,7 +494,8 @@ describe("postProcessCoachingAdvice", () => {
       adherence: {
         status: "missed_floor" as const,
         prescribedWeightKg: 78,
-        prescribedReps: "6-10",
+        prescribedRepsMin: 6,
+        prescribedRepsMax: 10,
       },
     };
 
@@ -345,8 +520,11 @@ describe("postProcessCoachingAdvice", () => {
         {
           exerciseName: "Bankdrücken",
           targetSets: 3,
-          targetReps: "6-10",
-          targetWeight: "80.5kg",
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
+          loadType: "external",
+          targetWeightKg: 80.5,
           targetRpe: 8.5,
           restSeconds: 150,
         },
@@ -362,7 +540,7 @@ describe("postProcessCoachingAdvice", () => {
       overridesOut: overrides,
     });
 
-    expect(clamped.recommendedWorkout?.[0]?.targetWeight).toBe("78kg");
+    expect(clamped.recommendedWorkout?.[0]?.targetWeightKg).toBe(78);
     expect(overrides).toEqual([
       {
         exerciseName: "Bankdrücken",
@@ -394,7 +572,7 @@ describe("postProcessCoachingAdvice", () => {
         question: "Bitte mach Bankdrücken heute schwerer!",
       },
     );
-    expect(notClamped.recommendedWorkout?.[0]?.targetWeight).toBe("80.5kg");
+    expect(notClamped.recommendedWorkout?.[0]?.targetWeightKg).toBe(80.5);
 
     // pain_modified outside deload ALWAYS caps upward at prescribedWeightKg, even when allowWeightIncrease is true
     const allowIncreaseE1rm: CoachActionRequestDto["insights"]["e1rm"] = {
@@ -415,7 +593,7 @@ describe("postProcessCoachingAdvice", () => {
         recommendedWorkout: [
           {
             ...advice.recommendedWorkout![0],
-            targetWeight: "85kg",
+            targetWeightKg: 85,
             prescriptionMode: "pain_modified",
           },
         ],
@@ -426,7 +604,7 @@ describe("postProcessCoachingAdvice", () => {
       undefined,
       { e1rm: allowIncreaseE1rm },
     );
-    expect(painCappedOutsideDeload.recommendedWorkout?.[0]?.targetWeight).toBe("80.5kg");
+    expect(painCappedOutsideDeload.recommendedWorkout?.[0]?.targetWeightKg).toBe(80.5);
   });
 
   it("allows 60-120s rest intervals for isolation exercises while keeping 120-180s for compounds", () => {
@@ -464,8 +642,11 @@ describe("postProcessCoachingAdvice", () => {
         {
           exerciseName: "Seitheben mit Kurzhanteln",
           targetSets: 3,
-          targetReps: "10-12",
-          targetWeight: "30kg",
+          targetMetric: "reps",
+          targetRepsMin: 10,
+          targetRepsMax: 12,
+          loadType: "external",
+          targetWeightKg: 30,
           restSeconds: 75,
         },
       ],
@@ -532,15 +713,21 @@ describe("postProcessCoachingAdvice", () => {
         {
           exerciseName: "Bankdrücken",
           targetSets: 3,
-          targetReps: "6-10",
-          targetWeight: "2 × 42 kg", // pair notation 84kg -> clamped to 78kg in standard mode
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
+          loadType: "external",
+          targetWeightKg: 84, // clamped to 78kg in standard mode
           restSeconds: 150,
         },
         {
           exerciseName: "Seated Cable Row",
           targetSets: 3,
-          targetReps: "6-10",
-          targetWeight: "75kg",
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
+          loadType: "external",
+          targetWeightKg: 75,
           restSeconds: 150,
         },
       ],
@@ -555,8 +742,11 @@ describe("postProcessCoachingAdvice", () => {
               {
                 exerciseName: "Bankdrücken",
                 targetSets: 3,
-                targetReps: "6-10",
-                targetWeight: "78kg",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
+                loadType: "external",
+                targetWeightKg: 78,
               },
             ],
           },
@@ -568,8 +758,11 @@ describe("postProcessCoachingAdvice", () => {
               {
                 exerciseName: "Bankdrücken",
                 targetSets: 3,
-                targetReps: "6-10",
-                targetWeight: "80.5kg",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
+                loadType: "external",
+                targetWeightKg: 80.5,
               },
             ],
           },
@@ -577,15 +770,15 @@ describe("postProcessCoachingAdvice", () => {
       },
     };
 
-    // Standard mode clamps pair notation regardless of free-text question; Week 2 in trainingPlan stays 80.5kg
+    // Standard mode clamps external loads regardless of free-text question; Week 2 in trainingPlan stays 80.5kg
     const clampedAll = postProcessCoachingAdvice(advice, "planning", "none", new Set(), undefined, {
       e1rm,
       question: "Erhöhe Bankdrücken auf mehr Gewicht",
       overridesOut: overrides,
     });
-    expect(clampedAll.recommendedWorkout?.[0]?.targetWeight).toBe("78kg");
-    expect(clampedAll.recommendedWorkout?.[1]?.targetWeight).toBe("70kg");
-    expect(clampedAll.trainingPlan?.sessions[1]?.exercises[0]?.targetWeight).toBe("80.5kg");
+    expect(clampedAll.recommendedWorkout?.[0]?.targetWeightKg).toBe(78);
+    expect(clampedAll.recommendedWorkout?.[1]?.targetWeightKg).toBe(70);
+    expect(clampedAll.trainingPlan?.sessions[1]?.exercises[0]?.targetWeightKg).toBe(80.5);
     expect(overrides).toHaveLength(2);
 
     // Per-exercise prescriptionMode='user_override' unlocks ONLY Bankdrücken, keeping Seated Cable Row clamped
@@ -603,8 +796,8 @@ describe("postProcessCoachingAdvice", () => {
       undefined,
       { e1rm },
     );
-    expect(scoped.recommendedWorkout?.[0]?.targetWeight).toBe("2 × 42 kg");
-    expect(scoped.recommendedWorkout?.[1]?.targetWeight).toBe("70kg");
+    expect(scoped.recommendedWorkout?.[0]?.targetWeightKg).toBe(84);
+    expect(scoped.recommendedWorkout?.[1]?.targetWeightKg).toBe(70);
   });
 
   it("handles weighted bodyweight (BW + 25kg), per-exercise user_override scoping, and German isolations", () => {
@@ -668,36 +861,51 @@ describe("postProcessCoachingAdvice", () => {
         {
           exerciseName: "Pull-Ups",
           targetSets: 3,
-          targetReps: "6-10",
-          targetWeight: "BW + 25kg",
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
+          loadType: "weighted_bodyweight",
+          targetWeightKg: 25,
           restSeconds: 150,
         },
         {
           exerciseName: "Bench Press",
           targetSets: 3,
-          targetReps: "6-10",
-          targetWeight: "80.5kg",
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
+          loadType: "external",
+          targetWeightKg: 80.5,
           restSeconds: 150,
         },
         {
           exerciseName: "Incline Bench Press",
           targetSets: 3,
-          targetReps: "6-10",
-          targetWeight: "67.5kg",
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
+          loadType: "external",
+          targetWeightKg: 67.5,
           prescriptionMode: "user_override",
           restSeconds: 150,
         },
         {
           exerciseName: "Bizepscurls",
           targetSets: 3,
-          targetReps: "10-12",
+          targetMetric: "reps",
+          targetRepsMin: 10,
+          targetRepsMax: 12,
           restSeconds: 60,
+          movementPattern: "isolation",
         },
         {
           exerciseName: "Kabelzug Flys",
           targetSets: 3,
-          targetReps: "12-15",
+          targetMetric: "reps",
+          targetRepsMin: 12,
+          targetRepsMax: 15,
           restSeconds: 60,
+          movementPattern: "isolation",
         },
       ],
     };
@@ -706,10 +914,11 @@ describe("postProcessCoachingAdvice", () => {
       e1rm,
     });
 
-    expect(result.recommendedWorkout?.[0]?.targetWeight).toBe("BW + 20kg");
+    expect(result.recommendedWorkout?.[0]?.loadType).toBe("weighted_bodyweight");
+    expect(result.recommendedWorkout?.[0]?.targetWeightKg).toBe(20);
     // Incline Bench Press unlocked via prescriptionMode='user_override', flat Bench Press stays clamped!
-    expect(result.recommendedWorkout?.[1]?.targetWeight).toBe("78kg");
-    expect(result.recommendedWorkout?.[2]?.targetWeight).toBe("67.5kg");
+    expect(result.recommendedWorkout?.[1]?.targetWeightKg).toBe(78);
+    expect(result.recommendedWorkout?.[2]?.targetWeightKg).toBe(67.5);
     // German compound isolations preserve 60s rest
     expect(result.recommendedWorkout?.[3]?.restSeconds).toBe(60);
     expect(result.recommendedWorkout?.[4]?.restSeconds).toBe(60);
@@ -759,14 +968,19 @@ describe("postProcessCoachingAdvice", () => {
             {
               exerciseName: "Schrägbankdrücken Kurzhanteln",
               targetSets: 3,
-              targetReps: "6-10",
-              targetWeight: "66kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 66,
             },
             {
               exerciseName: "Hip Flexor Stretch",
               targetSets: 2,
+              targetMetric: "duration",
               targetDurationSeconds: 60,
-              targetWeight: "Bodyweight",
+              movementPattern: "mobility_stretch",
+              loadType: "none",
             },
           ],
         },
@@ -779,16 +993,21 @@ describe("postProcessCoachingAdvice", () => {
         {
           exerciseName: "Schrägbankdrücken Kurzhanteln",
           targetSets: 3, // unreduced -> must clamp to 2
-          targetReps: "6-10",
-          targetWeight: "52kg", // double-discounted -> must snap back to 58kg
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
+          loadType: "external",
+          targetWeightKg: 52, // double-discounted -> must snap back to 58kg
           targetRpe: 8, // must cap at 6.5
           restSeconds: 120,
         },
         {
           exerciseName: "Hip Flexor Stretch",
-          targetSets: 2, // pure timed bodyweight stretch -> stays 2
+          targetSets: 2, // unloaded mobility_stretch -> stays 2
+          targetMetric: "duration",
           targetDurationSeconds: 60,
-          targetWeight: "Bodyweight",
+          movementPattern: "mobility_stretch",
+          loadType: "none",
         },
       ],
       trainingPlan: {
@@ -802,8 +1021,11 @@ describe("postProcessCoachingAdvice", () => {
               {
                 exerciseName: "Schrägbankdrücken Kurzhanteln",
                 targetSets: 3,
-                targetReps: "6-10",
-                targetWeight: "66kg",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
+                loadType: "external",
+                targetWeightKg: 66,
                 targetRpe: 8.5,
               },
             ],
@@ -821,14 +1043,15 @@ describe("postProcessCoachingAdvice", () => {
 
     expect(snapped.recommendedWorkout?.[0]).toMatchObject({
       targetSets: 2,
-      targetWeight: "58kg",
+      loadType: "external",
+      targetWeightKg: 58,
       targetRpe: 6.5,
     });
     expect(snapped.deloadAdjusted).toBe(true);
     expect(snapped.recommendedWorkout?.[1]).toMatchObject({
       targetSets: 2,
       targetDurationSeconds: 60,
-      targetWeight: "Bodyweight",
+      loadType: "none",
     });
     expect(overrides).toEqual([
       {
@@ -842,7 +1065,8 @@ describe("postProcessCoachingAdvice", () => {
     // Base trainingPlan stays untouched!
     expect(snapped.trainingPlan?.sessions[0]?.exercises[0]).toMatchObject({
       targetSets: 3,
-      targetWeight: "66kg",
+      loadType: "external",
+      targetWeightKg: 66,
       targetRpe: 8.5,
     });
 
@@ -867,7 +1091,7 @@ describe("postProcessCoachingAdvice", () => {
         overridesOut: overrideOutputs,
       },
     );
-    expect(allowedOverride.recommendedWorkout?.[0]?.targetWeight).toBe("52kg");
+    expect(allowedOverride.recommendedWorkout?.[0]?.targetWeightKg).toBe(52);
     expect(allowedOverride.recommendedWorkout?.[0]?.targetSets).toBe(3);
     expect(overrideOutputs).toEqual([]);
 
@@ -879,8 +1103,11 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Schrägbankdrücken Kurzhanteln",
             targetSets: 5,
-            targetReps: "6-10",
-            targetWeight: "70kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 70,
             targetRpe: 9.5,
             prescriptionMode: "user_override",
           },
@@ -895,12 +1122,12 @@ describe("postProcessCoachingAdvice", () => {
     expect(overCapped.deloadAdjusted).toBe(true);
     expect(overCapped.recommendedWorkout?.[0]).toMatchObject({
       targetSets: 3,
-      targetWeight: "64kg",
+      targetWeightKg: 64,
       targetRpe: 8.5,
     });
   });
 
-  it("enforces deterministic deload targets on the first turn when startDeload=true, keeps exact matches without deloadAdjusted, hardens regex scoping, and preserves base-plan RPE 8.5", () => {
+  it("enforces deterministic deload targets during active deload, keeps exact matches without deloadAdjusted, respects prescriptionMode scoping, and preserves base-plan RPE 8.5", () => {
     const e1rm: CoachActionRequestDto["insights"]["e1rm"] = {
       "Schrägbankdrücken Kurzhanteln": {
         e1rm: 80,
@@ -913,15 +1140,15 @@ describe("postProcessCoachingAdvice", () => {
         swapRecommended: false,
         progressionIncrementKg: 2,
         progression: {
-          action: "hold",
-          reasonCode: "working_within_range",
+          action: "deload",
+          reasonCode: "active_deload",
           lastWeightKg: 64,
           lastReps: [9, 8],
           targetRepMin: 6,
           targetRepMax: 10,
-          targetRpe: 8.5,
+          targetRpe: 6.5,
           stepKg: 2,
-          prescribedWeightKg: 64,
+          prescribedWeightKg: 58,
           allowWeightIncrease: false,
           isIsolation: false,
           adherence: { status: "met" },
@@ -938,15 +1165,15 @@ describe("postProcessCoachingAdvice", () => {
         swapRecommended: false,
         progressionIncrementKg: 2.5,
         progression: {
-          action: "hold",
-          reasonCode: "working_within_range",
+          action: "deload",
+          reasonCode: "active_deload",
           lastWeightKg: 60,
           lastReps: [8, 8],
           targetRepMin: 6,
           targetRepMax: 10,
-          targetRpe: 8.5,
+          targetRpe: 6.5,
           stepKg: 2.5,
-          prescribedWeightKg: 60,
+          prescribedWeightKg: 55,
           allowWeightIncrease: false,
           isIsolation: false,
           adherence: { status: "met" },
@@ -968,64 +1195,74 @@ describe("postProcessCoachingAdvice", () => {
             {
               exerciseName: "Schrägbankdrücken Kurzhanteln",
               targetSets: 3,
-              targetReps: "6-10",
-              targetWeight: "64kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 64,
             },
             {
               exerciseName: "Lat Pulldown",
               targetSets: 4,
-              targetReps: "6-10",
-              targetWeight: "60kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 60,
             },
           ],
         },
       ],
     };
 
-    // 1. First-turn chat-initiated deload (deloadStatus='none', startDeload=true)
-    const firstTurnOverrides: GuardrailOverride[] = [];
-    const firstTurn = postProcessCoachingAdvice(
+    // 1. Active deload clamps un-deloaded LLM workout targets deterministically
+    const activeTurnOverrides: GuardrailOverride[] = [];
+    const activeTurn = postProcessCoachingAdvice(
       {
-        coachMessage: "Wir starten den Deload.",
-        startDeload: true,
+        coachMessage: "Dein Deload-Training.",
         recommendedWorkout: [
           {
             exerciseName: "Schrägbankdrücken Kurzhanteln",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "64kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 64,
             targetRpe: 8.5,
           },
           {
             exerciseName: "Lat Pulldown",
             targetSets: 4,
-            targetReps: "6-10",
-            targetWeight: "60kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 60,
             targetRpe: 8.5,
           },
         ],
       },
       "planning",
-      "none",
+      "active",
       new Set(),
       activePlan,
       {
         e1rm,
-        question: "Bitte starte jetzt meine Deload-Woche.",
-        overridesOut: firstTurnOverrides,
+        question: "Was trainiere ich heute?",
+        overridesOut: activeTurnOverrides,
       },
     );
 
-    expect(firstTurn.startDeload).toBe(true);
-    expect(firstTurn.deloadAdjusted).toBe(true);
-    expect(firstTurn.recommendedWorkout?.[0]).toMatchObject({
+    expect(activeTurn.deloadAdjusted).toBe(true);
+    expect(activeTurn.recommendedWorkout?.[0]).toMatchObject({
       targetSets: 2,
-      targetWeight: "58kg",
+      targetWeightKg: 58,
       targetRpe: 6.5,
     });
-    expect(firstTurn.recommendedWorkout?.[1]).toMatchObject({
+    expect(activeTurn.recommendedWorkout?.[1]).toMatchObject({
       targetSets: 2,
-      targetWeight: "55kg",
+      targetWeightKg: 55,
       targetRpe: 6.5,
     });
 
@@ -1037,8 +1274,11 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Schrägbankdrücken Kurzhanteln",
             targetSets: 2,
-            targetReps: "6-10",
-            targetWeight: "58kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 58,
             targetRpe: 6.5,
           },
         ],
@@ -1086,16 +1326,22 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Schrägbankdrücken Kurzhanteln",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "58kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 58,
             targetRpe: 6.5,
             prescriptionMode: "user_override",
           },
           {
             exerciseName: "Lat Pulldown",
             targetSets: 4,
-            targetReps: "6-10",
-            targetWeight: "55kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 55,
             targetRpe: 6.5,
           },
         ],
@@ -1110,8 +1356,11 @@ describe("postProcessCoachingAdvice", () => {
                 {
                   exerciseName: "Schrägbankdrücken Kurzhanteln",
                   targetSets: 3,
-                  targetReps: "6-10",
-                  targetWeight: "64kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
+                  loadType: "external",
+                  targetWeightKg: 64,
                 },
               ],
             },
@@ -1127,7 +1376,7 @@ describe("postProcessCoachingAdvice", () => {
       },
     );
 
-    expect(scopedSets.recommendedWorkout?.[0]?.targetWeight).toBe("58kg");
+    expect(scopedSets.recommendedWorkout?.[0]?.targetWeightKg).toBe(58);
     expect(scopedSets.recommendedWorkout?.[0]?.targetSets).toBe(3);
     expect(scopedSets.recommendedWorkout?.[1]?.targetSets).toBe(2);
     // Base-plan invariant: newly created trainingPlan during active deload defaults RPE to 8.5, never 6.5
@@ -1149,8 +1398,11 @@ describe("postProcessCoachingAdvice", () => {
             {
               exerciseName: "Barbell Row",
               targetSets: 3,
-              targetReps: "6-10",
-              targetWeight: "80kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 80,
             },
           ],
         },
@@ -1164,8 +1416,11 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Barbell Row",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "80kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 80,
             targetRpe: 8,
           },
         ],
@@ -1180,7 +1435,7 @@ describe("postProcessCoachingAdvice", () => {
     expect(res.deloadAdjusted).toBe(true);
     expect(res.recommendedWorkout?.[0]).toMatchObject({
       targetSets: 2,
-      targetWeight: "72.5kg",
+      targetWeightKg: 72.5,
       targetRpe: 6.5,
     });
   });
@@ -1200,8 +1455,11 @@ describe("postProcessCoachingAdvice", () => {
                 {
                   exerciseName: "Barbell Row",
                   targetSets: 3,
-                  targetReps: "6-10",
-                  targetWeight: "80kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
+                  loadType: "external",
+                  targetWeightKg: 80,
                 },
               ],
             },
@@ -1211,8 +1469,11 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Barbell Row",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "80kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 80,
             targetRpe: 8.5,
           },
         ],
@@ -1227,12 +1488,12 @@ describe("postProcessCoachingAdvice", () => {
     expect(res.deloadAdjusted).toBe(true);
     expect(res.recommendedWorkout?.[0]).toMatchObject({
       targetSets: 2,
-      targetWeight: "72.5kg",
+      targetWeightKg: 72.5,
       targetRpe: 6.5,
     });
     expect(res.trainingPlan?.sessions[0]?.exercises[0]).toMatchObject({
       targetSets: 3,
-      targetWeight: "80kg",
+      targetWeightKg: 80,
       targetRpe: 8.5,
     });
   });
@@ -1252,8 +1513,11 @@ describe("postProcessCoachingAdvice", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 4,
-              targetReps: "6-8",
-              targetWeight: "100kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 100,
             },
           ],
         },
@@ -1274,8 +1538,11 @@ describe("postProcessCoachingAdvice", () => {
                 {
                   exerciseName: "Incline Dumbbell Press",
                   targetSets: 3,
-                  targetReps: "8-10",
-                  targetWeight: "60kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
+                  loadType: "external",
+                  targetWeightKg: 60,
                 },
               ],
             },
@@ -1285,9 +1552,15 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Incline Dumbbell Press",
             targetSets: 3,
-            targetReps: "8-10",
-            targetWeight: "60kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 60,
             targetRpe: 8.5,
+            equipmentType: "dumbbell",
+            movementPattern: "compound_push",
+            isPairedDumbbell: true,
           },
         ],
       },
@@ -1301,12 +1574,12 @@ describe("postProcessCoachingAdvice", () => {
     expect(res.deloadAdjusted).toBe(true);
     expect(res.recommendedWorkout?.[0]).toMatchObject({
       targetSets: 2,
-      targetWeight: "52kg",
+      targetWeightKg: 52,
       targetRpe: 6.5,
     });
     expect(res.trainingPlan?.sessions[0]?.exercises[0]).toMatchObject({
       targetSets: 3,
-      targetWeight: "60kg",
+      targetWeightKg: 60,
       targetRpe: 8.5,
     });
   });
@@ -1326,25 +1599,33 @@ describe("postProcessCoachingAdvice", () => {
             {
               exerciseName: "Schrägbankdrücken Kurzhanteln",
               targetSets: 3,
-              targetReps: "6-10",
-              targetWeight: "64kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 64,
             },
             {
               exerciseName: "Lat Pulldown",
               targetSets: 3,
-              targetReps: "8-10",
-              targetWeight: "60kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 60,
             },
             {
               exerciseName: "Farmer's Carry",
               targetSets: 3,
               targetDistanceMeters: 40,
-              targetWeight: "40kg",
+              loadType: "external",
+              targetWeightKg: 40,
             },
             {
               exerciseName: "Plank",
               targetSets: 2,
               targetDurationSeconds: 60,
+              loadType: "bodyweight",
             },
           ],
         },
@@ -1359,29 +1640,39 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Schrägbankdrücken Kurzhanteln",
             targetSets: 2,
-            targetReps: "6-10",
-            targetWeight: "50kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 50,
             targetRpe: 6.5,
             prescriptionMode: "pain_modified",
           },
           {
             exerciseName: "Lat Pulldown",
             targetSets: 1,
-            targetReps: "8-10",
-            targetWeight: "45kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 45,
             targetRpe: 6.5,
           },
           {
             exerciseName: "Farmer's Carry",
             targetSets: 2,
             targetDistanceMeters: 40,
-            targetWeight: "35kg",
+            loadType: "external",
+            targetWeightKg: 35,
             targetRpe: 8.5,
           },
           {
-            exerciseName: "Plank",
+            exerciseName: "Hip Flexor Stretch",
             targetSets: 2,
+            targetMetric: "duration",
             targetDurationSeconds: 60,
+            movementPattern: "mobility_stretch",
+            loadType: "none",
           },
         ],
       },
@@ -1393,13 +1684,13 @@ describe("postProcessCoachingAdvice", () => {
     );
 
     expect(painScoped.deloadAdjusted).toBe(true);
-    expect(painScoped.recommendedWorkout?.[0]?.targetWeight).toBe("50kg");
+    expect(painScoped.recommendedWorkout?.[0]?.targetWeightKg).toBe(50);
     expect(painScoped.recommendedWorkout?.[1]).toMatchObject({
       targetSets: 2,
-      targetWeight: "55kg",
+      targetWeightKg: 55,
     });
     expect(painScoped.recommendedWorkout?.[2]).toMatchObject({
-      targetWeight: "35kg",
+      targetWeightKg: 35,
       targetRpe: 6.5,
     });
     expect(painScoped.recommendedWorkout?.[3]?.targetRpe).toBeUndefined();
@@ -1412,14 +1703,20 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Schrägbankdrücken Kurzhanteln",
             targetSets: 1,
-            targetReps: "6-10",
-            targetWeight: "58kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 58,
           },
           {
             exerciseName: "Lat Pulldown",
             targetSets: 1,
-            targetReps: "8-10",
-            targetWeight: "55kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 55,
             prescriptionMode: "pain_modified",
           },
         ],
@@ -1447,7 +1744,15 @@ describe("postProcessCoachingAdvice", () => {
           sessionLabel: "Old W1",
           focusDescription: "Push",
           exercises: [
-            { exerciseName: "Bench Press", targetSets: 3, targetReps: "8", targetWeight: "80kg" },
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 80,
+            },
           ],
         },
         {
@@ -1455,7 +1760,15 @@ describe("postProcessCoachingAdvice", () => {
           sessionLabel: "Old W1B",
           focusDescription: "Pull",
           exercises: [
-            { exerciseName: "Row", targetSets: 3, targetReps: "8", targetWeight: "80kg" },
+            {
+              exerciseName: "Row",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 80,
+            },
           ],
         },
       ],
@@ -1475,8 +1788,11 @@ describe("postProcessCoachingAdvice", () => {
                 {
                   exerciseName: "Incline Dumbbell Press",
                   targetSets: 3,
-                  targetReps: "8-10",
-                  targetWeight: "60kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
+                  loadType: "external",
+                  targetWeightKg: 60,
                 },
               ],
             },
@@ -1488,8 +1804,11 @@ describe("postProcessCoachingAdvice", () => {
                 {
                   exerciseName: "Incline Dumbbell Press",
                   targetSets: 5,
-                  targetReps: "8-10",
-                  targetWeight: "70kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
+                  loadType: "external",
+                  targetWeightKg: 70,
                 },
               ],
             },
@@ -1499,9 +1818,15 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Incline Dumbbell Press",
             targetSets: 3,
-            targetReps: "8-10",
-            targetWeight: "60kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 60,
             targetRpe: 8.5,
+            equipmentType: "dumbbell",
+            movementPattern: "compound_push",
+            isPairedDumbbell: true,
           },
         ],
       },
@@ -1516,7 +1841,7 @@ describe("postProcessCoachingAdvice", () => {
     // Session 0 (3 sets @ 60kg -> 2 sets @ 52kg) governs over Session 1 (5 sets @ 70kg -> 3 sets @ 64kg) because structural replacement cleared old W1-D1 completion
     expect(res.recommendedWorkout?.[0]).toMatchObject({
       targetSets: 2,
-      targetWeight: "52kg",
+      targetWeightKg: 52,
       targetRpe: 6.5,
     });
   });
@@ -1535,8 +1860,11 @@ describe("postProcessCoachingAdvice", () => {
             {
               exerciseName: "Incline Dumbbell Press",
               targetSets: 3,
-              targetReps: "8-10",
-              targetWeight: "60kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 60,
             },
           ],
         },
@@ -1548,14 +1876,20 @@ describe("postProcessCoachingAdvice", () => {
             {
               exerciseName: "Incline Dumbbell Press",
               targetSets: 5,
-              targetReps: "8-10",
-              targetWeight: "70kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 70,
             },
             {
               exerciseName: "Lat Pulldown",
               targetSets: 3,
-              targetReps: "8-10",
-              targetWeight: "60kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 60,
             },
           ],
         },
@@ -1574,8 +1908,14 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Incline Dumbbell Press",
             targetSets: 3,
-            targetReps: "8-10",
-            targetWeight: "60kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 60,
+            equipmentType: "dumbbell",
+            movementPattern: "compound_push",
+            isPairedDumbbell: true,
           },
         ],
       },
@@ -1589,7 +1929,7 @@ describe("postProcessCoachingAdvice", () => {
     expect(wrappedUpdate.deloadAdjusted).toBe(true);
     expect(wrappedUpdate.recommendedWorkout?.[0]).toMatchObject({
       targetSets: 2,
-      targetWeight: "52kg",
+      targetWeightKg: 52,
       targetRpe: 6.5,
     });
 
@@ -1601,8 +1941,11 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Lat Pulldown",
             targetSets: 4,
-            targetReps: "8-10",
-            targetWeight: "60kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 60,
             targetRpe: 8,
             prescriptionMode: "pain_modified",
           },
@@ -1618,11 +1961,11 @@ describe("postProcessCoachingAdvice", () => {
     expect(painUpperClamp.deloadAdjusted).toBe(true);
     expect(painUpperClamp.recommendedWorkout?.[0]).toMatchObject({
       targetSets: 2,
-      targetWeight: "55kg",
+      targetWeightKg: 55,
       targetRpe: 6.5,
     });
 
-    // Omitted targetWeight under pain_modified stays omitted instead of injecting deloadTargetKg
+    // Omitted targetWeightKg under pain_modified stays omitted instead of injecting deloadTargetKg
     const painBodyweight = postProcessCoachingAdvice(
       {
         coachMessage: "Ohne Zusatzgewicht wegen Schulter.",
@@ -1630,7 +1973,10 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Lat Pulldown",
             targetSets: 1,
-            targetReps: "8-10",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "bodyweight",
             targetRpe: 6,
             prescriptionMode: "pain_modified",
           },
@@ -1642,7 +1988,7 @@ describe("postProcessCoachingAdvice", () => {
       activePlan,
     );
     expect(painBodyweight.deloadAdjusted).toBeUndefined();
-    expect(painBodyweight.recommendedWorkout?.[0]?.targetWeight).toBeUndefined();
+    expect(painBodyweight.recommendedWorkout?.[0]?.targetWeightKg).toBeUndefined();
 
     // 3. Standard mode enforces deterministic deload targets regardless of free-text phrasing
     const e1rmForDeload: CoachActionRequestDto["insights"]["e1rm"] = {
@@ -1678,8 +2024,11 @@ describe("postProcessCoachingAdvice", () => {
         {
           exerciseName: "Lat Pulldown",
           targetSets: 1,
-          targetReps: "8-10",
-          targetWeight: "50kg",
+          targetMetric: "reps" as const,
+          targetRepsMin: 8,
+          targetRepsMax: 10,
+          loadType: "external" as const,
+          targetWeightKg: 50,
         },
       ],
     };
@@ -1699,7 +2048,7 @@ describe("postProcessCoachingAdvice", () => {
         { e1rm: e1rmForDeload, question: q },
       );
       expect(clamped.deloadAdjusted).toBe(true);
-      expect(clamped.recommendedWorkout?.[0]?.targetWeight).toBe("57.5kg");
+      expect(clamped.recommendedWorkout?.[0]?.targetWeightKg).toBe(57.5);
       expect(clamped.recommendedWorkout?.[0]?.targetSets).toBe(2);
     }
 
@@ -1711,8 +2060,11 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Lat Pulldown",
             targetSets: 1,
-            targetReps: "8-10",
-            targetWeight: "50kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 50,
             targetRpe: 6,
             prescriptionMode: "pain_modified",
           },
@@ -1727,7 +2079,7 @@ describe("postProcessCoachingAdvice", () => {
     expect(painModified.deloadAdjusted).toBeUndefined();
     expect(painModified.recommendedWorkout?.[0]).toMatchObject({
       targetSets: 1,
-      targetWeight: "50kg",
+      targetWeightKg: 50,
       targetRpe: 6,
     });
 
@@ -1748,8 +2100,11 @@ describe("postProcessCoachingAdvice", () => {
                 {
                   exerciseName: "Lat Pulldown",
                   targetSets: 3,
-                  targetReps: "8-10",
-                  targetWeight: "57.5kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
+                  loadType: "external",
+                  targetWeightKg: 57.5,
                   targetRpe: 6.5,
                 },
               ],
@@ -1767,19 +2122,21 @@ describe("postProcessCoachingAdvice", () => {
     expect(midDeloadPlanResponse.trainingPlan?.sessions[0]?.exercises[0]).toMatchObject({
       exerciseName: "Lat Pulldown",
       targetSets: 3,
-      targetWeight: "64kg",
+      loadType: "external",
+      targetWeightKg: 64,
       targetRpe: 8.5,
     });
     expect(midDeloadPlanResponse.recommendedWorkout?.[0]).toMatchObject({
       exerciseName: "Lat Pulldown",
       targetSets: 2,
-      targetWeight: "57.5kg",
+      loadType: "external",
+      targetWeightKg: 57.5,
       targetRpe: 6.5,
     });
     expect(midDeloadPlanResponse.deloadAdjusted).toBeUndefined();
 
     // 6. Mid-deload trainingPlan update against an existing activePlan restores leaked deload
-    // targetSets (2 -> 4) and leaked unlogged targetWeight (55kg -> 60kg) back to base plan targets
+    // targetSets (2 -> 4) and leaked unlogged targetWeightKg (55 -> 60) back to base plan targets
     const priorActivePlan: CoachActionRequestDto["activePlan"] = {
       createdAt: "2026-12-01T00:00:00.000Z",
       cycleWeeks: 2,
@@ -1794,8 +2151,11 @@ describe("postProcessCoachingAdvice", () => {
             {
               exerciseName: "Cable Pushdown",
               targetSets: 4,
-              targetReps: "10-12",
-              targetWeight: "60kg",
+              targetMetric: "reps",
+              targetRepsMin: 10,
+              targetRepsMax: 12,
+              loadType: "external",
+              targetWeightKg: 60,
               targetRpe: 8.5,
             },
           ],
@@ -1816,8 +2176,11 @@ describe("postProcessCoachingAdvice", () => {
                 {
                   exerciseName: "Cable Pushdown",
                   targetSets: 2,
-                  targetReps: "10-12",
-                  targetWeight: "55kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 10,
+                  targetRepsMax: 12,
+                  loadType: "external",
+                  targetWeightKg: 55,
                   targetRpe: 6.5,
                 },
               ],
@@ -1834,20 +2197,39 @@ describe("postProcessCoachingAdvice", () => {
     expect(leakedPlanUpdate.trainingPlan?.sessions[0]?.exercises[0]).toMatchObject({
       exerciseName: "Cable Pushdown",
       targetSets: 4,
-      targetWeight: "60kg",
+      targetWeightKg: 60,
       targetRpe: 8.5,
     });
 
-    // 7. Omitting targetWeight on weighted exercises during deload backfills deterministic deload
-    // targetWeight (57.5kg from progression, 55kg from plannedWeightLookup) with deloadAdjusted=true,
-    // while leaving pure timed exercises (Plank) without targetWeight
+    // 7. Omitting targetWeightKg on external weighted exercises during deload backfills deterministic deload
+    // targetWeightKg (57.5 from progression, 55 from plannedWeightLookup) with deloadAdjusted=true,
+    // while leaving pure timed/bodyweight exercises (Plank) without targetWeightKg
     const omittedWeightDeload = postProcessCoachingAdvice(
       {
         coachMessage: "Deload-Einheit.",
         recommendedWorkout: [
-          { exerciseName: "Lat Pulldown", targetSets: 2, targetReps: "8-10" },
-          { exerciseName: "Cable Pushdown", targetSets: 2, targetReps: "10-12" },
-          { exerciseName: "Plank", targetSets: 2, targetDurationSeconds: 60 },
+          {
+            exerciseName: "Lat Pulldown",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "external",
+          },
+          {
+            exerciseName: "Cable Pushdown",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 10,
+            targetRepsMax: 12,
+            loadType: "external",
+          },
+          {
+            exerciseName: "Plank",
+            targetSets: 2,
+            targetDurationSeconds: 60,
+            loadType: "bodyweight",
+          },
         ],
       },
       "planning",
@@ -1857,9 +2239,9 @@ describe("postProcessCoachingAdvice", () => {
       { e1rm: e1rmForDeload },
     );
     expect(omittedWeightDeload.deloadAdjusted).toBe(true);
-    expect(omittedWeightDeload.recommendedWorkout?.[0]?.targetWeight).toBe("57.5kg");
-    expect(omittedWeightDeload.recommendedWorkout?.[1]?.targetWeight).toBe("55kg");
-    expect(omittedWeightDeload.recommendedWorkout?.[2]?.targetWeight).toBeUndefined();
+    expect(omittedWeightDeload.recommendedWorkout?.[0]?.targetWeightKg).toBe(57.5);
+    expect(omittedWeightDeload.recommendedWorkout?.[1]?.targetWeightKg).toBe(55);
+    expect(omittedWeightDeload.recommendedWorkout?.[2]?.targetWeightKg).toBeUndefined();
 
     // 8. Explicit user_override on trainingPlan preserves 2 sets while still restoring leaked weight/RPE
     const explicitReducedPlanSets = postProcessCoachingAdvice(
@@ -1876,8 +2258,11 @@ describe("postProcessCoachingAdvice", () => {
                 {
                   exerciseName: "Cable Pushdown",
                   targetSets: 2,
-                  targetReps: "10-12",
-                  targetWeight: "55kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 10,
+                  targetRepsMax: 12,
+                  loadType: "external",
+                  targetWeightKg: 55,
                   targetRpe: 6.5,
                   prescriptionMode: "user_override",
                 },
@@ -1895,11 +2280,11 @@ describe("postProcessCoachingAdvice", () => {
     expect(explicitReducedPlanSets.trainingPlan?.sessions[0]?.exercises[0]).toMatchObject({
       exerciseName: "Cable Pushdown",
       targetSets: 2,
-      targetWeight: "60kg",
+      targetWeightKg: 60,
       targetRpe: 8.5,
     });
 
-    // 9. Omitted targetWeight on weighted bodyweight exercises preserves the "BW + " prefix
+    // 9. Omitted targetWeightKg on weighted_bodyweight exercises preserves loadType and backfills stepped added weight
     const bwPlusPlan: CoachActionRequestDto["activePlan"] = {
       createdAt: "2026-12-01T00:00:00.000Z",
       cycleWeeks: 1,
@@ -1914,8 +2299,11 @@ describe("postProcessCoachingAdvice", () => {
             {
               exerciseName: "Weighted Dips",
               targetSets: 3,
-              targetReps: "8-10",
-              targetWeight: "BW + 20kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              loadType: "weighted_bodyweight",
+              targetWeightKg: 20,
             },
           ],
         },
@@ -1924,7 +2312,16 @@ describe("postProcessCoachingAdvice", () => {
     const omittedBwPlusWeight = postProcessCoachingAdvice(
       {
         coachMessage: "Deload-Einheit.",
-        recommendedWorkout: [{ exerciseName: "Weighted Dips", targetSets: 2, targetReps: "8-10" }],
+        recommendedWorkout: [
+          {
+            exerciseName: "Weighted Dips",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "weighted_bodyweight",
+          },
+        ],
       },
       "planning",
       "active",
@@ -1933,7 +2330,8 @@ describe("postProcessCoachingAdvice", () => {
       { e1rm: {} },
     );
     expect(omittedBwPlusWeight.deloadAdjusted).toBe(true);
-    expect(omittedBwPlusWeight.recommendedWorkout?.[0]?.targetWeight).toBe("BW + 17.5kg");
+    expect(omittedBwPlusWeight.recommendedWorkout?.[0]?.loadType).toBe("weighted_bodyweight");
+    expect(omittedBwPlusWeight.recommendedWorkout?.[0]?.targetWeightKg).toBe(17.5);
   });
 
   it("guards recordPlanLookups against falling back to W1-S1 during off_plan sessions and matches W{w}-S{n} keys", () => {
@@ -1948,7 +2346,15 @@ describe("postProcessCoachingAdvice", () => {
           sessionLabel: "Push",
           focusDescription: "Chest",
           exercises: [
-            { exerciseName: "Bench Press", targetSets: 5, targetReps: "8", targetWeight: "100kg" },
+            {
+              exerciseName: "Bench Press",
+              targetSets: 5,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 100,
+            },
           ],
         },
         {
@@ -1957,7 +2363,15 @@ describe("postProcessCoachingAdvice", () => {
           sessionLabel: "Pull",
           focusDescription: "Back",
           exercises: [
-            { exerciseName: "Barbell Row", targetSets: 3, targetReps: "8", targetWeight: "80kg" },
+            {
+              exerciseName: "Barbell Row",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 80,
+            },
           ],
         },
       ],
@@ -1971,8 +2385,11 @@ describe("postProcessCoachingAdvice", () => {
           {
             exerciseName: "Bench Press",
             targetSets: 2,
-            targetReps: "8",
-            targetWeight: "90kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+            loadType: "external",
+            targetWeightKg: 90,
             targetRpe: 6.5,
           },
         ],
@@ -1996,13 +2413,29 @@ describe("postProcessCoachingAdvice", () => {
               weekNumber: 1,
               sessionLabel: "Push",
               focusDescription: "Chest",
-              exercises: [{ exerciseName: "Bench Press", targetSets: 5, targetReps: "8" }],
+              exercises: [
+                {
+                  exerciseName: "Bench Press",
+                  targetSets: 5,
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 8,
+                },
+              ],
             },
             {
               weekNumber: 1,
               sessionLabel: "Pull",
               focusDescription: "Back",
-              exercises: [{ exerciseName: "Barbell Row", targetSets: 3, targetReps: "8" }],
+              exercises: [
+                {
+                  exerciseName: "Barbell Row",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 8,
+                },
+              ],
             },
           ],
         },
@@ -2013,5 +2446,138 @@ describe("postProcessCoachingAdvice", () => {
       activePlan,
     );
     expect(backfilled.recommendedWorkout?.[0]?.exerciseName).toBe("Barbell Row");
+  });
+
+  it("classifies compounds before empty secondaryMuscles, clamps superset rests symmetrically, strips orphan supersets, and strips recommendedWorkout on execution-mode PlanProposals", () => {
+    const res = postProcessCoachingAdvice(
+      {
+        coachMessage: "2-Wochen-Plan Vorschlag.",
+        trainingPlan: {
+          cycleWeeks: 2,
+          sessions: [
+            {
+              weekNumber: 1,
+              sessionLabel: "Tag 1",
+              focusDescription: "Upper + Hinge",
+              exercises: [
+                {
+                  // Empty secondaryMuscles on heavy RDL must STILL clamp to >=120s straight compound rest (not 90s!)
+                  exerciseName: "Rumänische Deadlifts",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
+                  restSeconds: 90,
+                  secondaryMuscles: [],
+                  movementPattern: "compound_hinge",
+                },
+                {
+                  // French Press must stay isolation (60-120s) via movementPattern regardless of language
+                  exerciseName: "French Press",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 10,
+                  targetRepsMax: 12,
+                  restSeconds: 60,
+                  movementPattern: "isolation",
+                },
+                {
+                  // Valid superset pair: compound clamps 30s -> 60s and 180s -> 120s
+                  exerciseName: "Bench Press",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
+                  restSeconds: 30,
+                  supersetId: "A",
+                  movementPattern: "compound_push",
+                },
+                {
+                  exerciseName: "Seated Cable Row",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
+                  restSeconds: 180,
+                  supersetId: "A",
+                  movementPattern: "compound_pull",
+                },
+                {
+                  // Valid isolation superset pair: clamps 20s -> 35s and 120s -> 75s
+                  exerciseName: "Incline Bench Curl",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 10,
+                  targetRepsMax: 15,
+                  restSeconds: 20,
+                  supersetId: "B",
+                  movementPattern: "isolation",
+                },
+                {
+                  exerciseName: "Cable Lateral Raise",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 10,
+                  targetRepsMax: 15,
+                  restSeconds: 120,
+                  supersetId: "B",
+                  movementPattern: "isolation",
+                },
+                {
+                  // Orphan supersetId ("Z" alone) is stripped and falls back to straight compound rest (>=120s)
+                  exerciseName: "Pull-Ups",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
+                  restSeconds: 60,
+                  supersetId: "Z",
+                  movementPattern: "compound_pull",
+                },
+                {
+                  // Rep-based core accessory keeps 60s rest instead of being clamped up to 120s compound rest
+                  exerciseName: "Hanging Leg Raise",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 10,
+                  targetRepsMax: 15,
+                  restSeconds: 60,
+                  movementPattern: "core",
+                },
+              ],
+            },
+          ],
+        },
+        recommendedWorkout: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            restSeconds: 60,
+          },
+        ],
+      },
+      "planning",
+      "none",
+      new Set(),
+      undefined,
+      { mode: "execution" },
+    );
+
+    // Unconfirmed execution-mode PlanProposal must NOT emit or backfill recommendedWorkout
+    expect(res.recommendedWorkout).toBeUndefined();
+
+    const exercises = res.trainingPlan?.sessions[0]?.exercises ?? [];
+    expect(exercises[0]?.restSeconds).toBe(120); // RDL compound floor
+    expect(exercises[1]?.restSeconds).toBe(60); // French Press stays isolation
+    expect(exercises[2]?.restSeconds).toBe(60); // Valid APS compound floor
+    expect(exercises[3]?.restSeconds).toBe(120); // Valid APS compound ceiling
+    expect(exercises[4]?.restSeconds).toBe(35); // Valid APS isolation floor (Incline Bench Curl)
+    expect(exercises[5]?.restSeconds).toBe(75); // Valid APS isolation ceiling
+    expect(exercises[6]?.supersetId).toBeUndefined(); // Orphan stripped
+    expect(exercises[6]?.restSeconds).toBe(120); // Reverted to straight compound floor
+    expect(exercises[7]?.restSeconds).toBe(60); // Core accessory keeps short hypertrophy rest
   });
 });

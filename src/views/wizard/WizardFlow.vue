@@ -16,12 +16,22 @@ import {
   AvatarGenderSchema,
   type AvatarStartBuild,
   AvatarStartBuildSchema,
+  canActivateLegsMaintainPreset,
   DEFAULT_AVATAR_PREFERENCE,
+  isLegsMaintainPresetActive,
   isRookieAvatarTier,
+  MAX_FOCUS_MUSCLES,
+  MAX_MAINTAIN_MUSCLES,
+  MUSCLE_GROUPS_ORDERED,
+  type NonDefaultMusclePriority,
   resolveRankAvatarPath,
+  splitMusclePriorities,
+  toggleLegsMaintainPreset,
+  toggleMusclePriority,
 } from "@/modules/sharedKernel/presentation";
 import AppHeader from "@/shared/presentation/components/AppHeader.vue";
 import { uiFieldClass } from "@/shared/presentation/components/ui/styles";
+import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
 import UiNumberField from "@/shared/presentation/components/ui/UiNumberField.vue";
 import UiTextarea from "@/shared/presentation/components/ui/UiTextarea.vue";
@@ -58,6 +68,44 @@ const selectedAvatarStartBuild = computed<AvatarStartBuild>({
 });
 
 const isEditMode = computed(() => route.query.mode === "edit");
+const isPrioritiesStep = computed(() => route.params.step === "priorities");
+const showEditHeader = computed(() => isEditMode.value || isPrioritiesStep.value);
+
+const priorityCounts = computed(() => splitMusclePriorities(userProfile.value.musclePriorities));
+const focusCount = computed(() => priorityCounts.value.focus.length);
+const maintainCount = computed(() => priorityCounts.value.maintain.length);
+const isLegsPresetActive = computed(() =>
+  isLegsMaintainPresetActive(userProfile.value.musclePriorities),
+);
+const canToggleLegsPreset = computed(() =>
+  canActivateLegsMaintainPreset(userProfile.value.musclePriorities),
+);
+
+function createPriorityGroupModel(target: NonDefaultMusclePriority) {
+  return computed<string[]>({
+    get: () => [...priorityCounts.value[target]],
+    set: (nextValues) => {
+      const current = new Set<string>(priorityCounts.value[target]);
+      const next = new Set(nextValues);
+      for (const muscle of MUSCLE_GROUPS_ORDERED) {
+        if (current.has(muscle) !== next.has(muscle)) {
+          userProfile.value.musclePriorities = toggleMusclePriority(
+            userProfile.value.musclePriorities,
+            muscle,
+            target,
+          );
+        }
+      }
+    },
+  });
+}
+
+const focusMusclesModel = createPriorityGroupModel("focus");
+const maintainMusclesModel = createPriorityGroupModel("maintain");
+
+function handleToggleLegsMaintainPreset(): void {
+  userProfile.value.musclePriorities = toggleLegsMaintainPreset(userProfile.value.musclePriorities);
+}
 
 const isPastRookie = computed<boolean>(
   () => !isRookieAvatarTier(userProgressStore.userProgress.level),
@@ -212,6 +260,7 @@ function handleNext() {
 }
 
 const currentStepTitle = computed(() => {
+  if (isPrioritiesStep.value) return t("wizard.steps.priorities.title");
   const stepId = stepper.current.value?.id;
   return stepId ? t(`wizard.steps.${stepId}.title`) : t("wizard.editProfile");
 });
@@ -235,7 +284,7 @@ function skipWizard() {
   <div class="h-full bg-background flex flex-col pt-safe overflow-hidden">
     <!-- Header -->
     <AppHeader
-      v-if="isEditMode"
+      v-if="showEditHeader"
       show-back
       :title="currentStepTitle"
       class="shrink-0"
@@ -283,9 +332,109 @@ function skipWizard() {
 
     <!-- Content Area -->
     <main class="flex-1 overflow-y-auto overscroll-y-contain px-6 pb-32 flex flex-col mt-4">
-      <div class="flex-1 min-w-0 w-full animate-in fade-in slide-in-from-right-4 duration-300" :key="currentStepIndex">
+      <div class="flex-1 min-w-0 w-full animate-in fade-in slide-in-from-right-4 duration-300" :key="isPrioritiesStep ? 'priorities' : currentStepIndex">
+        <!-- Muscle Priorities (Edit-Only) -->
+        <template v-if="isPrioritiesStep">
+          <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.priorities.heading") }}</h2>
+          <p class="text-muted-foreground mb-6 text-base font-medium">{{ t("wizard.steps.priorities.subtitle") }}</p>
+
+          <div class="flex flex-col gap-6">
+            <!-- Focus Section -->
+            <section class="flex flex-col gap-3">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-sm font-bold text-foreground">
+                  {{ t("wizard.steps.priorities.focusHeading") }}
+                </h3>
+                <UiBadge variant="info" class="tabular-nums">
+                  {{ focusCount }}/{{ MAX_FOCUS_MUSCLES }}
+                </UiBadge>
+              </div>
+              <p class="text-xs font-medium text-muted-foreground">
+                {{ t("wizard.steps.priorities.focusSubtitle") }}
+              </p>
+              <UiToggleGroup
+                type="multiple"
+                v-model="focusMusclesModel"
+                class="flex-row flex-wrap gap-2"
+                data-testid="priorities-focus-chips"
+              >
+                <UiToggleGroupItem
+                  v-for="muscle in MUSCLE_GROUPS_ORDERED"
+                  :key="`focus-${muscle}`"
+                  :value="muscle"
+                  size="sm"
+                  :disabled="
+                    focusCount >= MAX_FOCUS_MUSCLES &&
+                    userProfile.musclePriorities?.[muscle] !== 'focus'
+                  "
+                  class="w-auto h-auto px-3 py-1.5 text-xs font-semibold justify-center border border-white/10 bg-white/5 text-foreground/85 hover:bg-white/10 hover:border-primary/40 data-[state=on]:bg-primary/10 data-[state=on]:border-primary/20 data-[state=on]:text-primary data-[state=on]:shadow-sm"
+                >
+                  {{ t(`muscles.${muscle}`) }}
+                </UiToggleGroupItem>
+              </UiToggleGroup>
+            </section>
+
+            <!-- Maintain Section -->
+            <section class="flex flex-col gap-3">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-sm font-bold text-foreground">
+                  {{ t("wizard.steps.priorities.maintainHeading") }}
+                </h3>
+                <UiBadge variant="surface" class="tabular-nums shrink-0">
+                  {{ maintainCount }}/{{ MAX_MAINTAIN_MUSCLES }}
+                </UiBadge>
+              </div>
+              <p class="text-xs font-medium text-muted-foreground">
+                {{ t("wizard.steps.priorities.maintainSubtitle") }}
+              </p>
+              <div class="flex flex-wrap gap-2">
+                <UiButton
+                  type="button"
+                  variant="chip"
+                  size="xs"
+                  data-testid="priorities-legs-preset"
+                  :aria-pressed="isLegsPresetActive"
+                  :disabled="!canToggleLegsPreset"
+                  :class="
+                    isLegsPresetActive
+                      ? 'bg-orange-500/10 border-orange-500/20 text-orange-400 hover:bg-white/10'
+                      : 'border-white/15 text-foreground'
+                  "
+                  @click="handleToggleLegsMaintainPreset"
+                >
+                  {{ t("wizard.steps.priorities.legsPreset") }}
+                </UiButton>
+              </div>
+              <UiToggleGroup
+                type="multiple"
+                v-model="maintainMusclesModel"
+                class="flex-row flex-wrap gap-2"
+                data-testid="priorities-maintain-chips"
+              >
+                <UiToggleGroupItem
+                  v-for="muscle in MUSCLE_GROUPS_ORDERED"
+                  :key="`maintain-${muscle}`"
+                  :value="muscle"
+                  size="sm"
+                  :disabled="
+                    maintainCount >= MAX_MAINTAIN_MUSCLES &&
+                    userProfile.musclePriorities?.[muscle] !== 'maintain'
+                  "
+                  class="w-auto h-auto px-3 py-1.5 text-xs font-semibold justify-center border border-white/10 bg-white/5 text-foreground/85 hover:bg-white/10 hover:border-orange-500/40 data-[state=on]:bg-orange-500/10 data-[state=on]:border-orange-500/20 data-[state=on]:text-orange-400 data-[state=on]:shadow-sm"
+                >
+                  {{ t(`muscles.${muscle}`) }}
+                </UiToggleGroupItem>
+              </UiToggleGroup>
+            </section>
+
+            <p class="text-xs font-medium text-muted-foreground leading-relaxed">
+              {{ t("wizard.steps.priorities.nextPlanNote") }}
+            </p>
+          </div>
+        </template>
+
         <!-- Goal -->
-        <template v-if="stepper.isCurrent('goal')">
+        <template v-else-if="stepper.isCurrent('goal')">
           <h2 class="text-3xl font-bold mb-2 tracking-tight">{{ t("wizard.steps.goal.heading") }}</h2>
           <p class="text-muted-foreground mb-10 text-lg">{{ t("wizard.steps.goal.subtitle") }}</p>
           <UiToggleGroup type="multiple" v-model="userProfile.fitnessGoal">
@@ -478,7 +627,7 @@ function skipWizard() {
     </main>
 
     <!-- Bottom Action -->
-    <div v-if="!isEditMode" class="fixed bottom-0 left-0 right-0 p-6 bg-gradient-to-t from-background via-background to-transparent pb-safe">
+    <div v-if="!showEditHeader" class="fixed bottom-0 left-0 right-0 p-6 bg-gradient-to-t from-background via-background to-transparent pb-safe">
       <UiButton
         class="w-full h-16 rounded-xl text-lg font-bold tracking-wide transition-all data-[state=save]:bg-white data-[state=save]:text-black"
         :data-state="stepper.isLast.value ? 'save' : 'next'"

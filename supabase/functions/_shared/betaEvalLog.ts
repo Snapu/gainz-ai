@@ -6,6 +6,7 @@ const BETA_EVAL_INSERT_TIMEOUT_MS = 5_000;
 export type BetaCoachRequestKind = Exclude<TokenRequestKind, "classify">;
 export type BetaEvalCoachingMode = "planning" | "execution";
 export type BetaEvalWorkoutPhase = "planning" | "mid-workout" | "post-workout";
+export type BetaEvalMusclePriorities = Partial<Record<string, "focus" | "maintain">>;
 
 export interface WeightClampGuardrailOverride {
   kind?: "weight_clamp";
@@ -18,7 +19,7 @@ export interface WeightClampGuardrailOverride {
 
 export interface DeloadStripGuardrailOverride {
   kind: "deload_strip";
-  reasonCode: "active_deload" | "unsolicited_start_deload" | "negated_or_skeptical_deload";
+  reasonCode: "active_deload";
 }
 
 export type BetaEvalGuardrailOverride = WeightClampGuardrailOverride | DeloadStripGuardrailOverride;
@@ -36,6 +37,7 @@ export interface BetaEvalSourceDto {
     workoutDaysPerWeek?: number;
     workoutDurationMinutes?: number;
     equipmentAccess?: string[];
+    musclePriorities?: BetaEvalMusclePriorities;
   };
   insights: {
     acwr: number | null;
@@ -73,6 +75,7 @@ export interface BetaCoachEvalInputSnapshot {
     workoutDaysPerWeek?: number;
     workoutDurationMinutes?: number;
     equipmentAccess?: string[];
+    musclePriorities?: BetaEvalMusclePriorities;
   };
   workload: {
     acwr: number | null;
@@ -151,6 +154,15 @@ export function buildBetaEvalInputSnapshot(dto: BetaEvalSourceDto): BetaCoachEva
     };
   }
 
+  const sanitizedPriorities: Record<string, "focus" | "maintain"> = {};
+  if (dto.userProfile.musclePriorities) {
+    for (const [muscle, priority] of Object.entries(dto.userProfile.musclePriorities)) {
+      if (priority === "focus" || priority === "maintain") {
+        sanitizedPriorities[muscle] = priority;
+      }
+    }
+  }
+
   return {
     userProfile: {
       ...(dto.userProfile.fitnessGoal ? { fitnessGoal: dto.userProfile.fitnessGoal } : {}),
@@ -163,6 +175,9 @@ export function buildBetaEvalInputSnapshot(dto: BetaEvalSourceDto): BetaCoachEva
         : {}),
       ...(dto.userProfile.equipmentAccess
         ? { equipmentAccess: dto.userProfile.equipmentAccess }
+        : {}),
+      ...(Object.keys(sanitizedPriorities).length > 0
+        ? { musclePriorities: sanitizedPriorities }
         : {}),
     },
     workload: {

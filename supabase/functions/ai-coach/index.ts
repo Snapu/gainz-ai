@@ -6,7 +6,6 @@ import {
   EXECUTION_MODELS,
   generateWithFallback,
   PLANNING_MODELS,
-  RetryableModelError,
   streamWithFallback,
 } from "../_shared/gemini.ts";
 import {
@@ -20,6 +19,7 @@ import {
   parsePositiveIntEnv,
   readJsonBodyWithLimit,
 } from "../_shared/http.ts";
+import { formatPlanMetricsLines } from "../_shared/planMath.ts";
 import {
   type AuthorizeAiRequestRow,
   authorizeAiRequest,
@@ -35,11 +35,15 @@ import {
   type TokenRequestKind,
 } from "../_shared/tokenCost.ts";
 import { executeClassifyAction } from "./classify.ts";
-import { buildPlanIntegrityContext, validateTrainingPlanIntegrity } from "./planAudit.ts";
+import {
+  buildPlanIntegrityContext,
+  type PlanIntegrityResult,
+  type SoftPlanViolation,
+  validateTrainingPlanIntegrity,
+} from "./planAudit.ts";
 import {
   type GuardrailOverride,
   hasExplicitUserQuestion,
-  isNegatedOrSkepticalDeloadQuestion,
   postProcessCoachingAdvice,
 } from "./postProcess.ts";
 import {
@@ -61,8 +65,10 @@ import {
   type AiCoachRequestDto,
   aiCoachRequestDtoSchema,
   type CoachActionRequestDto,
+  type CoachingAdvice,
   createCoachingAdviceJsonSchema,
   extractCoachMessageSoFar,
+  hasTopLevelObjectField,
   parseCoachingAdviceResponse,
 } from "./schemas.ts";
 
@@ -125,78 +131,60 @@ function loadServerConfig(): AiCoachServerConfig | null {
   };
 }
 
-async function executeCoachAction(
-  dto: CoachActionRequestDto,
-  geminiApiKey: string,
-  authRow: AuthorizeAiRequestRow,
-  streamFn: typeof streamWithFallback,
-  onAccumulatedText?: (accumulatedText: string) => boolean | undefined,
-  onAttemptUsage?: (usage: AttemptTokenUsage) => void,
-) {
-  const isPlanningMode = dto.mode === "planning";
-  const allowPlanUpdate = shouldAllowPlanUpdate(dto.mode, dto.question);
-  const allowStartDeload =
-    dto.insights.deloadStatus !== "active" &&
-    hasExplicitUserQuestion(dto.question) &&
-    !isNegatedOrSkepticalDeloadQuestion(dto.question);
-  const thinkingLevel = "low";
-  const maxOutputTokens = isPlanningMode || allowPlanUpdate ? 8192 : 4096;
-  const isExtendedExecutionTimeout =
-    dto.previousMessages.length === 0 || dto.workoutPhase === "planning";
-  const timeoutMs = isPlanningMode ? 60_000 : isExtendedExecutionTimeout ? 55_000 : 40_000;
-  const prompt = assembleCoachingPrompt(dto);
-  const contents = buildBoundedConversationContents(
-    isPlanningMode ? [] : dto.previousMessages,
-    prompt,
+const MIN_REPAIR_BUDGET_MS = 18_000;
+
+const SOFT_VIOLATION_WEIGHT: Record<SoftPlanViolation, number> = {
+  session_duration_exceeded: 3,
+  focus_muscle_under_dosed: 3,
+  dedicated_maintenance_day: 3,
+  maintain_muscle_over_dosed: 2,
+  maintain_muscle_under_dosed: 2,
+  superset_gym_logistics: 1,
+};
+
+function scoreSoftViolations(audit: PlanIntegrityResult): number {
+  const weighted = audit.softViolations.reduce(
+    (sum, kind) => sum + (SOFT_VIOLATION_WEIGHT[kind] ?? 1),
+    0,
   );
+  return weighted * 10 + audit.diagnostics.length;
+}
 
-  const result = await streamFn({
-    geminiApiKey,
-    models: isPlanningMode ? PLANNING_MODELS : EXECUTION_MODELS,
-    contents,
-    systemInstruction: buildSystemInstruction(dto.mode),
-    responseJsonSchema: createCoachingAdviceJsonSchema(
-      dto.muscleGroups,
-      dto.mode,
-      allowPlanUpdate,
-      allowStartDeload,
+function buildPlanRepairPrompt(audit: PlanIntegrityResult): string {
+  const lines = [
+    "# plan_audit_repair",
+    "Your previous trainingPlan failed deterministic audit checks. Repair EVERY violation below and return the complete corrected JSON response.",
+    ...(audit.hardViolations.length > 0
+      ? [`hard_violations: [${audit.hardViolations.join(", ")}]`]
+      : []),
+    ...(audit.softViolations.length > 0
+      ? [`soft_violations: [${audit.softViolations.join(", ")}]`]
+      : []),
+    ...formatPlanMetricsLines(
+      audit.metrics.sessionEstimatedMinutes,
+      audit.metrics.weeklyMuscleSets,
     ),
-    temperature: 0.7,
-    topP: 0.9,
-    thinkingConfig: { level: thinkingLevel, includeThoughts: false },
-    maxOutputTokens,
-    timeoutMs,
-    parseResponse: (parsedJson) => {
-      const parsed = parseCoachingAdviceResponse(parsedJson, dto.mode);
-      if (isPlanningMode && parsed.trainingPlan) {
-        const audit = validateTrainingPlanIntegrity(
-          parsed.trainingPlan,
-          buildPlanIntegrityContext(dto),
-        );
-        if (!audit.ok) {
-          console.warn(
-            `[ai-coach] rejected_training_plan violations=${audit.violations.join(",")}`,
-          );
-          throw new RetryableModelError(`plan-integrity-failed:${audit.violations.join(",")}`);
-        }
-      }
-      return parsed;
-    },
-    onAccumulatedText: isPlanningMode ? undefined : onAccumulatedText,
-    onAttemptUsage,
-  });
+    "diagnostics:",
+    ...audit.diagnostics.map((d) => `- ${d}`),
+    "Fix ALL violations while honoring # session (days, sessionMins, location, equipment, priorities), # goals, # muscles, and # exercises. Keep coachMessage natural, concise, and aligned with the repaired plan — never mention this audit or internal schema fields.",
+  ];
+  return lines.join("\n");
+}
 
-  const completedSessionKeys =
-    dto.mode === "planning" ? new Set<string>() : new Set(dto.completedSessionKeys ?? []);
-
+function postProcessCoachCandidate(
+  rawAdvice: CoachingAdvice,
+  dto: CoachActionRequestDto,
+  completedSessionKeys: ReadonlySet<string>,
+): { advice: CoachingAdvice; guardrailOverrides: GuardrailOverride[] } {
   const guardrailOverrides: GuardrailOverride[] = [];
   const advice = postProcessCoachingAdvice(
-    result.data,
+    rawAdvice,
     dto.workoutPhase,
     dto.insights.deloadStatus,
     completedSessionKeys,
     dto.activePlan,
     {
+      mode: dto.mode,
       e1rm: dto.insights.e1rm,
       question: dto.question,
       isInPostDeloadReentry: dto.insights.isInPostDeloadReentry,
@@ -204,18 +192,209 @@ async function executeCoachAction(
       overridesOut: guardrailOverrides,
     },
   );
-  if (guardrailOverrides.length > 0) {
-    console.info("[ai-coach] guardrail_overrides", { count: guardrailOverrides.length });
+  return { advice, guardrailOverrides };
+}
+
+interface CoachCandidate {
+  advice: CoachingAdvice;
+  guardrailOverrides: GuardrailOverride[];
+  model: string;
+}
+
+interface PlanRepairParams {
+  initial: CoachCandidate;
+  dto: CoachActionRequestDto;
+  geminiApiKey: string;
+  streamFn: typeof streamWithFallback;
+  contents: ReturnType<typeof buildBoundedConversationContents>;
+  systemInstruction: string;
+  responseJsonSchema: Record<string, unknown>;
+  maxOutputTokens: number;
+  deadlineMs: number;
+  completedSessionKeys: ReadonlySet<string>;
+  onAttemptUsage?: (usage: AttemptTokenUsage) => void;
+}
+
+function selectRepairedCandidate(
+  initial: CoachCandidate,
+  initialAudit: PlanIntegrityResult,
+  repaired: CoachCandidate,
+  auditContext: ReturnType<typeof buildPlanIntegrityContext>,
+): CoachCandidate {
+  if (!repaired.advice.trainingPlan) {
+    if (!initialAudit.hardOk) {
+      throw new Error("plan-integrity-hard-failed:repair-omitted-plan");
+    }
+    return initial;
+  }
+
+  const repairedAudit = validateTrainingPlanIntegrity(repaired.advice.trainingPlan, auditContext);
+  if (!repairedAudit.hardOk) {
+    if (!initialAudit.hardOk) {
+      console.warn(
+        `[ai-coach] plan_repair_still_hard_failed hard=[${repairedAudit.hardViolations.join(",")}]`,
+      );
+      throw new Error(`plan-integrity-hard-failed:${repairedAudit.hardViolations.join(",")}`);
+    }
+    return initial;
+  }
+
+  if (!initialAudit.hardOk) return repaired;
+  return scoreSoftViolations(repairedAudit) <= scoreSoftViolations(initialAudit)
+    ? repaired
+    : initial;
+}
+
+async function auditAndRepairPlanCandidate(params: PlanRepairParams): Promise<CoachCandidate> {
+  const { initial, dto, deadlineMs } = params;
+  if (!initial.advice.trainingPlan) return initial;
+
+  const auditContext = buildPlanIntegrityContext(dto);
+  const initialAudit = validateTrainingPlanIntegrity(initial.advice.trainingPlan, auditContext);
+  if (initialAudit.ok) return initial;
+
+  console.warn(
+    `[ai-coach] plan_audit_flagged hard=[${initialAudit.hardViolations.join(",")}] soft=[${initialAudit.softViolations.join(",")}]`,
+  );
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs < MIN_REPAIR_BUDGET_MS) {
+    if (!initialAudit.hardOk) {
+      console.warn(
+        `[ai-coach] plan_hard_failed_insufficient_repair_budget remainingMs=${remainingMs}`,
+      );
+      throw new Error(`plan-integrity-hard-failed:${initialAudit.hardViolations.join(",")}`);
+    }
+    return initial;
+  }
+
+  const repairContents = [
+    ...params.contents,
+    { role: "model" as const, parts: [{ text: JSON.stringify(initial.advice) }] },
+    { role: "user" as const, parts: [{ text: buildPlanRepairPrompt(initialAudit) }] },
+  ];
+
+  try {
+    const repairedResult = await params.streamFn({
+      geminiApiKey: params.geminiApiKey,
+      models: [PLANNING_MODELS[0]],
+      contents: repairContents,
+      systemInstruction: params.systemInstruction,
+      responseJsonSchema: params.responseJsonSchema,
+      temperature: 0.5,
+      topP: 0.9,
+      thinkingConfig: { level: "medium", includeThoughts: false },
+      maxOutputTokens: params.maxOutputTokens,
+      timeoutMs: remainingMs,
+      parseResponse: (parsedJson) => parseCoachingAdviceResponse(parsedJson, dto.mode),
+      onAccumulatedText: undefined,
+      onAttemptUsage: params.onAttemptUsage,
+    });
+
+    const repairedCandidate: CoachCandidate = {
+      ...postProcessCoachCandidate(repairedResult.data, dto, params.completedSessionKeys),
+      model: repairedResult.model,
+    };
+    return selectRepairedCandidate(initial, initialAudit, repairedCandidate, auditContext);
+  } catch (repairErr) {
+    if (!initialAudit.hardOk) throw repairErr;
+    console.warn("[ai-coach] soft_plan_repair_failed_falling_back_to_initial", {
+      errorName: extractErrorName(repairErr),
+    });
+    return initial;
+  }
+}
+
+async function executeCoachAction(
+  dto: CoachActionRequestDto,
+  geminiApiKey: string,
+  authRow: AuthorizeAiRequestRow,
+  streamFn: typeof streamWithFallback,
+  onAccumulatedText?: (accumulatedText: string) => boolean | undefined,
+  onAttemptUsage?: (usage: AttemptTokenUsage) => void,
+  onPlanAttempted?: () => void,
+) {
+  const isPlanningMode = dto.mode === "planning";
+  const allowPlanUpdate = shouldAllowPlanUpdate(dto.mode, dto.question);
+  const allowDeloadProposal =
+    dto.mode === "execution" &&
+    dto.insights.deloadStatus !== "active" &&
+    !(dto.insights.isInPostDeloadReentry === true && !hasExplicitUserQuestion(dto.question));
+  const thinkingLevel = isPlanningMode ? "medium" : "low";
+  const maxOutputTokens = isPlanningMode || allowPlanUpdate ? 12288 : 4096;
+  const isExtendedExecutionTimeout =
+    dto.previousMessages.length === 0 || dto.workoutPhase === "planning";
+  const timeoutMs =
+    isPlanningMode || allowPlanUpdate ? 75_000 : isExtendedExecutionTimeout ? 55_000 : 40_000;
+  const deadlineMs = Date.now() + timeoutMs;
+
+  const prompt = assembleCoachingPrompt(dto);
+  const contents = buildBoundedConversationContents(
+    isPlanningMode ? [] : dto.previousMessages,
+    prompt,
+  );
+  const systemInstruction = buildSystemInstruction(dto.mode);
+  const responseJsonSchema = createCoachingAdviceJsonSchema(
+    dto.muscleGroups,
+    dto.mode,
+    allowPlanUpdate,
+    allowDeloadProposal,
+  );
+
+  // streamWithFallback handles infrastructure resilience only (429/5xx/timeout/invalid JSON).
+  // PlanAudit + single-model repair run strictly outside streamWithFallback (ADR-0008).
+  const initialResult = await streamFn({
+    geminiApiKey,
+    models: isPlanningMode ? PLANNING_MODELS : EXECUTION_MODELS,
+    contents,
+    systemInstruction,
+    responseJsonSchema,
+    temperature: 0.7,
+    topP: 0.9,
+    thinkingConfig: { level: thinkingLevel, includeThoughts: false },
+    maxOutputTokens,
+    timeoutMs,
+    parseResponse: (parsedJson) => parseCoachingAdviceResponse(parsedJson, dto.mode),
+    onAccumulatedText: isPlanningMode ? undefined : onAccumulatedText,
+    onAttemptUsage,
+  });
+
+  const completedSessionKeys =
+    dto.mode === "planning" ? new Set<string>() : new Set(dto.completedSessionKeys ?? []);
+
+  const initialCandidate: CoachCandidate = {
+    ...postProcessCoachCandidate(initialResult.data, dto, completedSessionKeys),
+    model: initialResult.model,
+  };
+  if (initialCandidate.advice.trainingPlan) {
+    onPlanAttempted?.();
+  }
+
+  const selected = await auditAndRepairPlanCandidate({
+    initial: initialCandidate,
+    dto,
+    geminiApiKey,
+    streamFn,
+    contents,
+    systemInstruction,
+    responseJsonSchema,
+    maxOutputTokens,
+    deadlineMs,
+    completedSessionKeys,
+    onAttemptUsage,
+  });
+
+  if (selected.guardrailOverrides.length > 0) {
+    console.info("[ai-coach] guardrail_overrides", { count: selected.guardrailOverrides.length });
   }
 
   return {
     payload: {
-      advice,
+      advice: selected.advice,
       quota: formatQuotaPayload(authRow),
       entitlement: formatEntitlementPayload(authRow),
     },
-    model: result.model,
-    guardrailOverrides,
+    model: selected.model,
+    guardrailOverrides: selected.guardrailOverrides,
   };
 }
 
@@ -241,9 +420,13 @@ function logRequestResultWriteFailure(
 
 function createPreviewEmitter(
   emit: (event: "preview" | "complete" | "error", data: unknown) => boolean,
+  suppressOnTrainingPlan = false,
 ): (accumulatedText: string) => boolean {
   let lastPreview = "";
   return (accumulatedText) => {
+    if (suppressOnTrainingPlan && hasTopLevelObjectField(accumulatedText, "trainingPlan")) {
+      return false;
+    }
     const preview = extractCoachMessageSoFar(accumulatedText);
     if (!preview || (!lastPreview && !preview.trim()) || preview.length <= lastPreview.length) {
       return false;
@@ -402,11 +585,11 @@ function createCoachStreamResponse(params: {
   const { dto, userId, subjectDigest, clientRequestId, config, authRow, quotaUsageDate, deps } =
     params;
   const refundFreeAllowance = authRow.admitted_source === "free_allowance";
-  const requestKind = deriveCoachRequestKind(dto);
   const entitlementSource = authRow.admitted_source ?? authRow.entitlement_source;
   const attemptUsages: AttemptTokenUsage[] = [];
   const encoder = new TextEncoder();
   const isPlanningMode = dto.mode === "planning";
+  const allowPlanUpdate = shouldAllowPlanUpdate(dto.mode, dto.question);
   let streamClosedOrCancelled = false;
   let keepaliveId: ReturnType<typeof setInterval> | undefined;
   const clearKeepalive = () => {
@@ -441,7 +624,7 @@ function createCoachStreamResponse(params: {
         }
       };
 
-      if (isPlanningMode) {
+      if (isPlanningMode || allowPlanUpdate) {
         keepaliveId = setInterval(() => {
           if (streamClosedOrCancelled) {
             clearKeepalive();
@@ -473,6 +656,7 @@ function createCoachStreamResponse(params: {
 
       const work = (async () => {
         let completedResult: Awaited<ReturnType<typeof executeCoachAction>> | null = null;
+        let attemptedPlanUpdate = false;
         try {
           let actionResult: Awaited<ReturnType<typeof executeCoachAction>>;
           try {
@@ -481,9 +665,12 @@ function createCoachStreamResponse(params: {
               config.geminiApiKey,
               authRow,
               deps.streamWithFallback,
-              isPlanningMode ? undefined : createPreviewEmitter(emit),
+              isPlanningMode ? undefined : createPreviewEmitter(emit, allowPlanUpdate),
               (usage) => {
                 attemptUsages.push(usage);
+              },
+              () => {
+                attemptedPlanUpdate = true;
               },
             );
           } catch (err) {
@@ -508,12 +695,16 @@ function createCoachStreamResponse(params: {
           emit("complete", actionResult.payload);
         } finally {
           close();
+          const resolvedRequestKind = deriveCoachRequestKind(
+            dto,
+            Boolean(completedResult?.payload.advice.trainingPlan) || attemptedPlanUpdate,
+          );
           const backgroundTasks: Promise<unknown>[] = [
             persistAttemptTokenUsages({
               attempts: attemptUsages,
               userId,
               usageDate: quotaUsageDate,
-              requestKind,
+              requestKind: resolvedRequestKind,
               entitlementSource,
               config,
               recordTokenUsage: deps.recordTokenUsage,
@@ -529,7 +720,7 @@ function createCoachStreamResponse(params: {
                 subjectDigest,
                 sessionDate: dto.localDate,
                 turnIndex: dto.previousMessages.length,
-                requestKind,
+                requestKind: resolvedRequestKind,
                 coachingMode: dto.mode,
                 workoutPhase: dto.workoutPhase,
                 locale: dto.locale,

@@ -37,5 +37,16 @@ export const useExerciseMuscleMapStore = defineStore("exerciseMuscleMap", () => 
     return getMuscleActivation(exerciseName, learnedMap.value);
   }
 
-  return { learnedMap, refresh, applyCleanupResults, clearMap, resolveMuscleActivation };
+  function resolveExerciseMetadata(exerciseName: string) {
+    return getMuscleActivation(exerciseName, learnedMap.value);
+  }
+
+  return {
+    learnedMap,
+    refresh,
+    applyCleanupResults,
+    clearMap,
+    resolveMuscleActivation,
+    resolveExerciseMetadata,
+  };
 });

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ChevronRight, Info, Sparkles } from "@lucide/vue";
 import { computed } from "vue";
-import { isBilateralDumbbellExercise } from "@/modules/trainingInsights/presentation";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
 import UiProgressionLine, {
@@ -12,9 +11,8 @@ import { t } from "@/shared/presentation/i18n";
 import type { DisplayExercise } from "../helpers/aiCoachPageHelpers";
 import {
   formatDurationMinutes,
-  formatDurationSeconds,
-  splitReps,
-  splitWeight,
+  formatExerciseLoad,
+  formatExerciseTarget,
 } from "../helpers/aiCoachPageHelpers";
 
 const props = defineProps<{
@@ -33,24 +31,15 @@ const emit = defineEmits<{
 }>();
 
 const displayTarget = computed(() => {
-  if (props.exercise.targetDistanceMeters != null) {
-    return {
-      label: t("coach.card.setsDistance"),
-      value: props.exercise.targetDistanceMeters,
-      unit: t("common.m"),
-    };
-  }
-  if (props.exercise.targetDurationSeconds != null) {
-    const formatted = formatDurationSeconds(props.exercise.targetDurationSeconds);
-    return {
-      label: t("coach.card.setsTime"),
-      value: formatted.value,
-      unit: formatted.unit === "min" ? t("common.min") : t("common.s"),
-    };
-  }
-
-  const repsInfo = splitReps(props.exercise.targetReps);
-  return { label: t("coach.card.setsReps"), value: repsInfo.value, unit: repsInfo.unit };
+  return (
+    formatExerciseTarget(props.exercise) ?? {
+      kind: "reps" as const,
+      label: t("coach.card.setsReps"),
+      value: "",
+      unit: "",
+      display: "",
+    }
+  );
 });
 
 function formatLoggedDuration(minutes: number): { value: string; unit: string } {
@@ -61,32 +50,13 @@ function formatLoggedDuration(minutes: number): { value: string; unit: string } 
   };
 }
 
-const displayWeight = computed(() => {
-  if (!props.exercise.targetWeight) return null;
-  return splitWeight(props.exercise.targetWeight);
-});
+const displayWeight = computed(() => formatExerciseLoad(props.exercise));
 
-const formattedWeightValue = computed(() => {
-  if (!displayWeight.value) return "";
-  if (displayWeight.value.value.startsWith("BW + ")) {
-    return `${t("common.bw")}${displayWeight.value.value.slice(2)}`;
-  }
-  return displayWeight.value.value;
-});
+const formattedWeightValue = computed(() => displayWeight.value?.value ?? "");
 
-const perDumbbellWeightLabel = computed<string | null>(() => {
-  if (!displayWeight.value || displayWeight.value.value.startsWith("BW")) return null;
-  if (displayWeight.value.unit.toLowerCase() !== "kg") return null;
-  const raw = props.exercise.targetWeight?.trim();
-  if (!raw || /[×x*]/i.test(raw) || /\d\s*[-–]\s*\d/.test(raw)) return null;
-  if (!isBilateralDumbbellExercise(props.exercise.exerciseName)) return null;
-  const match = raw.match(/^(\d+(?:[.,]\d+)?)\s*(?:kg)?$/i);
-  if (!match?.[1]) return null;
-  const totalKg = Number.parseFloat(match[1].replace(",", "."));
-  if (!Number.isFinite(totalKg) || totalKg <= 0) return null;
-  const halfKg = Math.round((totalKg / 2) * 100) / 100;
-  return `(2 × ${halfKg} ${t("common.kg")})`;
-});
+const perDumbbellWeightLabel = computed<string | null>(
+  () => displayWeight.value?.perHandLabel ?? null,
+);
 
 const formattedLoggedSets = computed(() =>
   (props.loggedSets ?? []).map((log) => ({
@@ -151,9 +121,18 @@ const formattedLoggedSets = computed(() =>
             <span class="text-micro text-muted-foreground/60 truncate">
               {{ displayTarget.label }}
             </span>
-            <div class="flex items-baseline mt-1.5 min-w-0 h-7">
-              <span class="text-lg font-black tabular-nums tracking-tight text-foreground shrink-0">{{ exercise.targetSets }}</span><span class="text-xs font-bold text-muted-foreground/60 mx-1 shrink-0">×</span><span class="text-lg font-black tabular-nums tracking-tight text-foreground truncate">{{ displayTarget.value }}</span>
-              <span v-if="displayTarget.unit" class="text-xs font-semibold text-muted-foreground/70 ml-1 shrink-0">{{ displayTarget.unit }}</span>
+            <div class="flex flex-col mt-1.5 min-w-0">
+              <div class="flex items-baseline min-w-0 h-7">
+                <span class="text-lg font-black tabular-nums tracking-tight text-foreground shrink-0">{{ exercise.targetSets }}</span><span class="text-xs font-bold text-muted-foreground/60 mx-1 shrink-0">×</span><span class="text-lg font-black tabular-nums tracking-tight text-foreground truncate">{{ displayTarget.value }}</span>
+                <span v-if="displayTarget.unit" class="text-xs font-semibold text-muted-foreground/70 ml-1 shrink-0">{{ displayTarget.unit }}</span>
+              </div>
+              <span
+                v-if="displayTarget.perSideSuffix"
+                data-testid="unilateral-per-side-hint"
+                class="text-xs font-medium text-muted-foreground/70 truncate"
+              >
+                {{ displayTarget.perSideSuffix }}
+              </span>
             </div>
           </div>
           
@@ -164,11 +143,20 @@ const formattedLoggedSets = computed(() =>
             </span>
             <div v-if="displayWeight" class="flex flex-col mt-1.5 min-w-0">
               <div class="flex items-baseline min-w-0 h-7">
-                <span v-if="displayWeight.value === 'BW'" class="text-lg font-black tracking-tight text-foreground truncate">
-                  {{ t("common.bw") }}
+                <span
+                  v-if="displayWeight.isPureBodyweight"
+                  data-testid="bodyweight-load-value"
+                  class="text-lg font-black tracking-tight text-foreground truncate"
+                >
+                  {{ displayWeight.value }}
                 </span>
                 <template v-else>
-                  <span class="text-lg font-black tabular-nums tracking-tight text-primary truncate">{{ formattedWeightValue }}</span>
+                  <span
+                    class="font-black tabular-nums tracking-tight text-primary truncate"
+                    :class="displayWeight.isWeightedBodyweight ? 'text-sm sm:text-base' : 'text-lg'"
+                  >
+                    {{ formattedWeightValue }}
+                  </span>
                   <span class="text-xs font-semibold text-muted-foreground/70 ml-1 shrink-0">{{ displayWeight.unit }}</span>
                 </template>
               </div>

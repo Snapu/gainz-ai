@@ -4,7 +4,6 @@ import {
   computeProgressionPrescription,
   computeWeightedTimedOrDistanceProgression,
   isWeightedExerciseLog,
-  parseRepRange,
   resolveLatestWorkingLoadFromLogs,
 } from "./progression";
 
@@ -25,16 +24,36 @@ function makeLog(
   };
 }
 
-describe("parseRepRange", () => {
-  it("parses hyphenated, en-dash, and single rep strings", () => {
-    expect(parseRepRange("6-10")).toEqual({ min: 6, max: 10 });
-    expect(parseRepRange("8 – 12")).toEqual({ min: 8, max: 12 });
-    expect(parseRepRange("10")).toEqual({ min: 10, max: 10 });
-    expect(parseRepRange("failure")).toBeNull();
-  });
-});
-
 describe("computeProgressionPrescription", () => {
+  it("normalizes single-sided and reversed numeric rep bounds from PriorPrescriptionTarget", () => {
+    const logs = [
+      makeLog("Bench Press", "2026-11-28T10:00:00Z", 80, 10, 8),
+      makeLog("Bench Press", "2026-11-28T10:03:00Z", 80, 10, 8.5),
+    ];
+
+    const singleSided = computeProgressionPrescription({
+      exerciseName: "Bench Press",
+      category: "upper-compound",
+      logs,
+      priorPrescription: { targetRepsMin: 10, targetWeightKg: 80 },
+    });
+    expect(singleSided?.targetRepMin).toBe(10);
+    expect(singleSided?.targetRepMax).toBe(10);
+    expect(singleSided?.adherence.prescribedRepsMin).toBe(10);
+    expect(singleSided?.adherence.prescribedRepsMax).toBe(10);
+
+    const reversed = computeProgressionPrescription({
+      exerciseName: "Bench Press",
+      category: "upper-compound",
+      logs,
+      priorPrescription: { targetRepsMin: 12, targetRepsMax: 8, targetWeightKg: 80 },
+    });
+    expect(reversed?.targetRepMin).toBe(8);
+    expect(reversed?.targetRepMax).toBe(12);
+    expect(reversed?.adherence.prescribedRepsMin).toBe(8);
+    expect(reversed?.adherence.prescribedRepsMax).toBe(12);
+  });
+
   it("forbids weight increase on 6-5-5 @ 78kg in 6-10 range (screenshot regression)", () => {
     const logs = [
       makeLog("Bankdrücken", "2026-11-28T10:00:00Z", 78, 6, 8.5),
@@ -48,7 +67,8 @@ describe("computeProgressionPrescription", () => {
       logs,
       primaryGoal: "build_muscle",
       priorPrescription: {
-        targetReps: "6-10",
+        targetRepsMin: 6,
+        targetRepsMax: 10,
         targetWeightKg: 78,
         targetRpe: 8.5,
       },
@@ -77,7 +97,8 @@ describe("computeProgressionPrescription", () => {
       category: "upper-compound",
       logs,
       priorPrescription: {
-        targetReps: "6-10",
+        targetRepsMin: 6,
+        targetRepsMax: 10,
         targetWeightKg: 78,
         targetRpe: 8.5,
       },
@@ -103,7 +124,8 @@ describe("computeProgressionPrescription", () => {
       category: "upper-compound",
       logs,
       priorPrescription: {
-        targetReps: "6-10",
+        targetRepsMin: 6,
+        targetRepsMax: 10,
         targetWeightKg: 78,
         targetRpe: 8.5,
       },
@@ -128,7 +150,8 @@ describe("computeProgressionPrescription", () => {
       category: "upper-compound",
       logs,
       priorPrescription: {
-        targetReps: "6-10",
+        targetRepsMin: 6,
+        targetRepsMax: 10,
         targetWeightKg: 78,
         targetRpe: 8.5,
       },
@@ -153,7 +176,8 @@ describe("computeProgressionPrescription", () => {
       category: "upper-compound",
       logs,
       priorPrescription: {
-        targetReps: "6-10",
+        targetRepsMin: 6,
+        targetRepsMax: 10,
         targetWeightKg: 78,
       },
     });
@@ -174,7 +198,8 @@ describe("computeProgressionPrescription", () => {
       category: "isolation",
       logs,
       priorPrescription: {
-        targetReps: "10-12",
+        targetRepsMin: 10,
+        targetRepsMax: 12,
         targetWeightKg: 30,
         targetRpe: 8.5,
       },
@@ -198,7 +223,8 @@ describe("computeProgressionPrescription", () => {
       category: "upper-compound",
       logs,
       priorPrescription: {
-        targetReps: "6-10",
+        targetRepsMin: 6,
+        targetRepsMax: 10,
         targetWeightKg: 70,
         targetRpe: 8.5,
       },
@@ -220,7 +246,8 @@ describe("computeProgressionPrescription", () => {
       category: "upper-compound",
       logs,
       priorPrescription: {
-        targetReps: "6-10",
+        targetRepsMin: 6,
+        targetRepsMax: 10,
         targetWeightKg: 80,
         targetRpe: 8.5,
       },
@@ -264,7 +291,8 @@ describe("computeProgressionPrescription", () => {
       logs,
       deloadActive: true,
       priorPrescription: {
-        targetReps: "6-10",
+        targetRepsMin: 6,
+        targetRepsMax: 10,
         targetWeightKg: 78,
         targetRpe: 8.5,
       },
@@ -291,7 +319,8 @@ describe("computeProgressionPrescription", () => {
       category: "lower-compound",
       logs,
       priorPrescription: {
-        targetReps: "5-5",
+        targetRepsMin: 5,
+        targetRepsMax: 5,
         targetWeightKg: 120,
         targetRpe: 8.5,
       },
@@ -315,7 +344,8 @@ describe("computeProgressionPrescription", () => {
       category: "upper-compound",
       logs,
       priorPrescription: {
-        targetReps: "6-10",
+        targetRepsMin: 6,
+        targetRepsMax: 10,
         targetWeightKg: 10,
         targetRpe: 8.5,
       },
@@ -483,5 +513,30 @@ describe("computeProgressionPrescription", () => {
         deloadActive: true,
       }),
     ).toBeNull();
+  });
+
+  it("bypasses the 15% light-load hold for weighted_bodyweight deloads so # exercises matches # program and DeloadOverlay", () => {
+    const logs = [
+      makeLog("Weighted Pull-Ups", "2026-12-10T10:00:00Z", 10, 8, 8.5),
+      makeLog("Weighted Pull-Ups", "2026-12-10T10:03:00Z", 10, 8, 8.5),
+    ];
+
+    const prescription = computeProgressionPrescription({
+      exerciseName: "Weighted Pull-Ups",
+      category: "upper-compound",
+      logs,
+      deloadActive: true,
+      explicitMetadata: {
+        equipmentType: "bodyweight",
+        movementPattern: "compound_pull",
+        loadType: "weighted_bodyweight",
+      },
+    });
+    expect(prescription).toMatchObject({
+      action: "deload",
+      lastWeightKg: 10,
+      prescribedWeightKg: 7.5,
+      targetRpe: 6.5,
+    });
   });
 });

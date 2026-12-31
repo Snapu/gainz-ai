@@ -1,4 +1,4 @@
-import { exerciseNameKey } from "@/modules/sharedKernel/domain";
+import { exerciseNameKey, isLoadType } from "@/modules/sharedKernel/domain";
 import type {
   DeloadExcludeRange,
   PriorPrescriptionTarget,
@@ -6,62 +6,65 @@ import type {
 import type { TrainingPlan } from "./trainingPlan";
 import type { CoachingMessage } from "./types";
 
-const EXACT_BODYWEIGHT_RE = /^(?:bodyweight|bw|körpergewicht|eigengewicht|eigengew\.?)$/i;
-const WEIGHTED_BODYWEIGHT_RE =
-  /^(?:bodyweight|bw|körpergewicht|eigengewicht|eigengew\.?)\s*\+\s*(\d+(?:[.,]\d+)?)/i;
-const PAIR_WEIGHT_RE = /^2\s*[×x*]\s*(\d+(?:[.,]\d+)?)/i;
-const RANGE_WEIGHT_RE = /(\d+(?:[.,]\d+)?)\s*[-–]\s*(\d+(?:[.,]\d+)?)/;
-const NUMERIC_WEIGHT_RE = /(\d+(?:[.,]\d+)?)/;
-
-function parseTargetWeightKg(targetWeight?: string): number | undefined {
-  if (!targetWeight) return undefined;
-  const trimmed = targetWeight.trim();
-  if (!trimmed || EXACT_BODYWEIGHT_RE.test(trimmed)) return undefined;
-
-  const bwPlusMatch = trimmed.match(WEIGHTED_BODYWEIGHT_RE);
-  if (bwPlusMatch?.[1]) {
-    const addedKg = Number.parseFloat(bwPlusMatch[1].replace(",", "."));
-    return Number.isFinite(addedKg) && addedKg > 0 ? addedKg : undefined;
-  }
-
-  const pairMatch = trimmed.match(PAIR_WEIGHT_RE);
-  if (pairMatch?.[1]) {
-    const perHand = Number.parseFloat(pairMatch[1].replace(",", "."));
-    return Number.isFinite(perHand) && perHand > 0
-      ? Math.round(perHand * 2 * 100) / 100
-      : undefined;
-  }
-
-  const rangeMatch = trimmed.match(RANGE_WEIGHT_RE);
-  if (rangeMatch?.[2]) {
-    const upper = Number.parseFloat(rangeMatch[2].replace(",", "."));
-    return Number.isFinite(upper) && upper > 0 ? upper : undefined;
-  }
-
-  const match = trimmed.match(NUMERIC_WEIGHT_RE);
-  if (!match?.[1]) return undefined;
-  const parsed = Number.parseFloat(match[1].replace(",", "."));
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
-
 interface RawPriorExercise {
   exerciseName?: unknown;
-  targetReps?: unknown;
-  targetWeight?: unknown;
+  targetMetric?: unknown;
+  targetRepsMin?: unknown;
+  targetRepsMax?: unknown;
+  loadType?: unknown;
+  targetWeightKg?: unknown;
   targetRpe?: unknown;
+}
+
+function resolveNumericPriorWeightKg(ex: RawPriorExercise): number | undefined {
+  if (
+    typeof ex.targetWeightKg !== "number" ||
+    !Number.isFinite(ex.targetWeightKg) ||
+    ex.targetWeightKg <= 0
+  ) {
+    return undefined;
+  }
+  if (isLoadType(ex.loadType) && (ex.loadType === "bodyweight" || ex.loadType === "none")) {
+    return undefined;
+  }
+  return ex.targetWeightKg;
+}
+
+function resolveNumericPriorRepBounds(
+  ex: RawPriorExercise,
+): { targetRepsMin: number; targetRepsMax: number } | undefined {
+  if (ex.targetMetric === "duration" || ex.targetMetric === "distance") {
+    return undefined;
+  }
+  const rawMin =
+    typeof ex.targetRepsMin === "number" &&
+    Number.isFinite(ex.targetRepsMin) &&
+    ex.targetRepsMin >= 1 &&
+    ex.targetRepsMin <= 100
+      ? Math.round(ex.targetRepsMin)
+      : undefined;
+  const rawMax =
+    typeof ex.targetRepsMax === "number" &&
+    Number.isFinite(ex.targetRepsMax) &&
+    ex.targetRepsMax >= 1 &&
+    ex.targetRepsMax <= 100
+      ? Math.round(ex.targetRepsMax)
+      : undefined;
+  const a = rawMin ?? rawMax;
+  const b = rawMax ?? rawMin;
+  if (a === undefined || b === undefined) return undefined;
+  return { targetRepsMin: Math.min(a, b), targetRepsMax: Math.max(a, b) };
 }
 
 function toPriorTarget(ex: RawPriorExercise): PriorPrescriptionTarget | null {
   if (typeof ex.exerciseName !== "string" || !ex.exerciseName.trim()) return null;
-  const targetReps =
-    typeof ex.targetReps === "string" && ex.targetReps.trim() ? ex.targetReps.trim() : undefined;
-  const targetWeightKg =
-    typeof ex.targetWeight === "string" ? parseTargetWeightKg(ex.targetWeight) : undefined;
+  const repBounds = resolveNumericPriorRepBounds(ex);
+  const targetWeightKg = resolveNumericPriorWeightKg(ex);
   const targetRpe =
     typeof ex.targetRpe === "number" && Number.isFinite(ex.targetRpe) ? ex.targetRpe : undefined;
 
   return {
-    ...(targetReps ? { targetReps } : {}),
+    ...(repBounds ?? {}),
     ...(targetWeightKg != null ? { targetWeightKg } : {}),
     ...(targetRpe != null ? { targetRpe } : {}),
   };

@@ -1,21 +1,36 @@
 import { computed, getCurrentInstance, nextTick, onActivated, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
+  buildTrainingPlanSummary,
   type CoachingAdvice,
   type CoachingMessage,
+  extractDeloadProposalFromMessageContent,
+  extractTrainingPlanFromMessageContent,
+  resolveDeloadProposalStatus,
+  resolvePlanProposalStatus,
   type SuggestedFollowUp,
   sanitizeSuggestedFollowUps,
 } from "@/modules/aiCoach/domain";
 import {
+  type ChatDeloadProposal,
+  type ChatPlanProposal,
   type DisplayExercise,
   getAiErrorDescription,
   renderMarkdown,
   tryParseCoachingAdvice,
   useAiOrchestratorStore,
   useCoachChatStore,
+  useTrainingPlanStore,
 } from "@/modules/aiCoach/presentation";
 import { useBillingStore } from "@/modules/billing/presentation";
 import { type DeloadTimestampStaleReason, useDeloadStore } from "@/modules/deload/presentation";
+import { useExerciseMuscleMapStore } from "@/modules/platform/presentation";
+import { useUserProfileStore } from "@/modules/profile/presentation";
+import type { MusclePriorities } from "@/modules/sharedKernel/presentation";
+import {
+  getMuscleActivation,
+  type MuscleActivation,
+} from "@/modules/trainingInsights/presentation";
 import { useKeyboard } from "@/shared/presentation/composables/useKeyboard";
 import { useToast } from "@/shared/presentation/composables/useToast";
 import { t } from "@/shared/presentation/i18n";
@@ -33,6 +48,8 @@ export interface ChatBubbleMessage {
   parsedAdvice?: CoachingAdvice | null;
   scratchpad?: string | null;
   recommendedWorkout?: DisplayExercise[];
+  planProposal?: ChatPlanProposal | null;
+  deloadProposal?: ChatDeloadProposal | null;
   deloadAdjusted?: boolean;
   workoutStaleReason?: DeloadTimestampStaleReason | null;
   requestPayload?: string | null;
@@ -84,6 +101,14 @@ function toCoachBubble(
   formatTimeFn: (d: Date | string) => string,
   isDev: boolean,
   getTimestampStaleReason: (timestampIso: string) => DeloadTimestampStaleReason | null,
+  proposalContext: {
+    activePlanCreatedAt?: string;
+    musclePriorities?: MusclePriorities;
+    sessionMinsHint?: number;
+    muscleMap: Record<string, MuscleActivation>;
+    deloadHistory: ReadonlyArray<{ startedAt: string }>;
+    isDeloadActive: boolean;
+  },
 ): ChatBubbleMessage {
   const parsedData = tryParseCoachingAdvice(msg.content);
   const msgIndex = indexById.get(msg.id);
@@ -97,7 +122,39 @@ function toCoachBubble(
       ? previous.content
       : null;
 
-  const recommendedWorkout = (parsedData?.recommendedWorkout as DisplayExercise[]) ?? undefined;
+  const rawPlan = extractTrainingPlanFromMessageContent(msg.content);
+  const planProposal: ChatPlanProposal | null = rawPlan
+    ? {
+        messageId: msg.id,
+        plan: rawPlan,
+        status: resolvePlanProposalStatus(msg, allMessages, proposalContext.activePlanCreatedAt),
+        summary: buildTrainingPlanSummary(rawPlan, {
+          musclePriorities: proposalContext.musclePriorities,
+          sessionMinsHint: proposalContext.sessionMinsHint,
+          resolveFallback: (name) => getMuscleActivation(name, proposalContext.muscleMap) ?? null,
+        }),
+      }
+    : null;
+
+  const rawDeloadProposal = extractDeloadProposalFromMessageContent(msg.content);
+  const deloadProposal: ChatDeloadProposal | null = rawDeloadProposal
+    ? {
+        messageId: msg.id,
+        proposal: rawDeloadProposal,
+        status: resolveDeloadProposalStatus(
+          msg,
+          allMessages,
+          proposalContext.deloadHistory,
+          proposalContext.isDeloadActive,
+        ),
+      }
+    : null;
+
+  // Suppress duplicate recommendedWorkout card on the same message when a PlanProposal is present
+  const recommendedWorkout = planProposal
+    ? undefined
+    : ((parsedData?.recommendedWorkout as DisplayExercise[]) ?? undefined);
+
   return {
     id: msg.id,
     role: "coach",
@@ -107,6 +164,8 @@ function toCoachBubble(
     parsedAdvice: parsedData,
     scratchpad: parsedData?.scratchpad ?? null,
     recommendedWorkout,
+    planProposal,
+    deloadProposal,
     deloadAdjusted: parsedData?.deloadAdjusted === true,
     workoutStaleReason: recommendedWorkout?.length ? getTimestampStaleReason(msg.timestamp) : null,
     requestPayload,
@@ -119,6 +178,9 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
   const router = useRouter();
   const orchestratorStore = useAiOrchestratorStore();
   const chatStore = useCoachChatStore();
+  const planStore = useTrainingPlanStore();
+  const userProfileStore = useUserProfileStore();
+  const muscleMapStore = useExerciseMuscleMapStore();
   const billingStore = useBillingStore();
   const deloadStore = useDeloadStore();
   const { toast } = useToast();
@@ -127,6 +189,7 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
   const userQuestion = ref("");
   const openScratchpads = ref<string[]>([]);
   const openRequestPayloads = ref<string[]>([]);
+  const inspectedProposalMessageId = ref<string | null>(null);
   const scrollContainerRef = ref<HTMLElement | null>(null);
 
   const isLoading = computed<boolean>(() => chatStore.isLoading);
@@ -145,6 +208,14 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
   const chatMessages = computed<ChatBubbleMessage[]>(() => {
     const allMessages = chatStore.messages;
     const indexById = new Map(allMessages.map((m, i) => [m.id, i]));
+    const proposalContext = {
+      activePlanCreatedAt: planStore.activePlan?.createdAt,
+      musclePriorities: userProfileStore.userProfile.musclePriorities,
+      sessionMinsHint: userProfileStore.userProfile.workoutDurationMinutes,
+      muscleMap: muscleMapStore.learnedMap,
+      deloadHistory: deloadStore.history,
+      isDeloadActive: deloadStore.phaseContext.isActive,
+    };
     const bubbles: ChatBubbleMessage[] = [];
 
     for (const msg of allMessages) {
@@ -160,6 +231,7 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
             formatTime,
             isDev,
             deloadStore.phaseContext.getTimestampStaleReason,
+            proposalContext,
           ),
         );
       }
@@ -167,6 +239,60 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
 
     return bubbles;
   });
+
+  const inspectedProposal = computed<ChatPlanProposal | null>(() => {
+    if (!inspectedProposalMessageId.value) return null;
+    return (
+      chatMessages.value.find((m) => m.id === inspectedProposalMessageId.value)?.planProposal ??
+      null
+    );
+  });
+
+  const isProposalSheetOpen = computed<boolean>({
+    get: () => inspectedProposal.value !== null,
+    set: (open) => {
+      if (!open) inspectedProposalMessageId.value = null;
+    },
+  });
+
+  const sessionMinsHint = computed<number | undefined>(
+    () => userProfileStore.userProfile.workoutDurationMinutes,
+  );
+
+  function openProposalDetails(messageId: string): void {
+    inspectedProposalMessageId.value = messageId;
+  }
+
+  function needsMidWorkoutConfirm(messageId: string): boolean {
+    return orchestratorStore.wouldProposalResetActiveWorkout(messageId);
+  }
+
+  function needsDeloadMidWorkoutConfirm(): boolean {
+    return orchestratorStore.wouldDeloadProposalAffectActiveWorkout();
+  }
+
+  function adoptPlanProposal(messageId: string): void {
+    const applied = orchestratorStore.adoptPlanProposal(messageId);
+    if (!applied) return;
+    toast({
+      title: t("coach.proposal.adoptedToastTitle"),
+      description: t("coach.proposal.adoptedToastDesc"),
+    });
+  }
+
+  function acceptDeloadProposal(messageId: string): void {
+    const accepted = orchestratorStore.acceptDeloadProposal(messageId);
+    if (!accepted) return;
+    toast({
+      title: t("coach.deloadProposal.acceptedToastTitle"),
+      description: t("coach.deloadProposal.acceptedToastDesc"),
+    });
+  }
+
+  function navigateToPlanTab(): void {
+    inspectedProposalMessageId.value = null;
+    router.push("/app/plan");
+  }
 
   const quickPrompts = computed<QuickPromptItem[]>(() => {
     return findFollowUpsInBubbles(chatMessages.value);
@@ -323,6 +449,9 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
     openRequestPayloads,
     scrollContainerRef,
     chatMessages,
+    inspectedProposal,
+    isProposalSheetOpen,
+    sessionMinsHint,
     quickPrompts,
     isKeyboardVisible,
     showStarterBadge,
@@ -337,7 +466,13 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
     toggleScratchpad,
     togglePayload,
     copyPayload,
+    openProposalDetails,
+    needsMidWorkoutConfirm,
+    needsDeloadMidWorkoutConfirm,
+    adoptPlanProposal,
+    acceptDeloadProposal,
     navigateToTrainTab,
+    navigateToPlanTab,
     scrollToBottom,
     renderMarkdown,
   };

@@ -235,6 +235,7 @@ const selectedDetail = computed(() => {
   const isTrendOverridden = status?.isTrendOverridden ?? false;
 
   const targets: VolumeLandmarks = {
+    mv: Math.round(rawTargets.mv),
     mev: Math.round(rawTargets.mev),
     mavLow: Math.round(rawTargets.mavLow),
     mavHigh: Math.round(rawTargets.mavHigh),
@@ -277,7 +278,7 @@ const selectedDetail = computed(() => {
       mavHighPct: (targets.mavHigh / maxDisplay) * 100,
       mrvPct: (targets.mrv / maxDisplay) * 100,
       currentPct: Math.min((roundedIsoWeekSets / maxDisplay) * 100, 100),
-      crossedMev: roundedIsoWeekSets >= targets.mev,
+      crossedMev: roundedIsoWeekSets > 0 && roundedIsoWeekSets >= targets.mev,
       crossedMrv: roundedIsoWeekSets >= targets.mrv,
     },
   };

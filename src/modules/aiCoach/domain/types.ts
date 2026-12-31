@@ -1,3 +1,10 @@
+import type {
+  EquipmentStation,
+  ExerciseMovementPattern,
+  LoadType,
+  SessionFocusType,
+  TargetMetric,
+} from "@shared-edge/planMath";
 import type { Entitlement } from "@/modules/billing/domain";
 import type { Event } from "@/modules/events/domain";
 import type { UserProfile } from "@/modules/profile/domain";
@@ -27,6 +34,7 @@ export interface CoachingAdviceRequest {
   question?: string;
   mode?: CoachingMode;
   activePlan?: TrainingPlan | null;
+  pendingProposal?: CoachingAdvice["trainingPlan"] | null;
   phaseSnapshot: TrainingPhaseSnapshot;
   priorPrescriptions?: Record<string, PriorPrescriptionTarget>;
   onStreamPreview?: (textSoFar: string) => void;
@@ -49,6 +57,10 @@ export type CoachingMessage = {
   logsCount: number;
   logsChecksum?: string;
   workoutContext?: CoachWorkoutContext;
+  /** ISO timestamp persisted when the user explicitly adopts a chat PlanProposal from this message. */
+  planProposalAppliedAt?: string;
+  /** ISO timestamp persisted when the user explicitly accepts a chat DeloadProposal from this message. */
+  deloadProposalAcceptedAt?: string;
 };
 
 export type CoachingAdviceError =
@@ -76,6 +88,9 @@ export interface ExerciseCleanupResult {
     exerciseName: string;
     primaryMuscle: string;
     secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+    equipmentType?: EquipmentStation;
+    movementPattern?: ExerciseMovementPattern;
+    isPairedDumbbell?: boolean;
     confidence: number;
   }>;
   entitlement?: Entitlement;
@@ -120,21 +135,28 @@ export function sanitizeSuggestedFollowUps(items: unknown): SuggestedFollowUp[] 
   return sanitized.length > 0 ? sanitized : undefined;
 }
 
+export interface DeloadProposal {
+  reason: string;
+}
+
 export interface CoachingAdvice {
   scratchpad?: string;
   coachMessage: string;
-  /** Set to true only when the athlete explicitly requests or confirms starting a deload phase. */
-  startDeload?: boolean;
+  /** Explicit user-authorized deload recommendation rendered as a 1-tap confirmation card in chat. */
+  deloadProposal?: DeloadProposal;
   /** Set by Edge post-processing when deload targets on recommendedWorkout were corrected. */
   deloadAdjusted?: boolean;
   suggestedFollowUps?: SuggestedFollowUp[];
   recommendedWorkout?: {
     exerciseName: string;
     targetSets: number;
-    targetReps?: string;
+    targetMetric?: TargetMetric;
+    targetRepsMin?: number;
+    targetRepsMax?: number;
     targetDurationSeconds?: number;
     targetDistanceMeters?: number;
-    targetWeight?: string;
+    loadType?: LoadType;
+    targetWeightKg?: number;
     targetRpe?: number;
     restSeconds?: number;
     isMetabolicProtocol?: boolean;
@@ -142,6 +164,10 @@ export interface CoachingAdvice {
     supersetId?: string;
     primaryMuscle?: string;
     secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+    movementPattern?: ExerciseMovementPattern;
+    equipmentType?: EquipmentStation;
+    isPairedDumbbell?: boolean;
+    isUnilateral?: boolean;
   }[];
   trainingPlan?: {
     cycleWeeks: number;
@@ -186,6 +212,7 @@ export interface PlannedSession {
   weekNumber: number;
   sessionLabel: string;
   focusDescription: string;
+  sessionFocus?: SessionFocusType;
   exercises: PlannedExercise[];
 }
 
@@ -196,10 +223,13 @@ export type PrescriptionMode = "standard" | "pain_modified" | "user_override";
 export interface PlannedExercise {
   exerciseName: string;
   targetSets: number;
-  targetReps?: string;
+  targetMetric?: TargetMetric;
+  targetRepsMin?: number;
+  targetRepsMax?: number;
   targetDurationSeconds?: number;
   targetDistanceMeters?: number;
-  targetWeight?: string;
+  loadType?: LoadType;
+  targetWeightKg?: number;
   targetRpe?: number;
   restSeconds?: number;
   notes?: string;
@@ -207,5 +237,9 @@ export interface PlannedExercise {
   isMetabolicProtocol?: boolean;
   primaryMuscle?: string;
   secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+  movementPattern?: ExerciseMovementPattern;
+  equipmentType?: EquipmentStation;
+  isPairedDumbbell?: boolean;
+  isUnilateral?: boolean;
   prescriptionMode?: PrescriptionMode;
 }

@@ -1,0 +1,27 @@
+# 45: Chat PlanProposal Card & Bottom Sheet, Store Wipe Fix & PlanTab Telemetry
+
+**Parent:** [Plan-First Structured Output, Deterministic PlanAudit, Muscle Priorities & Chat PlanProposals](./TICKET-041-spec-plan-first-audit-muscle-priorities-and-plan-proposals.md)  
+**Labels:** `ready-for-agent`, `tracer-bullet`, `domain`, `presentation`  
+**Blocked by:** [#43](./TICKET-043-deterministic-plan-math-audit-and-postprocess-fixes.md), [#44](./TICKET-044-plan-first-edge-pipeline-and-targeted-repair-turn.md)  
+**Status:** done
+
+**What to build:** Implement persisted explicit `PlanProposal` UX in `CoachTab` (compact summary card + full-cycle `UiBottomSheet` with Week 1/2 navigation & sticky Adopt footer + mid-workout confirmation guard), stop silent plan overwrites and chat wipes during `execution` mode, pass active `pendingProposal` on follow-up chat turns, display deterministic session duration & default-collapsed weekly planned-volume summary in `PlanTab`, and visually separate adjacent superset groups in `WorkoutExerciseList`.
+
+## Acceptance Criteria
+
+- [x] `aiCoach/domain` models `PlanProposalStatus` (`"pending" | "applied" | "superseded"`), adds optional `planProposalAppliedAt?: string` to `CoachingMessage` (persisted backward-compatibly in `LocalStorageMessageRepository`), and exposes pure domain functions:
+  - `resolvePlanProposalStatus(message, allMessages, activePlanCreatedAt?)`: returns `"applied"` when `planProposalAppliedAt` is set, `"superseded"` when a newer coach message carries a `trainingPlan` or `activePlanCreatedAt > message.timestamp`, else `"pending"`.
+  - `buildPlanProposalSummary(plan, musclePriorities?)`: projects cycle weeks, sessions/week, per-session estimated duration via `@shared-edge/planMath`, Week 1 single-line session rows, and Week 1 planned weekly sets (prioritizing `focus`/`maintain` muscles, or top 4 trained muscles when none are configured).
+- [x] `coachChatStore.ts` adds `markPlanProposalApplied(messageId, appliedAtIso)` persisting `planProposalAppliedAt` cleanly; `requestCoachingAdvice.ts` forwards the latest `"pending"` `PlanProposal` (if any) as optional `pendingProposal` in the Edge request DTO so multi-turn chat iterations before adopting see the pending draft.
+- [x] `aiOrchestratorStore.ts` cleanly separates `effectiveMode === "planning"` auto-activation from `execution` proposals (in both `handleCoachingSuccess` AND `applyRecoveredAdvice`):
+  - When `effectiveMode === "planning"` (including initial plan generation when `activePlan` is empty), newly generated `trainingPlan` activates immediately and `chatStore.retainOnlyMessage(userMessageId)` fires **strictly** for `explicitFullReset === true`.
+  - When `effectiveMode === "execution"`, an emitted `trainingPlan` is stored on the coach message as a `"pending"` `PlanProposal` without auto-overwriting `planStore.activePlan` or wiping chat history.
+  - Exposes `adoptPlanProposal(messageId)` applying the proposed `TrainingPlan` using existing `TrainingPlan.isStructuralReplacementFor` progress rules (preserving completions on `>= 50%` overlap; resetting completions/daily selection on `< 50%` redesign), **never wiping chat history**, marking `planProposalAppliedAt`, and updating `HomeTab`/`PlanTab` immediately.
+- [x] `useCoachChatViewModel.ts` and `CoachTab.vue` render `<PlanProposalCard>` (strictly adhering to Design Tokens: `UiCard`, `rounded-xl`, `UiBadge`, `active:scale-95`; zero direct store/domain imports in `CoachTab.vue`) whenever a coach message carries a `PlanProposal`:
+  - Compact 5-second-scan layout: header (`2-Week Plan · N×/week · ~X–Y min`), status badge (`Proposal` / `Applied` / `Superseded`), 1-line truncated Week 1 rows (`Session · ~42m · 5 ex. · SS`), compact priority weekly-set strip, and 2 actions: **Inspect Details** (opens `UiBottomSheet` with a Week 1 / Week 2 segmented toggle, existing `<WorkoutExerciseList show-rest />`, and a **sticky footer Adopt Plan CTA**) and 1-tap **Adopt Plan** (transitions to **Open in Plan Tab →** with `ArrowRight` once applied).
+  - If the athlete already has logged sets today (`todayLogsCount > 0`) and adopting is a structural replacement (`< 50%` overlap), prompts a concise inline/1-tap confirmation (_"You have an active workout today — switch plan now?"_) before resetting today's session.
+  - Suppresses rendering a duplicate `recommendedWorkout` card on the same message when a `PlanProposal` is present.
+- [x] `usePlanTabViewModel.ts` and `PlanTab.vue` display deterministic estimated session duration (`~42 min`) on each session card header and a **default-collapsed 1-line weekly planned-volume summary** (e.g., focus muscles or total weekly sets + `ChevronDown`) expanding on tap without disturbing `scrollToNextWorkout()`.
+- [x] `WorkoutExerciseList.vue` visually separates adjacent superset groups (`Superset A`, `Superset B`, etc., with clear vertical spacing between consecutive superset blocks so accent lines never visually fuse together).
+- [x] All new UI strings are localized in DE and EN with strictly athletic/scientific terminology.
+- [x] Unit tests covering `resolvePlanProposalStatus`, `buildPlanProposalSummary`, `aiOrchestratorStore.test.ts` (reload persistence, no chat wipe, initial-plan auto-apply vs. execution proposal, mid-workout guard, `pendingProposal` DTO forwarding), `useCoachChatViewModel.test.ts`, `PlanTab`, `WorkoutExerciseList.test.ts`, and `src/modules/architecture.boundaries.test.ts` pass cleanly.

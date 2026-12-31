@@ -1,6 +1,5 @@
 import { exerciseNameKey } from "@/modules/sharedKernel/domain";
 import type { PlannedSession, PlannedSessionInput } from "./types";
-import { upcastLegacyExercise } from "./upcaster";
 
 const MAX_SESSIONS_PER_WEEK = 7;
 const STRUCTURAL_OVERLAP_THRESHOLD = 0.5;
@@ -105,19 +104,15 @@ export class TrainingPlan {
   }
 
   /**
-   * Reconstitutes a TrainingPlan from storage, upcasting legacy exercises and assigning
-   * deterministic `W{week}-S{n}` IDs to legacy sessions that lack `id`.
+   * Reconstitutes a TrainingPlan from storage, assigning deterministic `W{week}-S{n}` IDs
+   * to any session that lacks an explicit `id`.
    */
   public static reconstitute(data: {
     createdAt: string;
     cycleWeeks: number;
     sessions: readonly PlannedSessionInput[];
   }): TrainingPlan {
-    const upcastedExercises = data.sessions.map((session) => ({
-      ...session,
-      exercises: session.exercises.map(upcastLegacyExercise),
-    }));
-    const sessions = assignSlotIds(upcastedExercises, true);
+    const sessions = assignSlotIds(data.sessions, true);
     return new TrainingPlan(data.createdAt, data.cycleWeeks, sessions);
   }
 

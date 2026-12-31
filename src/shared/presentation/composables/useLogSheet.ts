@@ -1,4 +1,5 @@
 import { ref } from "vue";
+import type { LoadType } from "@/modules/sharedKernel/presentation";
 import type { ExerciseLog } from "@/modules/trainingLogs/presentation";
 
 // Global singleton state for the log sheet
@@ -11,6 +12,9 @@ const prefillData = ref<{
   distance?: number;
   duration?: number;
   rpe?: number;
+  isPairedDumbbell?: boolean;
+  isUnilateral?: boolean;
+  loadType?: LoadType;
 } | null>(null);
 const restSeconds = ref<number | null>(null);
 
@@ -37,6 +41,9 @@ export function useLogSheet() {
       distance?: number;
       duration?: number;
       rpe?: number;
+      isPairedDumbbell?: boolean;
+      isUnilateral?: boolean;
+      loadType?: LoadType;
     },
     targetRestSeconds?: number | null,
   ) {

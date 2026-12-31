@@ -22,9 +22,13 @@ import {
   type CoachingMode,
   type CoachWorkoutContext,
   type DeloadCompletionState,
+  extractDeloadProposalFromMessageContent,
+  extractTrainingPlanFromMessageContent,
+  isWorkoutSupersededByPlanAdoption,
   matchesCoachWorkoutContext,
   type RecoverCoachingAdviceError,
   type RecoverCoachingAdviceResult,
+  resolveDeloadProposalStatus,
   resolveEffectiveCoachingMode,
   resolveTrainingPhaseSnapshot,
   type SessionCompletion,
@@ -45,7 +49,8 @@ import {
 } from "@/modules/trainingInsights/presentation";
 import { useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
 import { useTrainingSummaryStore } from "@/modules/trainingSummary/presentation";
-import { getCurrentBcp47Locale } from "@/shared/presentation/i18n";
+import { useToast } from "@/shared/presentation/composables/useToast";
+import { getCurrentBcp47Locale, t } from "@/shared/presentation/i18n";
 import { resolveTodaysCoachWorkoutWithMeta } from "../helpers/aiCoachPageHelpers";
 import { useCoachChatStore } from "./coachChatStore";
 import { useTrainingPlanStore } from "./trainingPlanStore";
@@ -102,10 +107,11 @@ function sanitizeStaleWorkoutMessages(
   isTimestampStale: (timestamp: string) => boolean,
   activeContext: CoachWorkoutContext,
 ): CoachingMessage[] {
-  return messages.map((msg) => {
+  return messages.map((msg, index) => {
     if (
       msg.role !== "coach" ||
       (!isTimestampStale(msg.timestamp) &&
+        !isWorkoutSupersededByPlanAdoption(messages, index) &&
         matchesCoachWorkoutContext(msg.workoutContext, activeContext))
     ) {
       return msg;
@@ -123,13 +129,15 @@ function sanitizeStaleWorkoutMessages(
   });
 }
 
+let messageIdSequence = 0;
+
 function createUserMessagePlaceholder(
   sessionId: string,
   logsCount: number,
   logsChecksum?: string,
 ): CoachingMessage {
   return {
-    id: `${Date.now()}-user`,
+    id: `${Date.now()}-${++messageIdSequence}-user`,
     role: "user",
     content: "AI request",
     timestamp: new Date().toISOString(),
@@ -147,7 +155,7 @@ function createCoachMessage(
   workoutContext?: CoachWorkoutContext,
 ): CoachingMessage {
   return {
-    id: `${Date.now()}-coach`,
+    id: `${Date.now()}-${++messageIdSequence}-coach`,
     role: "coach",
     content: responseText,
     timestamp: new Date().toISOString(),
@@ -158,7 +166,7 @@ function createCoachMessage(
   };
 }
 
-const PENDING_REQUEST_STORAGE_KEY = "ai-coach:pending-request";
+const PENDING_REQUEST_STORAGE_KEY = "ai-coach:pending-request-v2";
 const PENDING_REQUEST_TTL_MS = 30 * 60 * 1000;
 const RECOVERY_POLL_INTERVAL_MS = 2_000;
 const RECOVERY_MAX_POLL_ATTEMPTS = 35;
@@ -206,6 +214,7 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
   const trainingInsightsStore = useTrainingInsightsStore();
 
   const aiCoachService = createAiCoachService();
+  const { toast } = useToast();
   const wakeLock = useWakeLock();
   const visibility = useDocumentVisibility();
   const pendingCoachRequest = useLocalStorage<PendingCoachRequest | null>(
@@ -304,6 +313,13 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
     planStore.initialize();
     chatStore.initialize();
 
+    if (planStore.consumeLegacyPlanCleared()) {
+      toast({
+        title: t("plan.legacyResetTitle"),
+        description: t("plan.legacyResetDesc"),
+      });
+    }
+
     const preInitPendingRequestId = pendingCoachRequest.value?.clientRequestId;
 
     void (authStore.init?.() ?? Promise.resolve()).then(() => {
@@ -392,15 +408,15 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
       .andThen((accessToken) =>
         classifyExerciseNames(aiCoachService, unclassified, accessToken, (entitlement) => {
           billingStore.applyEntitlement(entitlement);
-        })
-          .andTee((cleanupResult) => {
-            if (cleanupResult.entitlement) {
-              billingStore.applyEntitlement(cleanupResult.entitlement);
-            }
-            exerciseMuscleMapStore.applyCleanupResults(cleanupResult);
-          })
-          .map(() => undefined),
+        }),
       )
+      .andTee((cleanupResult) => {
+        if (cleanupResult.entitlement) {
+          billingStore.applyEntitlement(cleanupResult.entitlement);
+        }
+        exerciseMuscleMapStore.applyCleanupResults(cleanupResult);
+      })
+      .map(() => undefined)
       .orElse((error) => {
         if (error === "unauthorized") {
           return errAsync("unauthorized" as const);
@@ -430,34 +446,33 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
     return request;
   }
 
-  function applyTrainingPlanIfPresent(
-    advice: CoachingAdvice,
-    userMessageId: string,
-    explicitFullReset: boolean,
+  function activateTrainingPlan(
+    proposedPlan: NonNullable<CoachingAdvice["trainingPlan"]>,
+    options: {
+      explicitFullReset: boolean;
+      retainOnlyUserMessageId?: string;
+    },
   ): boolean {
-    if (!advice.trainingPlan) return false;
-
     try {
+      const nowIso = new Date().toISOString();
       const newPlanDraft = TrainingPlan.create(
-        new Date().toISOString(),
-        advice.trainingPlan.cycleWeeks,
-        advice.trainingPlan.sessions,
+        nowIso,
+        proposedPlan.cycleWeeks,
+        proposedPlan.sessions,
       );
 
       const isFullPlanReset =
-        explicitFullReset ||
+        options.explicitFullReset ||
         !planStore.activePlan ||
         planStore.activePlan.sessions.length === 0 ||
         newPlanDraft.isStructuralReplacementFor(planStore.activePlan);
 
       const planCreatedAt =
-        !isFullPlanReset && planStore.activePlan
-          ? planStore.activePlan.createdAt
-          : new Date().toISOString();
+        !isFullPlanReset && planStore.activePlan ? planStore.activePlan.createdAt : nowIso;
       const newPlan = TrainingPlan.create(
         planCreatedAt,
-        advice.trainingPlan.cycleWeeks,
-        advice.trainingPlan.sessions,
+        proposedPlan.cycleWeeks,
+        proposedPlan.sessions,
       );
       if (isFullPlanReset) {
         planStore.clearCompletedSessions();
@@ -465,8 +480,9 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
         attemptedRegenerationPlanKey = null;
       }
       planStore.setPlan(newPlan);
-      if (isFullPlanReset) {
-        chatStore.retainOnlyMessage(userMessageId);
+      // Strictly retain only the triggering message during explicit planning-mode resets — NEVER on execution proposals.
+      if (options.explicitFullReset && options.retainOnlyUserMessageId) {
+        chatStore.retainOnlyMessage(options.retainOnlyUserMessageId);
       }
       return true;
     } catch (e) {
@@ -475,13 +491,90 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
     }
   }
 
+  function applyTrainingPlanIfPresent(
+    advice: CoachingAdvice,
+    userMessageId: string,
+    effectiveMode: CoachingMode,
+  ): boolean {
+    if (!advice.trainingPlan) return false;
+    // In execution mode, emitted trainingPlans stay as unapplied Chat PlanProposals until explicitly adopted.
+    if (effectiveMode !== "planning") return false;
+    return activateTrainingPlan(advice.trainingPlan, {
+      explicitFullReset: true,
+      retainOnlyUserMessageId: userMessageId,
+    });
+  }
+
+  function findProposedPlanByMessageId(
+    messageId: string,
+  ): NonNullable<CoachingAdvice["trainingPlan"]> | null {
+    const targetMsg = chatStore.messages.find((m) => m.id === messageId && m.role === "coach");
+    return targetMsg ? extractTrainingPlanFromMessageContent(targetMsg.content) : null;
+  }
+
+  function wouldProposalResetActiveWorkout(messageId: string): boolean {
+    const proposed = findProposedPlanByMessageId(messageId);
+    if (!proposed) return false;
+    const snapshot = buildPhaseSnapshot();
+    if (snapshot.todaysLogs.length === 0) return false;
+    if (!planStore.activePlan || planStore.activePlan.sessions.length === 0) return false;
+    const draft = TrainingPlan.create(
+      new Date().toISOString(),
+      proposed.cycleWeeks,
+      proposed.sessions,
+    );
+    return draft.isStructuralReplacementFor(planStore.activePlan);
+  }
+
+  function adoptPlanProposal(messageId: string): boolean {
+    const proposed = findProposedPlanByMessageId(messageId);
+    if (!proposed) return false;
+
+    const applied = activateTrainingPlan(proposed, { explicitFullReset: false });
+    if (!applied) return false;
+
+    chatStore.markPlanProposalApplied(messageId, new Date().toISOString());
+    exerciseMuscleMapStore.refresh();
+    return true;
+  }
+
+  function wouldDeloadProposalAffectActiveWorkout(): boolean {
+    const snapshot = buildPhaseSnapshot();
+    return snapshot.todaysLogs.some((log) => !log.synthetic && !log.isDeload);
+  }
+
+  function acceptDeloadProposal(messageId: string): boolean {
+    if (deloadStore.active) return false;
+    const targetMsg = chatStore.messages.find((m) => m.id === messageId && m.role === "coach");
+    if (!targetMsg || !extractDeloadProposalFromMessageContent(targetMsg.content)) return false;
+
+    const status = resolveDeloadProposalStatus(
+      targetMsg,
+      chatStore.messages,
+      deloadStore.history,
+      deloadStore.active,
+    );
+    if (status !== "pending") return false;
+
+    const { riskScore, triggeredBy, deloadCheckIn } = trainingInsightsStore.insights.fatigue;
+    const resolvedTriggers =
+      triggeredBy.length > 0
+        ? triggeredBy
+        : deloadCheckIn?.due
+          ? (["accumulatedWeeks"] as const)
+          : (["manual"] as const);
+    deloadStore.startDeload(riskScore, [...resolvedTriggers]);
+    chatStore.markDeloadProposalAccepted(messageId, new Date().toISOString());
+    return true;
+  }
+
   function handleCoachingSuccess(
     result: { advice: CoachingAdvice; entitlement?: Entitlement; requestPayload?: string },
     userMessageId: string,
     currentId: string,
     todayLogsCount: number,
     todayLogsChecksum: string,
-    isFullPlanReset: boolean,
+    effectiveMode: CoachingMode,
     dispatchWorkoutContext?: CoachWorkoutContext,
   ): void {
     if (result.entitlement) {
@@ -490,17 +583,8 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
     if (import.meta.env.DEV && result.requestPayload) {
       chatStore.updateMessageContent(userMessageId, result.requestPayload);
     }
-    const planWasApplied = applyTrainingPlanIfPresent(
-      result.advice,
-      userMessageId,
-      isFullPlanReset,
-    );
+    const planWasApplied = applyTrainingPlanIfPresent(result.advice, userMessageId, effectiveMode);
     exerciseMuscleMapStore.refresh();
-
-    if (result.advice.startDeload === true && !deloadStore.active) {
-      const { riskScore, triggeredBy } = trainingInsightsStore.insights.fatigue;
-      deloadStore.startDeload(riskScore, triggeredBy.length > 0 ? triggeredBy : ["manual"]);
-    }
 
     const postSnapshot = buildPhaseSnapshot();
     const messageWorkoutContext = Array.isArray(result.advice.recommendedWorkout)
@@ -509,13 +593,16 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
         : dispatchWorkoutContext
       : undefined;
 
-    const coachMessage = createCoachMessage(
-      currentId,
-      todayLogsCount,
-      JSON.stringify(result.advice),
-      todayLogsChecksum,
-      messageWorkoutContext,
-    );
+    const coachMessage: CoachingMessage = {
+      ...createCoachMessage(
+        currentId,
+        todayLogsCount,
+        JSON.stringify(result.advice),
+        todayLogsChecksum,
+        messageWorkoutContext,
+      ),
+      ...(planWasApplied ? { planProposalAppliedAt: new Date().toISOString() } : {}),
+    };
     chatStore.addMessage(coachMessage);
 
     chatStore.lastRequestState = {
@@ -542,7 +629,7 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
       pending.sessionId,
       todayLogsCount,
       todayLogsChecksum,
-      pending.mode === "planning",
+      pending.mode,
       pending.workoutContext,
     );
     activeAttemptToken = null;
@@ -876,7 +963,7 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
           currentId,
           todayLogsCount,
           todayLogsChecksum,
-          effectiveMode === "planning",
+          effectiveMode,
           dispatchWorkoutContext,
         );
       })
@@ -1268,6 +1355,10 @@ export const useAiOrchestratorStore = defineStore("aiOrchestrator", () => {
     initialize,
     requestAdvice,
     generateNewPlan,
+    adoptPlanProposal,
+    wouldProposalResetActiveWorkout,
+    acceptDeloadProposal,
+    wouldDeloadProposalAffectActiveWorkout,
     ensureSessionAdvice,
     classifyExercisesIfNeeded,
     clearPendingRequest,

@@ -2,6 +2,7 @@ export type {
   DeloadExcludeRange,
   DeloadOverlayExerciseShape,
   DeloadRecommendationKind,
+  ExerciseMetadata,
   FatigueRiskLevel,
   MuscleActivation,
   MuscleGroup,
@@ -15,7 +16,6 @@ export type {
 export {
   classifyStaticLandmark,
   getMuscleActivation,
-  isBilateralDumbbellExercise,
   normalizeExerciseName,
   RECOVERY_HOURS,
   resolveDeloadRecommendationKind,

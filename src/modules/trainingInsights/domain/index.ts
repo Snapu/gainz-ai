@@ -133,7 +133,7 @@ export function calculateTrainingInsights(
   // Only active and completed phases form exclusion windows; canceled deloads remain excluded from masking.
   const excludeRanges = [...deloadCtx.excludeRanges];
 
-  const e1rm = calculateE1RMInsights(logs, targetDate);
+  const e1rm = calculateE1RMInsights(logs, targetDate, overrideMap);
   const acwr = computeEWMAACWR(logs, targetDate, undefined, undefined, excludeRanges);
   const muscleGroups = calculateMuscleGroupInsights(
     logs,

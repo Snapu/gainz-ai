@@ -1,7 +1,18 @@
 import * as Sentry from "@sentry/vue";
 import { Result } from "neverthrow";
-import { isMuscleGroup, VALID_MUSCLE_GROUPS } from "@/modules/sharedKernel/domain";
+import { z } from "zod";
 import {
+  EQUIPMENT_STATIONS,
+  type EquipmentStation,
+  EXERCISE_MOVEMENT_PATTERNS,
+  type ExerciseMovementPattern,
+  isEquipmentStation,
+  isExerciseMovementPattern,
+  isMuscleGroup,
+  VALID_MUSCLE_GROUPS,
+} from "@/modules/sharedKernel/domain";
+import {
+  type ExerciseMetadata,
   getMuscleActivation,
   type MuscleActivation,
   type MuscleGroup,
@@ -9,10 +20,10 @@ import {
   type SecondaryMuscleActivation,
 } from "@/modules/trainingInsights/domain";
 
-/** Maximum number of learned exercise->muscle entries kept in localStorage. */
+/** Maximum number of learned exercise metadata entries kept in localStorage. */
 const MAX_MAP_ENTRIES = 200;
 
-/** Minimum AI confidence to accept a muscle-group classification into the learned map. */
+/** Minimum AI confidence to accept an exercise classification into the learned map. */
 const MIN_CLASSIFICATION_CONFIDENCE = 0.8;
 /** Fractional set credit applied to a secondary muscle when the AI omits the contribution field. */
 const DEFAULT_SECONDARY_CONTRIBUTION = 0.5;
@@ -29,19 +40,82 @@ export interface ExerciseMuscleMapRepository {
 interface StoredEntry {
   primaryMuscle: MuscleGroup;
   secondaryMuscles: SecondaryMuscleActivation[];
+  equipmentType?: EquipmentStation;
+  movementPattern?: ExerciseMovementPattern;
+  isPairedDumbbell?: boolean;
   updatedAt: number; // epoch ms, used for eviction
-}
-
-/** Legacy format before multi-muscle support was added. */
-interface LegacyStoredEntry {
-  muscleGroup: MuscleGroup;
-  updatedAt: number;
 }
 
 type StoredMap = Record<string, StoredEntry>;
 
-function isValidMuscleGroup(value: string): value is MuscleGroup {
-  return isMuscleGroup(value);
+const storedSecondaryMuscleSchema = z.object({
+  muscleGroup: z.string().refine(isMuscleGroup),
+  contribution: z.unknown().optional(),
+});
+
+const storedEntryRawSchema = z
+  .object({
+    primaryMuscle: z.unknown().optional(),
+    muscleGroup: z.unknown().optional(),
+    secondaryMuscles: z.unknown().optional(),
+    equipmentType: z.unknown().optional(),
+    movementPattern: z.unknown().optional(),
+    isPairedDumbbell: z.unknown().optional(),
+    updatedAt: z.unknown().optional(),
+  })
+  .passthrough();
+
+const storedEquipmentSchema = z.enum(EQUIPMENT_STATIONS);
+const storedMovementPatternSchema = z.enum(EXERCISE_MOVEMENT_PATTERNS);
+
+function isValidMuscleGroup(value: unknown): value is MuscleGroup {
+  return typeof value === "string" && isMuscleGroup(value);
+}
+
+function sanitizeSecondaryMuscles(raw: unknown): SecondaryMuscleActivation[] {
+  if (!Array.isArray(raw)) return [];
+  const result: SecondaryMuscleActivation[] = [];
+  for (const item of raw) {
+    const parsed = storedSecondaryMuscleSchema.safeParse(item);
+    if (!parsed.success) continue;
+    const rawContribution = parsed.data.contribution;
+    const contribution =
+      typeof rawContribution === "number" && Number.isFinite(rawContribution)
+        ? Math.min(1, Math.max(0, rawContribution))
+        : DEFAULT_SECONDARY_CONTRIBUTION;
+    result.push({ muscleGroup: parsed.data.muscleGroup, contribution });
+  }
+  return result;
+}
+
+function parseStoredEntry(raw: unknown): StoredEntry | null {
+  const parsed = storedEntryRawSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const e = parsed.data;
+  const primary = isValidMuscleGroup(e.primaryMuscle)
+    ? e.primaryMuscle
+    : isValidMuscleGroup(e.muscleGroup)
+      ? e.muscleGroup
+      : null;
+  if (!primary) return null;
+
+  const parsedEquip = storedEquipmentSchema.safeParse(e.equipmentType);
+  const equipmentType = parsedEquip.success ? parsedEquip.data : undefined;
+  const parsedPattern = storedMovementPatternSchema.safeParse(e.movementPattern);
+  const movementPattern = parsedPattern.success ? parsedPattern.data : undefined;
+  const isPairedDumbbell =
+    equipmentType === "dumbbell" && e.isPairedDumbbell === true ? true : undefined;
+  const updatedAt =
+    typeof e.updatedAt === "number" && Number.isFinite(e.updatedAt) ? e.updatedAt : Date.now();
+
+  return {
+    primaryMuscle: primary,
+    secondaryMuscles: sanitizeSecondaryMuscles(e.secondaryMuscles),
+    ...(equipmentType ? { equipmentType } : {}),
+    ...(movementPattern ? { movementPattern } : {}),
+    ...(isPairedDumbbell ? { isPairedDumbbell } : {}),
+    updatedAt,
+  };
 }
 
 const loadStoredMap = Result.fromThrowable(
@@ -55,28 +129,15 @@ const saveStoredMap = Result.fromThrowable(
   () => "save-failed" as const,
 );
 
-/** Load the learned map from storage, migrating legacy entries on the fly. */
+/** Load and validate the learned ExerciseMetadata map from storage at the ACL boundary. */
 function loadMap(repository: ExerciseMuscleMapRepository): StoredMap {
   return loadStoredMap(repository)
     .map((parsed) => {
-      // Migrate legacy entries that have the old { muscleGroup, updatedAt } shape
       const result: StoredMap = {};
-      for (const [key, entry] of Object.entries(parsed as Record<string, unknown>)) {
-        if (!entry || typeof entry !== "object") continue;
-        const e = entry as Record<string, unknown>;
-        if ("primaryMuscle" in e) {
-          // Already new format
-          result[key] = e as unknown as StoredEntry;
-        } else if ("muscleGroup" in e) {
-          // Legacy format - migrate gracefully
-          const legacy = e as unknown as LegacyStoredEntry;
-          if (isValidMuscleGroup(legacy.muscleGroup)) {
-            result[key] = {
-              primaryMuscle: legacy.muscleGroup,
-              secondaryMuscles: [],
-              updatedAt: legacy.updatedAt,
-            };
-          }
+      for (const [key, rawEntry] of Object.entries(parsed as Record<string, unknown>)) {
+        const validated = parseStoredEntry(rawEntry);
+        if (validated) {
+          result[key] = validated;
         }
       }
       return result;
@@ -84,7 +145,6 @@ function loadMap(repository: ExerciseMuscleMapRepository): StoredMap {
     .unwrapOr({});
 }
 
-/** Save the map to storage. */
 function saveMap(map: StoredMap, repository: ExerciseMuscleMapRepository): void {
   void saveStoredMap(repository, map);
 }
@@ -95,7 +155,6 @@ function evictMapIfNeeded(map: StoredMap): StoredMap {
   if (keys.length <= MAX_MAP_ENTRIES) return map;
 
   const sorted = keys.sort((a, b) => (map[a]?.updatedAt ?? 0) - (map[b]?.updatedAt ?? 0));
-  // Remove exactly the excess entries (oldest first) to bring the map back to the cap.
   const excessCount = keys.length - MAX_MAP_ENTRIES;
   const toRemove = sorted.slice(0, excessCount);
   for (const key of toRemove) {
@@ -112,10 +171,7 @@ function evictMapIfNeeded(map: StoredMap): StoredMap {
 }
 
 /**
- * Learn exercise->muscle activation mappings from an AI response.
- * Accepts both the new schema ({ primaryMuscle, secondaryMuscles }) and the legacy
- * single-muscle schema ({ muscleGroup }) for backwards compatibility.
- *
+ * Learn full ExerciseMetadata mappings from an AI coaching response (`TrainingPlan` / `recommendedWorkout`).
  * Call this after each successful AI response.
  */
 export function learnFromCoachingAdvice(
@@ -123,6 +179,9 @@ export function learnFromCoachingAdvice(
     exerciseName: string;
     primaryMuscle?: string;
     secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+    equipmentType?: string;
+    movementPattern?: string;
+    isPairedDumbbell?: boolean;
     /** @deprecated Legacy field - use primaryMuscle instead. */
     muscleGroup?: string;
   }>,
@@ -138,7 +197,6 @@ export function learnFromCoachingAdvice(
   for (const ex of exercises) {
     if (!ex.exerciseName) continue;
 
-    // Resolve primary muscle: prefer new field, fall back to legacy muscleGroup
     const rawPrimary = ex.primaryMuscle ?? ex.muscleGroup;
     if (!rawPrimary) continue;
 
@@ -152,29 +210,30 @@ export function learnFromCoachingAdvice(
       continue;
     }
 
-    // Validate and resolve secondary muscles (silently drop invalid entries)
-    const secondaryMuscles: SecondaryMuscleActivation[] = [];
-    for (const sec of ex.secondaryMuscles ?? []) {
-      if (!isValidMuscleGroup(sec.muscleGroup)) continue;
-      const contribution =
-        typeof sec.contribution === "number"
-          ? Math.min(1, Math.max(0, sec.contribution))
-          : DEFAULT_SECONDARY_CONTRIBUTION;
-      secondaryMuscles.push({ muscleGroup: sec.muscleGroup, contribution });
-    }
-
     const key = normalizeExerciseName(ex.exerciseName);
     if (!key) continue;
 
-    // Never overwrite entries that exist in the default activation map.
-    // The default map contains hand-verified, high-quality mappings - AI-learned entries
-    // should only fill gaps for exercises the default map doesn't know about.
+    // Never overwrite hand-verified static seed entries.
     if (getMuscleActivation(ex.exerciseName)) {
       skippedCount++;
       continue;
     }
 
-    map[key] = { primaryMuscle: rawPrimary, secondaryMuscles, updatedAt: now };
+    const equipmentType = isEquipmentStation(ex.equipmentType) ? ex.equipmentType : undefined;
+    const movementPattern = isExerciseMovementPattern(ex.movementPattern)
+      ? ex.movementPattern
+      : undefined;
+    const isPairedDumbbell =
+      equipmentType === "dumbbell" && ex.isPairedDumbbell === true ? true : undefined;
+
+    map[key] = {
+      primaryMuscle: rawPrimary,
+      secondaryMuscles: sanitizeSecondaryMuscles(ex.secondaryMuscles),
+      ...(equipmentType ? { equipmentType } : {}),
+      ...(movementPattern ? { movementPattern } : {}),
+      ...(isPairedDumbbell ? { isPairedDumbbell } : {}),
+      updatedAt: now,
+    };
     learnedCount++;
   }
 
@@ -194,23 +253,25 @@ export function learnFromCoachingAdvice(
 }
 
 /**
- * Get the learned exercise->activation map, formatted for use as
+ * Get the learned ExerciseMetadata map, formatted for use as
  * the `overrideMap` parameter in `calculateTrainingInsights()`.
- *
- * Returns the map keyed by normalized (lowercase) exercise name.
- * Aliases are transparently expanded so callers don't need to know about them.
  */
 export function getLearnedMuscleMap(
   repository: ExerciseMuscleMapRepository,
-): Record<string, MuscleActivation> {
+): Record<string, ExerciseMetadata> {
   const stored = loadMap(repository);
-  const result: Record<string, MuscleActivation> = {};
+  const result: Record<string, ExerciseMetadata> = {};
 
   for (const [key, entry] of Object.entries(stored)) {
     if (entry?.primaryMuscle && isValidMuscleGroup(entry.primaryMuscle)) {
       result[key] = {
         primaryMuscle: entry.primaryMuscle,
         secondaryMuscles: entry.secondaryMuscles ?? [],
+        ...(entry.equipmentType ? { equipmentType: entry.equipmentType } : {}),
+        ...(entry.movementPattern ? { movementPattern: entry.movementPattern } : {}),
+        ...(entry.equipmentType === "dumbbell" && entry.isPairedDumbbell === true
+          ? { isPairedDumbbell: true }
+          : {}),
       };
     }
   }
@@ -218,35 +279,25 @@ export function getLearnedMuscleMap(
   return result;
 }
 
-/**
- * Get the number of entries in the learned map (for diagnostics).
- */
+/** Get the number of entries in the learned map (for diagnostics). */
 export function getLearnedMapSize(repository: ExerciseMuscleMapRepository): number {
   return Object.keys(loadMap(repository)).length;
 }
 
-/**
- * Clear the entire learned map (for testing or reset).
- */
+/** Clear the entire learned map (for testing or reset). */
 export function clearLearnedMap(repository: ExerciseMuscleMapRepository): void {
   repository.clear();
 }
 
-/**
- * Apply the results of an AI exercise cleanup run.
- *
- * - Classifications add new entries to the learned map (confidence >= 0.8).
- * - Aliases register equivalences between exercise names (confidence >= 0.9).
- *   Aliases redirect lookups to the canonical name's activation without touching logs.
- *
- * Already-known exercises (in the default map) are skipped for classifications
- * but still recorded as aliases if provided.
- */
+/** Apply the results of an AI exercise classification run (`confidence >= 0.8`). */
 export function applyAiCleanupResults(
   classifications: Array<{
     exerciseName: string;
     primaryMuscle: string;
     secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+    equipmentType?: string;
+    movementPattern?: string;
+    isPairedDumbbell?: boolean;
     confidence: number;
   }>,
   repository: ExerciseMuscleMapRepository,
@@ -263,22 +314,21 @@ export function applyAiCleanupResults(
     const key = normalizeExerciseName(item.exerciseName);
     if (!key) continue;
 
-    // Skip if the exercise already has a well-known default mapping
     if (getMuscleActivation(item.exerciseName)) continue;
 
-    const secondaryMuscles: SecondaryMuscleActivation[] = [];
-    for (const sec of item.secondaryMuscles ?? []) {
-      if (!isValidMuscleGroup(sec.muscleGroup)) continue;
-      const contribution =
-        typeof sec.contribution === "number"
-          ? Math.min(1, Math.max(0, sec.contribution))
-          : DEFAULT_SECONDARY_CONTRIBUTION;
-      secondaryMuscles.push({ muscleGroup: sec.muscleGroup, contribution });
-    }
+    const equipmentType = isEquipmentStation(item.equipmentType) ? item.equipmentType : undefined;
+    const movementPattern = isExerciseMovementPattern(item.movementPattern)
+      ? item.movementPattern
+      : undefined;
+    const isPairedDumbbell =
+      equipmentType === "dumbbell" && item.isPairedDumbbell === true ? true : undefined;
 
     map[key] = {
-      primaryMuscle: item.primaryMuscle as MuscleGroup,
-      secondaryMuscles,
+      primaryMuscle: item.primaryMuscle,
+      secondaryMuscles: sanitizeSecondaryMuscles(item.secondaryMuscles),
+      ...(equipmentType ? { equipmentType } : {}),
+      ...(movementPattern ? { movementPattern } : {}),
+      ...(isPairedDumbbell ? { isPairedDumbbell } : {}),
       updatedAt: now,
     };
     classifiedCount++;
@@ -288,9 +338,10 @@ export function applyAiCleanupResults(
     saveMap(evictMapIfNeeded(map), repository);
     Sentry.addBreadcrumb({
       category: "muscle-map",
-      message: `AI cleanup: ${classifiedCount} classified`,
+      message: `AI cleanup applied ${classifiedCount} classifications`,
       level: "info",
-      data: { classifiedCount },
     });
   }
 }
+
+export type { ExerciseMetadata, MuscleActivation };

@@ -1,29 +1,37 @@
 import {
   computeDeloadLoadKg,
   computeDeloadTargetSets,
-  EXACT_BODYWEIGHT_TARGET_RE,
-  formatClampedTargetWeight,
-  isPureCardioOrTimedExercise,
-  parseNumericTargetWeightKg,
+  isCardioOrMobilityExercise,
 } from "@shared-edge/deloadMath";
+import type { LoadType, TargetMetric } from "@/modules/sharedKernel/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import {
   classifyExercise,
+  type EquipmentStation,
+  type ExerciseMovementPattern,
+  type ExerciseStepMetadata,
   type MuscleActivation,
   resolveProgressionStepKg,
 } from "./exerciseMuscleMap";
 import { resolveLatestWorkingLoadFromLogs } from "./progression";
 
-export { computeDeloadTargetSets, isPureCardioOrTimedExercise };
+export { computeDeloadTargetSets, isCardioOrMobilityExercise };
 
 export interface DeloadOverlayExerciseShape {
   exerciseName: string;
   targetSets: number;
-  targetReps?: string;
+  targetMetric?: TargetMetric;
+  targetRepsMin?: number;
+  targetRepsMax?: number;
   targetDurationSeconds?: number;
   targetDistanceMeters?: number;
-  targetWeight?: string;
+  loadType?: LoadType;
+  targetWeightKg?: number;
   targetRpe?: number;
+  equipmentType?: EquipmentStation;
+  movementPattern?: ExerciseMovementPattern;
+  isPairedDumbbell?: boolean;
+  isUnilateral?: boolean;
 }
 
 export interface ProjectDeloadWorkoutOptions {
@@ -36,8 +44,9 @@ function resolveBaseLoadAndStepKg(
   exerciseName: string,
   fallbackKg: number,
   options?: ProjectDeloadWorkoutOptions,
+  explicitMetadata?: ExerciseStepMetadata,
 ): { baseKg: number; stepKg: number } {
-  const category = classifyExercise(exerciseName, options?.overrideMap);
+  const category = classifyExercise(exerciseName, options?.overrideMap, explicitMetadata);
   if (options?.logs && options.logs.length > 0) {
     const resolved = resolveLatestWorkingLoadFromLogs(
       exerciseName,
@@ -45,12 +54,21 @@ function resolveBaseLoadAndStepKg(
       options.logs,
       options.sessionStartBoundaryMs,
       fallbackKg,
+      options.overrideMap,
+      explicitMetadata,
     );
     return { baseKg: resolved.latestWeightKg ?? fallbackKg, stepKg: resolved.stepKg };
   }
   return {
     baseKg: fallbackKg,
-    stepKg: resolveProgressionStepKg(exerciseName, category, [], fallbackKg),
+    stepKg: resolveProgressionStepKg(
+      exerciseName,
+      category,
+      [],
+      fallbackKg,
+      options?.overrideMap,
+      explicitMetadata,
+    ),
   };
 }
 
@@ -59,9 +77,18 @@ export function resolveDeloadPrefillWeightKg(
   exerciseName: string,
   logs: readonly ExerciseLog[],
   overrideMap?: Record<string, MuscleActivation>,
+  explicitMetadata?: ExerciseStepMetadata,
 ): number | null {
-  const category = classifyExercise(exerciseName, overrideMap);
-  const { latestWeightKg, stepKg } = resolveLatestWorkingLoadFromLogs(exerciseName, category, logs);
+  const category = classifyExercise(exerciseName, overrideMap, explicitMetadata);
+  const { latestWeightKg, stepKg } = resolveLatestWorkingLoadFromLogs(
+    exerciseName,
+    category,
+    logs,
+    undefined,
+    undefined,
+    overrideMap,
+    explicitMetadata,
+  );
   if (latestWeightKg == null || latestWeightKg <= 0) return null;
   return computeDeloadLoadKg(latestWeightKg, stepKg);
 }
@@ -127,45 +154,100 @@ export function resolveManualPhasePrefill(
   return baseLog;
 }
 
-function projectDeloadTargetWeight(
-  exerciseName: string,
-  targetWeight: string | undefined,
+function projectDeloadLoad(
+  ex: DeloadOverlayExerciseShape,
   options?: ProjectDeloadWorkoutOptions,
-): string | undefined {
-  const trimmed = targetWeight?.trim() ?? "";
-  if (!trimmed) {
-    if (!options?.logs || options.logs.length === 0) return targetWeight;
-    const deloadKg = resolveDeloadPrefillWeightKg(exerciseName, options.logs, options.overrideMap);
-    return deloadKg != null && deloadKg > 0 ? `${deloadKg}kg` : targetWeight;
+  explicitMetadata?: ExerciseStepMetadata,
+): { loadType?: LoadType; targetWeightKg?: number } {
+  // Never backfill historical logged weights onto pure bodyweight or unloaded exercises.
+  if (ex.loadType === "bodyweight" || ex.loadType === "none") {
+    return { loadType: ex.loadType, targetWeightKg: undefined };
   }
-  if (EXACT_BODYWEIGHT_TARGET_RE.test(trimmed)) return targetWeight;
 
-  const parsedKg = parseNumericTargetWeightKg(trimmed);
-  if (parsedKg === null) return targetWeight;
-  const { baseKg, stepKg } = resolveBaseLoadAndStepKg(exerciseName, parsedKg, options);
+  const hasNumericWeight =
+    typeof ex.targetWeightKg === "number" &&
+    Number.isFinite(ex.targetWeightKg) &&
+    ex.targetWeightKg > 0;
+
+  if (ex.loadType === "weighted_bodyweight") {
+    if (!hasNumericWeight || ex.targetWeightKg == null) {
+      return { loadType: "bodyweight", targetWeightKg: undefined };
+    }
+    const { baseKg, stepKg } = resolveBaseLoadAndStepKg(
+      ex.exerciseName,
+      ex.targetWeightKg,
+      options,
+      explicitMetadata,
+    );
+    // Bypass 15% light-isolation hold so low added loads (+5kg/+10kg) still step down toward 0kg (pure bodyweight)
+    const scaled = computeDeloadLoadKg(baseKg, stepKg, {
+      bypassLightHold: true,
+      allowZeroFloor: true,
+    });
+    if (scaled <= 0) {
+      return { loadType: "bodyweight", targetWeightKg: undefined };
+    }
+    return { loadType: "weighted_bodyweight", targetWeightKg: scaled };
+  }
+
+  // External load (or omitted loadType on legacy test fixtures): allow log-history backfill only when external
+  if (!hasNumericWeight || ex.targetWeightKg == null) {
+    if (!options?.logs || options.logs.length === 0) {
+      return { ...(ex.loadType ? { loadType: ex.loadType } : {}), targetWeightKg: undefined };
+    }
+    const deloadKg = resolveDeloadPrefillWeightKg(
+      ex.exerciseName,
+      options.logs,
+      options.overrideMap,
+      explicitMetadata,
+    );
+    return {
+      ...(ex.loadType ? { loadType: ex.loadType } : {}),
+      ...(deloadKg != null && deloadKg > 0 ? { targetWeightKg: deloadKg } : {}),
+    };
+  }
+
+  const { baseKg, stepKg } = resolveBaseLoadAndStepKg(
+    ex.exerciseName,
+    ex.targetWeightKg,
+    options,
+    explicitMetadata,
+  );
   const scaled = computeDeloadLoadKg(baseKg, stepKg);
-  return formatClampedTargetWeight(trimmed, scaled);
+  return {
+    ...(ex.loadType ? { loadType: ex.loadType } : {}),
+    targetWeightKg: scaled,
+  };
 }
 
 /**
- * Applies a non-destructive deload overlay (-40-50% sets, -10% quantized load, RPE 6.5)
- * while preserving bodyweight prefixes and leaving pure cardio/time/distance items untouched.
+ * Applies a non-destructive deload overlay (~-45% sets, ~-10% quantized load, RPE 6.5)
+ * purely on structured `{ loadType, targetWeightKg }` while leaving unloaded cardio/mobility untouched.
  */
 export function projectDeloadExercise<T extends DeloadOverlayExerciseShape>(
   ex: T,
   options?: ProjectDeloadWorkoutOptions,
 ): T {
-  if (isPureCardioOrTimedExercise(ex)) {
+  if (isCardioOrMobilityExercise(ex)) {
     return { ...ex };
   }
 
-  const nextWeight = projectDeloadTargetWeight(ex.exerciseName, ex.targetWeight, options);
-  return {
-    ...ex,
-    targetSets: computeDeloadTargetSets(ex.targetSets),
-    ...(nextWeight !== undefined ? { targetWeight: nextWeight } : {}),
-    targetRpe: 6.5,
+  const explicitMetadata: ExerciseStepMetadata = {
+    equipmentType: ex.equipmentType,
+    movementPattern: ex.movementPattern,
+    isPairedDumbbell: ex.isPairedDumbbell,
+    isUnilateral: ex.isUnilateral,
   };
+  const nextLoad = projectDeloadLoad(ex, options, explicitMetadata);
+  const { targetWeightKg: _prevWeight, ...rest } = ex;
+
+  return {
+    ...rest,
+    targetSets: computeDeloadTargetSets(ex.targetSets),
+    ...(nextLoad.loadType !== undefined ? { loadType: nextLoad.loadType } : {}),
+    ...(nextLoad.targetWeightKg !== undefined ? { targetWeightKg: nextLoad.targetWeightKg } : {}),
+    targetRpe: 6.5,
+  } as T;
 }
 
 /** Projects a full planned session exercise list onto deload volume, load, and RPE targets. */

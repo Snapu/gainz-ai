@@ -20,15 +20,21 @@ function makePlan(createdAt: string): TrainingPlan {
         {
           exerciseName: "Incline Dumbbell Press",
           targetSets: 3,
-          targetReps: "6-10",
-          targetWeight: "64kg",
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
+          loadType: "external",
+          targetWeightKg: 64,
           targetRpe: 8.5,
         },
         {
           exerciseName: "Lat Pulldown",
           targetSets: 3,
-          targetReps: "8-12",
-          targetWeight: "60kg",
+          targetMetric: "reps",
+          targetRepsMin: 8,
+          targetRepsMax: 12,
+          loadType: "external",
+          targetWeightKg: 60,
           targetRpe: 8.5,
         },
       ],
@@ -41,15 +47,21 @@ function makePlan(createdAt: string): TrainingPlan {
         {
           exerciseName: "Romanian Deadlift",
           targetSets: 3,
-          targetReps: "8-10",
-          targetWeight: "120kg",
+          targetMetric: "reps",
+          targetRepsMin: 8,
+          targetRepsMax: 10,
+          loadType: "external",
+          targetWeightKg: 120,
           targetRpe: 8.5,
         },
         {
           exerciseName: "Leg Press",
           targetSets: 3,
-          targetReps: "10-12",
-          targetWeight: "180kg",
+          targetMetric: "reps",
+          targetRepsMin: 10,
+          targetRepsMax: 12,
+          loadType: "external",
+          targetWeightKg: 180,
           targetRpe: 8.5,
         },
       ],
@@ -107,7 +119,7 @@ describe("ADR-0005 Canonical Same-Day Transition Matrix (TrainingPhaseSnapshot)"
     expect(snapshot.currentSession).toBeNull();
     expect(snapshot.sessionStartBoundaryMs).toBe(deloadStartedAt.getTime());
     expect(snapshot.activeWorkout?.[0]?.targetSets).toBe(2);
-    expect(snapshot.activeWorkout?.[0]?.targetWeight).toBe("56kg");
+    expect(snapshot.activeWorkout?.[0]?.targetWeightKg).toBe(56);
     expect(snapshot.activeWorkout?.[0]?.targetRpe).toBe(6.5);
 
     expect(snapshot.isDeloadOverlayActive).toBe(true);
@@ -160,8 +172,11 @@ describe("ADR-0005 Canonical Same-Day Transition Matrix (TrainingPhaseSnapshot)"
           {
             exerciseName: "Romanian Deadlift",
             targetSets: 2,
-            targetReps: "8-10",
-            targetWeight: "110kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 110,
             targetRpe: 6.5,
           },
         ],
@@ -203,8 +218,11 @@ describe("ADR-0005 Canonical Same-Day Transition Matrix (TrainingPhaseSnapshot)"
           {
             exerciseName: "Incline Dumbbell Press",
             targetSets: 2,
-            targetReps: "6-10",
-            targetWeight: "56kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 56,
             targetRpe: 6.5,
           },
         ],
@@ -268,7 +286,7 @@ describe("ADR-0005 Canonical Same-Day Transition Matrix (TrainingPhaseSnapshot)"
 
     expect(baseView.isDeloadOverlayActive).toBe(false);
     expect(baseView.displayedSessions[0]?.session.exercises[0]?.targetSets).toBe(3);
-    expect(baseView.displayedSessions[0]?.session.exercises[0]?.targetWeight).toBe("64kg");
+    expect(baseView.displayedSessions[0]?.session.exercises[0]?.targetWeightKg).toBe(64);
   });
 });
 
@@ -280,20 +298,50 @@ describe("TrainingPhaseSnapshot Deterministic Session Selection & Attribution", 
         sessionLabel: "Full Body",
         focusDescription: "Compounds + Warmup",
         exercises: [
-          { exerciseName: "Back Squat", targetSets: 4, targetReps: "5" },
-          { exerciseName: "Bench Press", targetSets: 4, targetReps: "6" },
-          { exerciseName: "Rowing Machine", targetSets: 1, targetDurationSeconds: 300 },
-          { exerciseName: "Band Pull-Apart", targetSets: 1, targetDurationSeconds: 60 },
+          {
+            exerciseName: "Back Squat",
+            targetSets: 4,
+            targetMetric: "reps",
+            targetRepsMin: 5,
+            targetRepsMax: 5,
+            movementPattern: "compound_squat",
+            loadType: "external",
+          },
+          {
+            exerciseName: "Bench Press",
+            targetSets: 4,
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 6,
+            movementPattern: "compound_push",
+            loadType: "external",
+          },
+          {
+            exerciseName: "Rowing Machine",
+            targetSets: 1,
+            targetMetric: "duration",
+            targetDurationSeconds: 300,
+            movementPattern: "cardio",
+            loadType: "none",
+          },
+          {
+            exerciseName: "Hip Flexor Stretch",
+            targetSets: 1,
+            targetMetric: "duration",
+            targetDurationSeconds: 60,
+            movementPattern: "mobility_stretch",
+            loadType: "none",
+          },
         ],
       },
     ]);
     const now = new Date(2026, 5, 10, 11, 0, 0);
     const deloadContext = resolveDeloadPhaseContext([], now);
 
-    // Doing only the 2 timed/cardio items (0/8 resistance sets) must NOT satisfy the session
+    // Doing only the 2 unloaded cardio/mobility items (0/8 resistance sets) must NOT satisfy the session
     const cardioOnlyLogs = [
       makeLog("Rowing Machine", 0, 0, new Date(2026, 5, 10, 10, 0, 0), { duration: 5 }),
-      makeLog("Band Pull-Apart", 0, 0, new Date(2026, 5, 10, 10, 10, 0), { duration: 1 }),
+      makeLog("Hip Flexor Stretch", 0, 0, new Date(2026, 5, 10, 10, 10, 0), { duration: 1 }),
     ];
     const snapCardio = resolveTrainingPhaseSnapshot({
       plan,
@@ -339,6 +387,47 @@ describe("TrainingPhaseSnapshot Deterministic Session Selection & Attribution", 
         source: "auto",
       },
     ]);
+  });
+
+  it("counts unweighted isometric core resistance holds toward capped SessionCompletion", () => {
+    const plan = TrainingPlan.create("2026-06-01T08:00:00.000Z", 1, [
+      {
+        weekNumber: 1,
+        sessionLabel: "Core & Conditioning",
+        focusDescription: "Isometric core + mobility",
+        exercises: [
+          {
+            exerciseName: "Plank",
+            targetSets: 4,
+            targetMetric: "duration",
+            targetDurationSeconds: 60,
+            movementPattern: "core",
+            loadType: "bodyweight",
+          },
+          {
+            exerciseName: "Hip Flexor Stretch",
+            targetSets: 2,
+            targetMetric: "duration",
+            targetDurationSeconds: 45,
+            movementPattern: "mobility_stretch",
+            loadType: "none",
+          },
+        ],
+      },
+    ]);
+    const now = new Date(2026, 5, 10, 11, 0, 0);
+    const snap = resolveTrainingPhaseSnapshot({
+      plan,
+      baseCompletions: [],
+      deloadContext: resolveDeloadPhaseContext([], now),
+      logs: [
+        makeLog("Plank", 0, 0, new Date(2026, 5, 10, 10, 0, 0), { duration: 1 }),
+        makeLog("Plank", 0, 0, new Date(2026, 5, 10, 10, 3, 0), { duration: 1 }),
+      ],
+    });
+    // 2/4 resistance sets = 50% (Hip Flexor Stretch excluded as unloaded mobility_stretch)
+    expect(snap.effectiveBaseCompletions).toHaveLength(1);
+    expect(snap.effectiveBaseCompletions[0]?.sessionId).toBe("W1-S1");
   });
 
   it("never satisfies an empty exercise list and ignores synthetic logs", () => {
@@ -541,8 +630,20 @@ describe("TrainingPhaseSnapshot Deterministic Session Selection & Attribution", 
           sessionId: "W1-S1",
         },
         workout: [
-          { exerciseName: "Cable Fly", targetSets: 3, targetReps: "12" },
-          { exerciseName: "Cable Row", targetSets: 3, targetReps: "12" },
+          {
+            exerciseName: "Cable Fly",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 12,
+            targetRepsMax: 12,
+          },
+          {
+            exerciseName: "Cable Row",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 12,
+            targetRepsMax: 12,
+          },
         ],
       },
     });
@@ -787,7 +888,15 @@ describe("TrainingPhaseSnapshot Deterministic Session Selection & Attribution", 
       planCreatedAt: plan.createdAt,
       selectedAt: new Date(2026, 5, 25, 9, 30, 0).toISOString(),
     };
-    const adHocWorkout = [{ exerciseName: "Kettlebell Swing", targetSets: 3, targetReps: "15" }];
+    const adHocWorkout = [
+      {
+        exerciseName: "Kettlebell Swing",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 15,
+        targetRepsMax: 15,
+      },
+    ];
 
     const snapOffPlan = resolveTrainingPhaseSnapshot({
       plan,

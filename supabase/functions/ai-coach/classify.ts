@@ -23,17 +23,21 @@ export function buildClassifyPrompt(
     .map((m) => sanitizePromptText(m).slice(0, 60))
     .filter(Boolean)
     .join(", ");
-  return `You are a fitness data expert. For each exercise name in the list below, classify it:
+  return `You are a fitness data expert. For each exercise name in the list below, classify its biomechanical and equipment metadata:
 
-Assign the primary muscle group and any significant secondary muscles. Use only: ${muscleGroupsPromptList}.
+Assign:
+- primaryMuscle and any significant secondaryMuscles. Use only: ${muscleGroupsPromptList}.
+- equipmentType: barbell, dumbbell, cable, machine, bodyweight, or other.
+- movementPattern: compound_push, compound_pull, compound_squat, compound_hinge, isolation, core, mobility_stretch, or cardio.
+- isPairedDumbbell: true ONLY when equipmentType is "dumbbell" and TWO dumbbells are held simultaneously (e.g. DB Bench Press, Lateral Raises, Bulgarian Split Squat with Dumbbells). Omit or set false for single-dumbbell lifts (Goblet Squat, Single-Arm Row, Pullover) and all non-dumbbell exercises.
 
 Exercise names to process:
 ${exerciseNames.map((n, i) => `${i + 1}. ${sanitizePromptText(n).slice(0, 120)}`).join("\n")}
 
 Important rules:
-- Classify ALL exercises in the list, including locale variants (e.g. "Bankdrücken", "RDL") — assign their muscles directly, do not redirect to a canonical name.
+- Classify ALL exercises in the list, including locale variants (e.g. "Bankdrücken", "RDL") — assign their metadata directly, do not redirect to a canonical name.
 - Never output duplicate entries.
-- Muscle group values must exactly match the allowed list.
+- Muscle group, equipmentType, and movementPattern values must exactly match the allowed lists.
 - Set confidence < 0.8 only when genuinely ambiguous (e.g. "Press" with no context).`;
 }
 
@@ -54,7 +58,7 @@ export async function executeClassifyAction(
     responseJsonSchema: createExerciseCleanupJsonSchema(dto.muscleGroups),
     temperature: 0.1,
     thinkingConfig: { level: "minimal", includeThoughts: false },
-    maxOutputTokens: 4096,
+    maxOutputTokens: 8192,
     timeoutMs: 30_000,
     parseResponse: parseClassifyResponse,
     onAttemptUsage,

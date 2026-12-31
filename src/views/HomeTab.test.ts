@@ -270,17 +270,41 @@ describe("HomeTab Stepper Highlights", () => {
       {
         id: "g-0",
         isSuperset: false,
-        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
       {
         id: "g-1",
         isSuperset: false,
-        exercises: [{ exerciseName: "Incline DB Press", targetSets: 3, targetReps: "10" }],
+        exercises: [
+          {
+            exerciseName: "Incline DB Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 10,
+            targetRepsMax: 10,
+          },
+        ],
       },
       {
         id: "g-2",
         isSuperset: false,
-        exercises: [{ exerciseName: "Cable Flyes", targetSets: 3, targetReps: "12" }],
+        exercises: [
+          {
+            exerciseName: "Cable Flyes",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 12,
+            targetRepsMax: 12,
+          },
+        ],
       },
     ];
   });
@@ -458,8 +482,20 @@ describe("HomeTab Stepper Highlights", () => {
           id: "g-0",
           isSuperset: true,
           exercises: [
-            { exerciseName: "Bench Press", targetSets: 3, targetReps: "8" },
-            { exerciseName: "Barbell Row", targetSets: 3, targetReps: "8" },
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+            {
+              exerciseName: "Barbell Row",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
           ],
         },
       ];
@@ -565,14 +601,34 @@ describe("HomeTab Stepper Highlights", () => {
         {
           id: "g-0",
           isSuperset: false,
-          exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "10" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 10,
+              targetRepsMax: 10,
+            },
+          ],
         },
         {
           id: "g-1",
           isSuperset: true,
           exercises: [
-            { exerciseName: "Bench Press", targetSets: 3, targetReps: "8" },
-            { exerciseName: "Barbell Row", targetSets: 3, targetReps: "8" },
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+            {
+              exerciseName: "Barbell Row",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
           ],
         },
       ];
@@ -627,7 +683,9 @@ describe("HomeTab Stepper Highlights", () => {
       mockActiveExerciseForDeck.value = {
         exerciseName: "Bench Press",
         targetSets: 3,
-        targetReps: "8",
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 8,
       };
 
       const container = document.createElement("div");
@@ -667,7 +725,9 @@ describe("HomeTab Stepper Highlights", () => {
       mockActiveExerciseForDeck.value = {
         exerciseName: "Bench Press",
         targetSets: 3,
-        targetReps: "8",
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 8,
       };
 
       const container = document.createElement("div");
@@ -695,10 +755,36 @@ describe("HomeTab Stepper Highlights", () => {
 
   it("preserves DOM identity of cards, slides, and stepper buttons when logging a set recomputes allWorkoutGroups", async () => {
     const workout: DisplayExercise[] = [
-      { exerciseName: "Bench Press", targetSets: 1, targetReps: "8" },
-      { exerciseName: "Squat", targetSets: 3, targetReps: "5" },
-      { exerciseName: "Curl", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
-      { exerciseName: "Tricep Extension", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
+      {
+        exerciseName: "Bench Press",
+        targetSets: 1,
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 8,
+      },
+      {
+        exerciseName: "Squat",
+        targetSets: 3,
+        targetMetric: "reps",
+        targetRepsMin: 5,
+        targetRepsMax: 5,
+      },
+      {
+        exerciseName: "Curl",
+        targetSets: 3,
+        targetMetric: "reps",
+        targetRepsMin: 12,
+        targetRepsMax: 12,
+        supersetId: "ss-1",
+      },
+      {
+        exerciseName: "Tricep Extension",
+        targetSets: 3,
+        targetMetric: "reps",
+        targetRepsMin: 12,
+        targetRepsMax: 12,
+        supersetId: "ss-1",
+      },
     ];
     mockAllWorkoutGroups.value = groupWorkout(workout);
 
@@ -849,15 +935,29 @@ describe("HomeTab Stepper Highlights", () => {
       mockActiveExerciseForDeck.value = {
         exerciseName: "Bench Press",
         targetSets: 3,
-        targetReps: "8",
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 8,
       };
       mockAllWorkoutGroups.value = [
         {
           id: "g-0",
           isSuperset: true,
           exercises: [
-            { exerciseName: "Bench Press", targetSets: 3, targetReps: "8" },
-            { exerciseName: "Barbell Row", targetSets: 3, targetReps: "8" },
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+            {
+              exerciseName: "Barbell Row",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
           ],
         },
       ];

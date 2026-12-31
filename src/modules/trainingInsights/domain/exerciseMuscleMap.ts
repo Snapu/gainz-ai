@@ -1,23 +1,16 @@
+import { resolveFallbackStepByEquipment, roundToTwoDecimals } from "@shared-edge/deloadMath";
 import {
-  type ExerciseEquipmentType,
-  inferExerciseEquipment,
-  isBilateralDumbbellExercise,
-  isDumbbellExercise,
-  resolveFallbackStepByEquipment,
-  roundToTwoDecimals,
-} from "@shared-edge/deloadMath";
-import { exerciseNameKey, getLocalDayIndex, type MuscleGroup } from "@/modules/sharedKernel/domain";
+  type EquipmentStation,
+  type ExerciseMovementPattern,
+  exerciseNameKey,
+  getLocalDayIndex,
+  type LoadType,
+  type MuscleGroup,
+} from "@/modules/sharedKernel/domain";
 import type { DeloadExcludeRange } from "./deloadPhase";
 
-// Re-export for backward compatibility
-export type { MuscleGroup };
-export {
-  type ExerciseEquipmentType,
-  inferExerciseEquipment,
-  isBilateralDumbbellExercise,
-  isDumbbellExercise,
-  roundToTwoDecimals,
-};
+export type { EquipmentStation, ExerciseMovementPattern, MuscleGroup };
+export { roundToTwoDecimals };
 
 /** A secondary muscle contribution: the muscle group and a fractional credit (0–1). */
 export interface SecondaryMuscleActivation {
@@ -26,10 +19,25 @@ export interface SecondaryMuscleActivation {
   contribution: number;
 }
 
-/** Full activation profile for an exercise: one primary muscle (full credit) + optional secondaries. */
-export interface MuscleActivation {
+/** Full canonical biomechanical & equipment profile for an exercise. */
+export interface ExerciseMetadata {
   primaryMuscle: MuscleGroup;
   secondaryMuscles: SecondaryMuscleActivation[];
+  equipmentType?: EquipmentStation;
+  movementPattern?: ExerciseMovementPattern;
+  isPairedDumbbell?: boolean;
+}
+
+/** Backward-compatible alias for muscle activation consumers. */
+export type MuscleActivation = ExerciseMetadata;
+
+/** Explicit per-instance equipment/mechanics metadata overriding catalog lookups. */
+export interface ExerciseStepMetadata {
+  equipmentType?: EquipmentStation;
+  movementPattern?: ExerciseMovementPattern;
+  isPairedDumbbell?: boolean;
+  isUnilateral?: boolean;
+  loadType?: LoadType;
 }
 
 /**
@@ -43,20 +51,40 @@ export function normalizeExerciseName(name: string): string {
 /** The functional category of an exercise, determining progressive overload rates. */
 export type ExerciseCategory = "lower-compound" | "upper-compound" | "isolation";
 
+function classifyByMovementPattern(pattern: ExerciseMovementPattern): ExerciseCategory {
+  if (pattern === "compound_squat" || pattern === "compound_hinge") {
+    return "lower-compound";
+  }
+  if (pattern === "compound_push" || pattern === "compound_pull") {
+    return "upper-compound";
+  }
+  return "isolation";
+}
+
 /**
- * Classify an exercise based on its muscle activation profile.
+ * Classify an exercise based on its canonical movementPattern (active instance first, then catalog)
+ * or muscle activation profile.
  *
- * Compounds involve multi-joint movements (secondary muscles). Isolations involve single joints.
- * Lower-body compounds permit faster absolute weight progression due to larger muscle mass involved.
+ * Compounds involve multi-joint movements. Lower-body compounds permit faster absolute weight
+ * progression due to larger muscle mass involved.
  *
  * Reference: ACSM (2009). Progression Models in Resistance Training for Healthy Adults.
  */
 export function classifyExercise(
   exerciseName: string,
   overrideMap?: Record<string, MuscleActivation>,
+  explicitMetadata?: ExerciseStepMetadata,
 ): ExerciseCategory {
+  if (explicitMetadata?.movementPattern) {
+    return classifyByMovementPattern(explicitMetadata.movementPattern);
+  }
+
   const activation = getMuscleActivation(exerciseName, overrideMap);
-  if (!activation) return "isolation"; // Conservative fallback
+  if (!activation) return "isolation";
+
+  if (activation.movementPattern) {
+    return classifyByMovementPattern(activation.movementPattern);
+  }
 
   const isCompound = activation.secondaryMuscles.length > 0;
   if (!isCompound) return "isolation";
@@ -111,10 +139,12 @@ export function filterWorkingWeightedLogs<T extends { weight?: number; reps?: nu
   return working.length > 0 ? working : weighted;
 }
 
-const MIN_STEP_BY_EQUIPMENT: Record<Exclude<ExerciseEquipmentType, "bodyweight">, number> = {
-  dumbbell: 2,
-  cable_machine: 1,
+const MIN_STEP_BY_EQUIPMENT: Record<Exclude<EquipmentStation, "bodyweight">, number> = {
   barbell: 1.25,
+  dumbbell: 1,
+  cable: 1,
+  machine: 1,
+  other: 1,
 };
 
 function findSmallestObservedStep(
@@ -139,17 +169,26 @@ function findSmallestObservedStep(
 }
 
 /**
- * Resolves the smallest realistic load step (in kg, total combined weight for bilateral dumbbells)
+ * Resolves the smallest realistic load step (in kg, total combined weight for paired dumbbells)
  * by prioritizing observed steps from the athlete's logged weight history and falling back
- * to equipment- and category-appropriate increments.
+ * to structured equipment- and movement-appropriate increments (zero exercise-name regexes).
  */
 export function resolveProgressionStepKg(
   exerciseName: string,
   category: ExerciseCategory,
   loggedWeights: readonly number[],
   currentWeightKg?: number,
+  overrideMap?: Record<string, MuscleActivation>,
+  explicitMetadata?: ExerciseStepMetadata,
 ): number {
-  const equipment = inferExerciseEquipment(exerciseName);
+  const catalog = getMuscleActivation(exerciseName, overrideMap);
+  const equipment = explicitMetadata?.equipmentType ?? catalog?.equipmentType;
+
+  if (!equipment) {
+    const observed = findSmallestObservedStep(loggedWeights, 1.25);
+    return observed ?? 2.5;
+  }
+
   if (equipment === "bodyweight") {
     const hasAddedLoad =
       (currentWeightKg ?? 0) > 0 ||
@@ -159,178 +198,562 @@ export function resolveProgressionStepKg(
     return observed ?? 2.5;
   }
 
-  const isBilateralDb = equipment === "dumbbell" ? isBilateralDumbbellExercise(exerciseName) : true;
-  const minObserved =
-    equipment === "dumbbell" && !isBilateralDb ? 1 : MIN_STEP_BY_EQUIPMENT[equipment];
+  const isPairedDb =
+    equipment === "dumbbell"
+      ? explicitMetadata?.equipmentType !== undefined
+        ? explicitMetadata.isPairedDumbbell === true
+        : (explicitMetadata?.isPairedDumbbell ?? catalog?.isPairedDumbbell) === true
+      : false;
+  const isUnilateral = explicitMetadata?.isUnilateral === true;
+  const movementPattern = explicitMetadata?.movementPattern ?? catalog?.movementPattern;
+  const isLowerCompound = movementPattern
+    ? movementPattern === "compound_squat" || movementPattern === "compound_hinge"
+    : category === "lower-compound";
+
+  const minObserved = equipment === "dumbbell" && isPairedDb ? 2 : MIN_STEP_BY_EQUIPMENT[equipment];
 
   const observed = findSmallestObservedStep(loggedWeights, minObserved);
   if (observed !== null) return observed;
 
   return resolveFallbackStepByEquipment(
     equipment,
-    category === "lower-compound",
+    isLowerCompound,
     currentWeightKg,
-    isBilateralDb,
+    isPairedDb,
+    isUnilateral,
   );
 }
 
-/** Helper to build a MuscleActivation entry concisely. */
-function act(primary: MuscleGroup, ...secondaries: [MuscleGroup, number][]): MuscleActivation {
+/** Helper to build a typed ExerciseMetadata seed entry concisely. */
+function meta(
+  primary: MuscleGroup,
+  equipmentType: EquipmentStation,
+  movementPattern: ExerciseMovementPattern,
+  isPairedDumbbell: boolean,
+  ...secondaries: [MuscleGroup, number][]
+): ExerciseMetadata {
   return {
     primaryMuscle: primary,
     secondaryMuscles: secondaries.map(([muscleGroup, contribution]) => ({
       muscleGroup,
       contribution,
     })),
+    equipmentType,
+    movementPattern,
+    ...(equipmentType === "dumbbell" && isPairedDumbbell ? { isPairedDumbbell: true } : {}),
   };
 }
 
-/** Default activation mapping for all known exercises. */
-const DEFAULT_EXERCISE_ACTIVATION_MAP: Record<string, MuscleActivation> = {
+/** Default typed metadata seed cache for common exercises (zero regexes). */
+const DEFAULT_EXERCISE_ACTIVATION_MAP: Record<string, ExerciseMetadata> = {
   // Chest
-  "Bench Press": act("Chest", ["Triceps", 0.5], ["Front Delts", 0.3]),
-  Bankdrücken: act("Chest", ["Triceps", 0.5], ["Front Delts", 0.3]),
-  "Dumbbell Bench Press": act("Chest", ["Triceps", 0.5], ["Front Delts", 0.3]),
-  "Kurzhantel Bankdrücken": act("Chest", ["Triceps", 0.5], ["Front Delts", 0.3]),
-  "Incline Bench Press": act("Chest", ["Triceps", 0.5], ["Front Delts", 0.4]),
-  Schrägbankdrücken: act("Chest", ["Triceps", 0.5], ["Front Delts", 0.4]),
-  "Incline Dumbbell Press": act("Chest", ["Triceps", 0.5], ["Front Delts", 0.4]),
-  "Schrägbankdrücken (Kurzhantel)": act("Chest", ["Triceps", 0.5], ["Front Delts", 0.4]),
-  "Dumbbell Flyes": act("Chest"),
-  "Incline Dumbbell Flyes": act("Chest"),
-  "Cable Flyes": act("Chest"),
-  "Kabelzug Flys": act("Chest"),
-  Butterfly: act("Chest"),
-  "Chest Press": act("Chest", ["Triceps", 0.4], ["Front Delts", 0.3]),
-  "Push-Ups": act("Chest", ["Triceps", 0.5], ["Front Delts", 0.3]),
-  Liegestütze: act("Chest", ["Triceps", 0.5], ["Front Delts", 0.3]),
+  "Bench Press": meta(
+    "Chest",
+    "barbell",
+    "compound_push",
+    false,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.3],
+  ),
+  Bankdrücken: meta(
+    "Chest",
+    "barbell",
+    "compound_push",
+    false,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.3],
+  ),
+  "Dumbbell Bench Press": meta(
+    "Chest",
+    "dumbbell",
+    "compound_push",
+    true,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.3],
+  ),
+  "Kurzhantel Bankdrücken": meta(
+    "Chest",
+    "dumbbell",
+    "compound_push",
+    true,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.3],
+  ),
+  Kurzhantelbankdrücken: meta(
+    "Chest",
+    "dumbbell",
+    "compound_push",
+    true,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.3],
+  ),
+  "Incline Bench Press": meta(
+    "Chest",
+    "barbell",
+    "compound_push",
+    false,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.4],
+  ),
+  Schrägbankdrücken: meta(
+    "Chest",
+    "barbell",
+    "compound_push",
+    false,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.4],
+  ),
+  "Incline Dumbbell Press": meta(
+    "Chest",
+    "dumbbell",
+    "compound_push",
+    true,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.4],
+  ),
+  "Schrägbankdrücken (Kurzhantel)": meta(
+    "Chest",
+    "dumbbell",
+    "compound_push",
+    true,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.4],
+  ),
+  "Schrägbankdrücken Kurzhanteln": meta(
+    "Chest",
+    "dumbbell",
+    "compound_push",
+    true,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.4],
+  ),
+  "Dumbbell Flyes": meta("Chest", "dumbbell", "isolation", true),
+  "Incline Dumbbell Flyes": meta("Chest", "dumbbell", "isolation", true),
+  "Kurzhantel Fliegende": meta("Chest", "dumbbell", "isolation", true),
+  "Cable Flyes": meta("Chest", "cable", "isolation", false),
+  "Kabelzug Flys": meta("Chest", "cable", "isolation", false),
+  Butterfly: meta("Chest", "machine", "isolation", false),
+  "Chest Press": meta(
+    "Chest",
+    "machine",
+    "compound_push",
+    false,
+    ["Triceps", 0.4],
+    ["Front Delts", 0.3],
+  ),
+  "Push-Ups": meta(
+    "Chest",
+    "bodyweight",
+    "compound_push",
+    false,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.3],
+  ),
+  Liegestütze: meta(
+    "Chest",
+    "bodyweight",
+    "compound_push",
+    false,
+    ["Triceps", 0.5],
+    ["Front Delts", 0.3],
+  ),
 
   // Back
-  "Pull-Ups": act("Lats", ["Biceps", 0.5], ["Upper Back", 0.3]),
-  Klimmzüge: act("Lats", ["Biceps", 0.5], ["Upper Back", 0.3]),
-  "Chin-Ups": act("Lats", ["Biceps", 0.7], ["Upper Back", 0.3]),
-  "Barbell Row": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  Langhantelrudern: act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  "Dumbbell Row": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  Kurzhantelrudern: act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  "T-Bar Row": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  "T-Bar Rudern": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  "Lat Pulldown": act("Lats", ["Biceps", 0.5], ["Upper Back", 0.3]),
-  Latzug: act("Lats", ["Biceps", 0.5], ["Upper Back", 0.3]),
-  Latziehen: act("Lats", ["Biceps", 0.5], ["Upper Back", 0.3]),
-  "Cable Row": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  "Seated Cable Row": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  Kabelrudern: act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  "Sitzendes Kabelrudern": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  "Rudern am Kabelzug": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  "Seated Row": act("Upper Back", ["Biceps", 0.4], ["Lats", 0.4]),
-  Deadlift: act("Glutes", ["Hamstrings", 0.8], ["Upper Back", 0.6], ["Lats", 0.4], ["Quads", 0.3]),
-  Kreuzheben: act(
+  "Pull-Ups": meta(
+    "Lats",
+    "bodyweight",
+    "compound_pull",
+    false,
+    ["Biceps", 0.5],
+    ["Upper Back", 0.3],
+  ),
+  Klimmzüge: meta(
+    "Lats",
+    "bodyweight",
+    "compound_pull",
+    false,
+    ["Biceps", 0.5],
+    ["Upper Back", 0.3],
+  ),
+  "Chin-Ups": meta(
+    "Lats",
+    "bodyweight",
+    "compound_pull",
+    false,
+    ["Biceps", 0.7],
+    ["Upper Back", 0.3],
+  ),
+  "Barbell Row": meta(
+    "Upper Back",
+    "barbell",
+    "compound_pull",
+    false,
+    ["Biceps", 0.4],
+    ["Lats", 0.4],
+  ),
+  Langhantelrudern: meta(
+    "Upper Back",
+    "barbell",
+    "compound_pull",
+    false,
+    ["Biceps", 0.4],
+    ["Lats", 0.4],
+  ),
+  "Dumbbell Row": meta(
+    "Upper Back",
+    "dumbbell",
+    "compound_pull",
+    false,
+    ["Biceps", 0.4],
+    ["Lats", 0.4],
+  ),
+  "One-Arm Dumbbell Row": meta(
+    "Upper Back",
+    "dumbbell",
+    "compound_pull",
+    false,
+    ["Biceps", 0.4],
+    ["Lats", 0.4],
+  ),
+  Kurzhantelrudern: meta(
+    "Upper Back",
+    "dumbbell",
+    "compound_pull",
+    false,
+    ["Biceps", 0.4],
+    ["Lats", 0.4],
+  ),
+  "T-Bar Row": meta(
+    "Upper Back",
+    "barbell",
+    "compound_pull",
+    false,
+    ["Biceps", 0.4],
+    ["Lats", 0.4],
+  ),
+  "T-Bar Rudern": meta(
+    "Upper Back",
+    "barbell",
+    "compound_pull",
+    false,
+    ["Biceps", 0.4],
+    ["Lats", 0.4],
+  ),
+  "Lat Pulldown": meta(
+    "Lats",
+    "cable",
+    "compound_pull",
+    false,
+    ["Biceps", 0.5],
+    ["Upper Back", 0.3],
+  ),
+  Latzug: meta("Lats", "cable", "compound_pull", false, ["Biceps", 0.5], ["Upper Back", 0.3]),
+  Latziehen: meta("Lats", "cable", "compound_pull", false, ["Biceps", 0.5], ["Upper Back", 0.3]),
+  "Cable Row": meta("Upper Back", "cable", "compound_pull", false, ["Biceps", 0.4], ["Lats", 0.4]),
+  "Seated Cable Row": meta(
+    "Upper Back",
+    "cable",
+    "compound_pull",
+    false,
+    ["Biceps", 0.4],
+    ["Lats", 0.4],
+  ),
+  Kabelrudern: meta("Upper Back", "cable", "compound_pull", false, ["Biceps", 0.4], ["Lats", 0.4]),
+  "Sitzendes Kabelrudern": meta(
+    "Upper Back",
+    "cable",
+    "compound_pull",
+    false,
+    ["Biceps", 0.4],
+    ["Lats", 0.4],
+  ),
+  "Rudern am Kabelzug": meta(
+    "Upper Back",
+    "cable",
+    "compound_pull",
+    false,
+    ["Biceps", 0.4],
+    ["Lats", 0.4],
+  ),
+  "Seated Row": meta(
+    "Upper Back",
+    "machine",
+    "compound_pull",
+    false,
+    ["Biceps", 0.4],
+    ["Lats", 0.4],
+  ),
+  Deadlift: meta(
     "Glutes",
+    "barbell",
+    "compound_hinge",
+    false,
     ["Hamstrings", 0.8],
     ["Upper Back", 0.6],
     ["Lats", 0.4],
     ["Quads", 0.3],
   ),
-  "Sumo Deadlift": act("Glutes", ["Quads", 0.6], ["Hamstrings", 0.6], ["Upper Back", 0.5]),
+  Kreuzheben: meta(
+    "Glutes",
+    "barbell",
+    "compound_hinge",
+    false,
+    ["Hamstrings", 0.8],
+    ["Upper Back", 0.6],
+    ["Lats", 0.4],
+    ["Quads", 0.3],
+  ),
+  "Sumo Deadlift": meta(
+    "Glutes",
+    "barbell",
+    "compound_hinge",
+    false,
+    ["Quads", 0.6],
+    ["Hamstrings", 0.6],
+    ["Upper Back", 0.5],
+  ),
 
   // Shoulders
-  "Overhead Press": act("Front Delts", ["Triceps", 0.5]),
-  "Shoulder Press": act("Front Delts", ["Triceps", 0.5]),
-  "Dumbbell Shoulder Press": act("Front Delts", ["Triceps", 0.5]),
-  "Schulterdrücken (Kurzhantel)": act("Front Delts", ["Triceps", 0.5]),
-  "Arnold Press": act("Front Delts", ["Side Delts", 0.4], ["Triceps", 0.4]),
-  Schulterdrücken: act("Front Delts", ["Triceps", 0.5]),
-  "Langhantel Schulterdrücken": act("Front Delts", ["Triceps", 0.5]),
-  "Lateral Raises": act("Side Delts"),
-  Seitheben: act("Side Delts"),
-  "Seitheben (Kurzhantel)": act("Side Delts"),
-  "Seitheben mit Kurzhanteln": act("Side Delts"),
-  "Cable Lateral Raise": act("Side Delts"),
-  "Upright Row": act("Side Delts", ["Upper Back", 0.4], ["Biceps", 0.3]),
-  "Aufrechtes Rudern": act("Side Delts", ["Upper Back", 0.4], ["Biceps", 0.3]),
-  "Front Raises": act("Front Delts"),
-  "Face Pulls": act("Upper Back"),
-  "Reverse Flyes": act("Upper Back"),
-  "Rear Delt Fly": act("Upper Back"),
-  "Butterfly Reverse": act("Upper Back"),
-  Shrugs: act("Upper Back"),
-  Schulterheben: act("Upper Back"),
+  "Overhead Press": meta("Front Delts", "barbell", "compound_push", false, ["Triceps", 0.5]),
+  "Shoulder Press": meta("Front Delts", "barbell", "compound_push", false, ["Triceps", 0.5]),
+  "Dumbbell Shoulder Press": meta("Front Delts", "dumbbell", "compound_push", true, [
+    "Triceps",
+    0.5,
+  ]),
+  "Kurzhantel Schulterdrücken": meta("Front Delts", "dumbbell", "compound_push", true, [
+    "Triceps",
+    0.5,
+  ]),
+  "Schulterdrücken (Kurzhantel)": meta("Front Delts", "dumbbell", "compound_push", true, [
+    "Triceps",
+    0.5,
+  ]),
+  "Arnold Press": meta(
+    "Front Delts",
+    "dumbbell",
+    "compound_push",
+    true,
+    ["Side Delts", 0.4],
+    ["Triceps", 0.4],
+  ),
+  Schulterdrücken: meta("Front Delts", "barbell", "compound_push", false, ["Triceps", 0.5]),
+  "Langhantel Schulterdrücken": meta("Front Delts", "barbell", "compound_push", false, [
+    "Triceps",
+    0.5,
+  ]),
+  "Lateral Raises": meta("Side Delts", "dumbbell", "isolation", true),
+  Seitheben: meta("Side Delts", "dumbbell", "isolation", true),
+  "Seitheben (Kurzhantel)": meta("Side Delts", "dumbbell", "isolation", true),
+  "Seitheben mit Kurzhanteln": meta("Side Delts", "dumbbell", "isolation", true),
+  "Cable Lateral Raise": meta("Side Delts", "cable", "isolation", false),
+  Kabelseitheben: meta("Side Delts", "cable", "isolation", false),
+  "Upright Row": meta(
+    "Side Delts",
+    "barbell",
+    "compound_pull",
+    false,
+    ["Upper Back", 0.4],
+    ["Biceps", 0.3],
+  ),
+  "Aufrechtes Rudern": meta(
+    "Side Delts",
+    "barbell",
+    "compound_pull",
+    false,
+    ["Upper Back", 0.4],
+    ["Biceps", 0.3],
+  ),
+  "Front Raises": meta("Front Delts", "dumbbell", "isolation", true),
+  "Face Pulls": meta("Upper Back", "cable", "isolation", false),
+  "Reverse Flyes": meta("Upper Back", "dumbbell", "isolation", true),
+  "Rear Delt Fly": meta("Upper Back", "dumbbell", "isolation", true),
+  "Butterfly Reverse": meta("Upper Back", "machine", "isolation", false),
+  Shrugs: meta("Upper Back", "dumbbell", "isolation", true),
+  Schulterheben: meta("Upper Back", "dumbbell", "isolation", true),
 
   // Quads
-  Squat: act("Quads", ["Glutes", 0.6], ["Hamstrings", 0.1]),
-  Kniebeuge: act("Quads", ["Glutes", 0.6], ["Hamstrings", 0.1]),
-  "Front Squat": act("Quads", ["Glutes", 0.4]),
-  "Hack Squat": act("Quads", ["Glutes", 0.4]),
-  "Goblet Squat": act("Quads", ["Glutes", 0.5]),
-  "Leg Press": act("Quads", ["Glutes", 0.4], ["Hamstrings", 0.1]),
-  Beinpresse: act("Quads", ["Glutes", 0.4], ["Hamstrings", 0.1]),
-  "Leg Extension": act("Quads"),
-  Beinstrecker: act("Quads"),
-  Lunges: act("Quads", ["Glutes", 0.6], ["Hamstrings", 0.2]),
-  Ausfallschritte: act("Quads", ["Glutes", 0.6], ["Hamstrings", 0.2]),
-  "Bulgarian Split Squat": act("Quads", ["Glutes", 0.7], ["Hamstrings", 0.2]),
+  Squat: meta("Quads", "barbell", "compound_squat", false, ["Glutes", 0.6], ["Hamstrings", 0.1]),
+  Kniebeuge: meta(
+    "Quads",
+    "barbell",
+    "compound_squat",
+    false,
+    ["Glutes", 0.6],
+    ["Hamstrings", 0.1],
+  ),
+  "Front Squat": meta("Quads", "barbell", "compound_squat", false, ["Glutes", 0.4]),
+  "Hack Squat": meta("Quads", "machine", "compound_squat", false, ["Glutes", 0.4]),
+  "Goblet Squat": meta("Quads", "dumbbell", "compound_squat", false, ["Glutes", 0.5]),
+  "Dumbbell Goblet Squat": meta("Quads", "dumbbell", "compound_squat", false, ["Glutes", 0.5]),
+  "Leg Press": meta(
+    "Quads",
+    "machine",
+    "compound_squat",
+    false,
+    ["Glutes", 0.4],
+    ["Hamstrings", 0.1],
+  ),
+  Beinpresse: meta(
+    "Quads",
+    "machine",
+    "compound_squat",
+    false,
+    ["Glutes", 0.4],
+    ["Hamstrings", 0.1],
+  ),
+  "Leg Extension": meta("Quads", "machine", "isolation", false),
+  Beinstrecker: meta("Quads", "machine", "isolation", false),
+  Lunges: meta("Quads", "dumbbell", "compound_squat", true, ["Glutes", 0.6], ["Hamstrings", 0.2]),
+  "Dumbbell Lunges": meta(
+    "Quads",
+    "dumbbell",
+    "compound_squat",
+    true,
+    ["Glutes", 0.6],
+    ["Hamstrings", 0.2],
+  ),
+  Ausfallschritte: meta(
+    "Quads",
+    "dumbbell",
+    "compound_squat",
+    true,
+    ["Glutes", 0.6],
+    ["Hamstrings", 0.2],
+  ),
+  "Kurzhantel Ausfallschritte": meta(
+    "Quads",
+    "dumbbell",
+    "compound_squat",
+    true,
+    ["Glutes", 0.6],
+    ["Hamstrings", 0.2],
+  ),
+  "Bulgarian Split Squat": meta(
+    "Quads",
+    "dumbbell",
+    "compound_squat",
+    true,
+    ["Glutes", 0.7],
+    ["Hamstrings", 0.2],
+  ),
+  "Bulgarian Split Squat mit Kurzhanteln": meta(
+    "Quads",
+    "dumbbell",
+    "compound_squat",
+    true,
+    ["Glutes", 0.7],
+    ["Hamstrings", 0.2],
+  ),
 
   // Hamstrings
-  "Romanian Deadlift": act("Hamstrings", ["Glutes", 0.7], ["Upper Back", 0.4]),
-  "Rumänisches Kreuzheben": act("Hamstrings", ["Glutes", 0.7], ["Upper Back", 0.4]),
-  RDL: act("Hamstrings", ["Glutes", 0.7], ["Upper Back", 0.4]),
-  "Leg Curl": act("Hamstrings"),
-  "Seated Leg Curl": act("Hamstrings"),
-  "Lying Leg Curl": act("Hamstrings"),
-  Beinbeuger: act("Hamstrings"),
-  "Nordic Curl": act("Hamstrings"),
-  "Good Mornings": act("Hamstrings", ["Upper Back", 0.5]),
+  "Romanian Deadlift": meta(
+    "Hamstrings",
+    "barbell",
+    "compound_hinge",
+    false,
+    ["Glutes", 0.7],
+    ["Upper Back", 0.4],
+  ),
+  "Rumänisches Kreuzheben": meta(
+    "Hamstrings",
+    "barbell",
+    "compound_hinge",
+    false,
+    ["Glutes", 0.7],
+    ["Upper Back", 0.4],
+  ),
+  "Rumänische Deadlifts": meta(
+    "Hamstrings",
+    "barbell",
+    "compound_hinge",
+    false,
+    ["Glutes", 0.7],
+    ["Upper Back", 0.4],
+  ),
+  RDL: meta("Hamstrings", "barbell", "compound_hinge", false, ["Glutes", 0.7], ["Upper Back", 0.4]),
+  "Leg Curl": meta("Hamstrings", "machine", "isolation", false),
+  "Seated Leg Curl": meta("Hamstrings", "machine", "isolation", false),
+  "Lying Leg Curl": meta("Hamstrings", "machine", "isolation", false),
+  Beinbeuger: meta("Hamstrings", "machine", "isolation", false),
+  "Nordic Curl": meta("Hamstrings", "bodyweight", "isolation", false),
+  "Good Mornings": meta("Hamstrings", "barbell", "compound_hinge", false, ["Upper Back", 0.5]),
 
   // Biceps
-  "Bicep Curl": act("Biceps"),
-  Bizepscurls: act("Biceps"),
-  "Bizepscurls mit Kurzhanteln": act("Biceps"),
-  "Hammer Curl": act("Biceps"),
-  "Hammer Curls": act("Biceps"),
-  "Hammer Curls mit Kurzhanteln": act("Biceps"),
-  "Preacher Curl": act("Biceps"),
-  "Scott Curls": act("Biceps"),
-  "SZ-Curls": act("Biceps"),
-  "Concentration Curl": act("Biceps"),
-  Konzentrationscurls: act("Biceps"),
+  "Bicep Curl": meta("Biceps", "dumbbell", "isolation", true),
+  Bizepscurls: meta("Biceps", "dumbbell", "isolation", true),
+  "Bizepscurls mit Kurzhanteln": meta("Biceps", "dumbbell", "isolation", true),
+  "Alternating Dumbbell Curls": meta("Biceps", "dumbbell", "isolation", true),
+  "Hammer Curl": meta("Biceps", "dumbbell", "isolation", true),
+  "Hammer Curls": meta("Biceps", "dumbbell", "isolation", true),
+  "Hammer Curls mit Kurzhanteln": meta("Biceps", "dumbbell", "isolation", true),
+  "Preacher Curl": meta("Biceps", "barbell", "isolation", false),
+  "Scott Curls": meta("Biceps", "barbell", "isolation", false),
+  "SZ-Curls": meta("Biceps", "barbell", "isolation", false),
+  "Concentration Curl": meta("Biceps", "dumbbell", "isolation", false),
+  Konzentrationscurls: meta("Biceps", "dumbbell", "isolation", false),
 
   // Triceps
-  "Tricep Extension": act("Triceps"),
-  "Tricep Pushdown": act("Triceps"),
-  "Cable Pushdown": act("Triceps"),
-  "Kabelzug Trizeps": act("Triceps"),
-  Trizepsdrücken: act("Triceps"),
-  "French Press": act("Triceps"),
-  "Skull Crushers": act("Triceps"),
-  "Close Grip Bench Press": act("Triceps", ["Chest", 0.6], ["Front Delts", 0.2]),
-  "Enges Bankdrücken": act("Triceps", ["Chest", 0.6], ["Front Delts", 0.2]),
-  Dips: act("Triceps", ["Chest", 0.5], ["Front Delts", 0.2]),
-  "Dips an den Ringen": act("Triceps", ["Chest", 0.5], ["Front Delts", 0.2]),
+  "Tricep Extension": meta("Triceps", "cable", "isolation", false),
+  "Tricep Pushdown": meta("Triceps", "cable", "isolation", false),
+  "Cable Pushdown": meta("Triceps", "cable", "isolation", false),
+  "Kabelzug Trizeps": meta("Triceps", "cable", "isolation", false),
+  "Kabel Trizepsdrücken": meta("Triceps", "cable", "isolation", false),
+  Trizepsdrücken: meta("Triceps", "cable", "isolation", false),
+  "French Press": meta("Triceps", "barbell", "isolation", false),
+  "Skull Crushers": meta("Triceps", "barbell", "isolation", false),
+  "Close Grip Bench Press": meta(
+    "Triceps",
+    "barbell",
+    "compound_push",
+    false,
+    ["Chest", 0.6],
+    ["Front Delts", 0.2],
+  ),
+  "Enges Bankdrücken": meta(
+    "Triceps",
+    "barbell",
+    "compound_push",
+    false,
+    ["Chest", 0.6],
+    ["Front Delts", 0.2],
+  ),
+  Dips: meta("Triceps", "bodyweight", "compound_push", false, ["Chest", 0.5], ["Front Delts", 0.2]),
+  "Dips an den Ringen": meta(
+    "Triceps",
+    "bodyweight",
+    "compound_push",
+    false,
+    ["Chest", 0.5],
+    ["Front Delts", 0.2],
+  ),
 
   // Glutes
-  "Hip Thrust": act("Glutes", ["Hamstrings", 0.5]),
-  "Glute Bridge": act("Glutes", ["Hamstrings", 0.4]),
-  "Cable Kickback": act("Glutes"),
+  "Hip Thrust": meta("Glutes", "barbell", "compound_hinge", false, ["Hamstrings", 0.5]),
+  "Glute Bridge": meta("Glutes", "bodyweight", "compound_hinge", false, ["Hamstrings", 0.4]),
+  "Cable Kickback": meta("Glutes", "cable", "isolation", false),
+  "Hip Abduction": meta("Glutes", "machine", "isolation", false),
 
   // Abs
-  Crunches: act("Abs"),
-  Planks: act("Abs"),
-  "Hanging Leg Raise": act("Abs"),
-  "Leg Raises": act("Abs"),
-  Beinheben: act("Abs"),
-  "Cable Crunch": act("Abs"),
-  "Ab Wheel": act("Abs"),
-  "Russian Twist": act("Abs"),
+  Crunches: meta("Abs", "bodyweight", "core", false),
+  Plank: meta("Abs", "bodyweight", "core", false),
+  Planks: meta("Abs", "bodyweight", "core", false),
+  "Hanging Leg Raise": meta("Abs", "bodyweight", "core", false),
+  "Leg Raises": meta("Abs", "bodyweight", "core", false),
+  Beinheben: meta("Abs", "bodyweight", "core", false),
+  "Cable Crunch": meta("Abs", "cable", "core", false),
+  "Ab Wheel": meta("Abs", "bodyweight", "core", false),
+  "Russian Twist": meta("Abs", "bodyweight", "core", false),
+  "Farmer's Carry": meta("Upper Back", "dumbbell", "core", true),
 
   // Calves
-  "Calf Raise": act("Calves"),
-  "Seated Calf Raise": act("Calves"),
-  "Standing Calf Raise": act("Calves"),
-  Wadenheben: act("Calves"),
+  "Calf Raise": meta("Calves", "machine", "isolation", false),
+  "Seated Calf Raise": meta("Calves", "machine", "isolation", false),
+  "Standing Calf Raise": meta("Calves", "machine", "isolation", false),
+  "Standing Dumbbell Calf Raises": meta("Calves", "dumbbell", "isolation", true),
+  Wadenheben: meta("Calves", "machine", "isolation", false),
 };
 
-const NORMALIZED_DEFAULT_ACTIVATION_MAP = new Map<string, MuscleActivation>(
+const NORMALIZED_DEFAULT_ACTIVATION_MAP = new Map<string, ExerciseMetadata>(
   Object.entries(DEFAULT_EXERCISE_ACTIVATION_MAP).map(([key, activation]) => [
     normalizeExerciseName(key),
     activation,
@@ -338,13 +761,13 @@ const NORMALIZED_DEFAULT_ACTIVATION_MAP = new Map<string, MuscleActivation>(
 );
 
 /**
- * Look up the full muscle activation profile for an exercise name.
- * Uses case-insensitive matching with an optional override map.
+ * Look up the full ExerciseMetadata / MuscleActivation profile for an exercise name.
+ * Uses case-insensitive matching with an optional learned override map.
  */
 export function getMuscleActivation(
   exerciseName: string,
   overrideMap?: Record<string, MuscleActivation>,
-): MuscleActivation | null {
+): ExerciseMetadata | null {
   const normalized = normalizeExerciseName(exerciseName);
 
   // Check override map first
@@ -373,11 +796,11 @@ export function getMuscleActivation(
  */
 export function createMuscleActivationResolver(
   overrideMap?: Record<string, MuscleActivation>,
-): (exerciseName: string) => MuscleActivation | null {
-  let normalizedOverrides: Map<string, MuscleActivation> | null | undefined;
-  const cache = new Map<string, MuscleActivation | null>();
+): (exerciseName: string) => ExerciseMetadata | null {
+  let normalizedOverrides: Map<string, ExerciseMetadata> | null | undefined;
+  const cache = new Map<string, ExerciseMetadata | null>();
 
-  const getNormalizedOverrides = (): Map<string, MuscleActivation> | null => {
+  const getNormalizedOverrides = (): Map<string, ExerciseMetadata> | null => {
     if (normalizedOverrides !== undefined) return normalizedOverrides;
     normalizedOverrides = null;
     if (!overrideMap) return null;
@@ -393,11 +816,11 @@ export function createMuscleActivationResolver(
     return normalizedOverrides;
   };
 
-  return (exerciseName: string): MuscleActivation | null => {
+  return (exerciseName: string): ExerciseMetadata | null => {
     const cached = cache.get(exerciseName);
     if (cached !== undefined) return cached;
 
-    let resolved: MuscleActivation | null = null;
+    let resolved: ExerciseMetadata | null = null;
     if (overrideMap && Object.hasOwn(overrideMap, exerciseName) && overrideMap[exerciseName]) {
       resolved = overrideMap[exerciseName];
     } else {

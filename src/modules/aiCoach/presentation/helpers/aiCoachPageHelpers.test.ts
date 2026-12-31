@@ -2,22 +2,18 @@ import { afterEach, describe, expect, it } from "vitest";
 import { getCurrentLocale, setLocale } from "@/shared/presentation/i18n";
 import {
   formatDurationMinutes,
+  formatDurationRangeLabel,
   formatDurationSeconds,
+  formatExerciseLoad,
   formatExercisePrescription,
+  formatExerciseTarget,
+  formatPlannedMuscleSets,
   formatTrainingPlanForShare,
-  getValidSupersetId,
   groupWorkout,
-  isDuration,
-  isSupersetStart,
-  parseFirstRep,
-  parseWeight,
+  priorityBadgeVariant,
   renderMarkdown,
   resolveTodaysCoachWorkoutWithMeta,
   setSegments,
-  shouldShowWeekBadge,
-  splitReps,
-  splitWeight,
-  supersetConnectorClass,
   titleClass,
   tryParseCoachingAdvice,
 } from "./aiCoachPageHelpers";
@@ -131,8 +127,20 @@ describe("groupWorkout", () => {
 
   it("groups standalone exercises as individual groups", () => {
     const workout = [
-      { exerciseName: "Squat", targetSets: 3, targetReps: "8" },
-      { exerciseName: "Bench Press", targetSets: 4, targetReps: "6" },
+      {
+        exerciseName: "Squat",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 8,
+        targetRepsMax: 8,
+      },
+      {
+        exerciseName: "Bench Press",
+        targetSets: 4,
+        targetMetric: "reps" as const,
+        targetRepsMin: 6,
+        targetRepsMax: 6,
+      },
     ];
     const groups = groupWorkout(workout);
     expect(groups).toHaveLength(2);
@@ -144,9 +152,29 @@ describe("groupWorkout", () => {
 
   it("groups exercises sharing a supersetId into one superset group", () => {
     const workout = [
-      { exerciseName: "Curl", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
-      { exerciseName: "Tricep Extension", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
-      { exerciseName: "Squat", targetSets: 4, targetReps: "8" },
+      {
+        exerciseName: "Curl",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 12,
+        targetRepsMax: 12,
+        supersetId: "ss-1",
+      },
+      {
+        exerciseName: "Tricep Extension",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 12,
+        targetRepsMax: 12,
+        supersetId: "ss-1",
+      },
+      {
+        exerciseName: "Squat",
+        targetSets: 4,
+        targetMetric: "reps" as const,
+        targetRepsMin: 8,
+        targetRepsMax: 8,
+      },
     ];
     const groups = groupWorkout(workout);
     expect(groups).toHaveLength(2);
@@ -158,8 +186,20 @@ describe("groupWorkout", () => {
 
   it("gives each standalone exercise a unique group id", () => {
     const workout = [
-      { exerciseName: "A", targetSets: 1, targetReps: "10" },
-      { exerciseName: "B", targetSets: 1, targetReps: "10" },
+      {
+        exerciseName: "A",
+        targetSets: 1,
+        targetMetric: "reps" as const,
+        targetRepsMin: 10,
+        targetRepsMax: 10,
+      },
+      {
+        exerciseName: "B",
+        targetSets: 1,
+        targetMetric: "reps" as const,
+        targetRepsMin: 10,
+        targetRepsMax: 10,
+      },
     ];
     const groups = groupWorkout(workout);
     expect(groups?.[0].id).not.toBe(groups?.[1].id);
@@ -167,10 +207,36 @@ describe("groupWorkout", () => {
 
   it("produces identical group ids when called twice with identical exercise sequences", () => {
     const createWorkout = () => [
-      { exerciseName: "Squat", targetSets: 3, targetReps: "8" },
-      { exerciseName: "Curl", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
-      { exerciseName: "Tricep Extension", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
-      { exerciseName: "Bench Press", targetSets: 4, targetReps: "6" },
+      {
+        exerciseName: "Squat",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 8,
+        targetRepsMax: 8,
+      },
+      {
+        exerciseName: "Curl",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 12,
+        targetRepsMax: 12,
+        supersetId: "ss-1",
+      },
+      {
+        exerciseName: "Tricep Extension",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 12,
+        targetRepsMax: 12,
+        supersetId: "ss-1",
+      },
+      {
+        exerciseName: "Bench Press",
+        targetSets: 4,
+        targetMetric: "reps" as const,
+        targetRepsMin: 6,
+        targetRepsMax: 6,
+      },
     ];
 
     const firstIds = groupWorkout(createWorkout())?.map((g) => g.id);
@@ -182,8 +248,20 @@ describe("groupWorkout", () => {
 
   it("assigns unique deterministic ids when duplicate standalone exercises exist", () => {
     const createWorkout = () => [
-      { exerciseName: "Bench Press", targetSets: 3, targetReps: "5" },
-      { exerciseName: "  bench  press ", targetSets: 2, targetReps: "12" },
+      {
+        exerciseName: "Bench Press",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 5,
+        targetRepsMax: 5,
+      },
+      {
+        exerciseName: "  bench  press ",
+        targetSets: 2,
+        targetMetric: "reps" as const,
+        targetRepsMin: 12,
+        targetRepsMax: 12,
+      },
     ];
 
     const firstIds = groupWorkout(createWorkout())?.map((g) => g.id);
@@ -196,9 +274,29 @@ describe("groupWorkout", () => {
 
   it("does not collide when a standalone exercise name matches a supersetId", () => {
     const workout = [
-      { exerciseName: "ss-1", targetSets: 3, targetReps: "10" },
-      { exerciseName: "Curl", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
-      { exerciseName: "Pushdown", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
+      {
+        exerciseName: "ss-1",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 10,
+        targetRepsMax: 10,
+      },
+      {
+        exerciseName: "Curl",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 12,
+        targetRepsMax: 12,
+        supersetId: "ss-1",
+      },
+      {
+        exerciseName: "Pushdown",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 12,
+        targetRepsMax: 12,
+        supersetId: "ss-1",
+      },
     ];
 
     const groups = groupWorkout(workout);
@@ -209,127 +307,171 @@ describe("groupWorkout", () => {
 });
 
 // ---------------------------------------------------------------------------
-// parseWeight
+// formatExerciseTarget
 // ---------------------------------------------------------------------------
-describe("parseWeight", () => {
-  it("parses integer kg string", () => {
-    expect(parseWeight("80kg")).toBe(80);
+describe("formatExerciseTarget", () => {
+  const initialLocale = getCurrentLocale();
+
+  afterEach(() => {
+    setLocale(initialLocale);
   });
 
-  it("parses decimal with dot", () => {
-    expect(parseWeight("80.5 kg")).toBe(80.5);
+  it("formats fixed reps, en-dash rep ranges, durations, and distances", () => {
+    setLocale("en");
+    expect(
+      formatExerciseTarget({ targetMetric: "reps", targetRepsMin: 5, targetRepsMax: 5 }),
+    ).toEqual({
+      kind: "reps",
+      label: "Sets × Reps",
+      value: "5",
+      unit: "",
+      display: "5",
+    });
+    expect(
+      formatExerciseTarget({ targetMetric: "reps", targetRepsMin: 8, targetRepsMax: 12 }),
+    ).toEqual({
+      kind: "reps",
+      label: "Sets × Reps",
+      value: "8–12",
+      unit: "",
+      display: "8–12",
+    });
+    expect(formatExerciseTarget({ targetMetric: "duration", targetDurationSeconds: 45 })).toEqual({
+      kind: "duration",
+      label: "Sets × Time",
+      value: "45",
+      unit: "s",
+      display: "45 s",
+    });
+    expect(formatExerciseTarget({ targetMetric: "distance", targetDistanceMeters: 40 })).toEqual({
+      kind: "distance",
+      label: "Sets × Distance",
+      value: "40",
+      unit: "m",
+      display: "40 m",
+    });
   });
 
-  it("parses decimal with comma", () => {
-    expect(parseWeight("80,5kg")).toBe(80.5);
-  });
+  it("appends localized per-side cues for unilateral reps and duration targets but never distance", () => {
+    setLocale("en");
+    expect(
+      formatExerciseTarget({
+        targetMetric: "reps" as const,
+        targetRepsMin: 8,
+        targetRepsMax: 10,
+        isUnilateral: true,
+      }),
+    ).toMatchObject({ value: "8–10", perSideSuffix: "/ side", display: "8–10 / side" });
+    expect(
+      formatExerciseTarget({
+        targetMetric: "duration",
+        targetDurationSeconds: 45,
+        isUnilateral: true,
+      }),
+    ).toMatchObject({ value: "45", unit: "s", perSideSuffix: "/ side", display: "45 s / side" });
+    expect(
+      formatExerciseTarget({
+        targetMetric: "distance",
+        targetDistanceMeters: 30,
+        isUnilateral: true,
+      }),
+    ).toEqual({
+      kind: "distance",
+      label: "Sets × Distance",
+      value: "30",
+      unit: "m",
+      display: "30 m",
+    });
 
-  it("returns undefined for undefined input", () => {
-    expect(parseWeight(undefined)).toBeUndefined();
-  });
-
-  it("returns undefined when no kg value found", () => {
-    expect(parseWeight("bodyweight")).toBeUndefined();
+    setLocale("de");
+    expect(
+      formatExerciseTarget({
+        targetMetric: "reps" as const,
+        targetRepsMin: 10,
+        targetRepsMax: 10,
+        isUnilateral: true,
+      }),
+    ).toMatchObject({ value: "10", perSideSuffix: "/ Seite", display: "10 / Seite" });
   });
 });
 
 // ---------------------------------------------------------------------------
-// parseFirstRep
+// formatExerciseLoad
 // ---------------------------------------------------------------------------
-describe("parseFirstRep", () => {
-  it("returns upper bound of a rep range", () => {
-    expect(parseFirstRep("8-12")).toBe(12);
+describe("formatExerciseLoad", () => {
+  const initialLocale = getCurrentLocale();
+
+  afterEach(() => {
+    setLocale(initialLocale);
   });
 
-  it("returns the number for a single rep string", () => {
-    expect(parseFirstRep("10")).toBe(10);
+  it("formats external load with optional paired-dumbbell per-hand label", () => {
+    setLocale("en");
+    expect(formatExerciseLoad({ loadType: "external", targetWeightKg: 80 })).toEqual({
+      value: "80",
+      unit: "kg",
+      full: "80 kg",
+      isPureBodyweight: false,
+      isWeightedBodyweight: false,
+    });
+    expect(
+      formatExerciseLoad({ loadType: "external", targetWeightKg: 30, isPairedDumbbell: true }),
+    ).toEqual({
+      value: "30",
+      unit: "kg",
+      full: "30 kg",
+      isPureBodyweight: false,
+      isWeightedBodyweight: false,
+      perHandLabel: "(2 × 15 kg)",
+    });
+    expect(formatExerciseLoad({ loadType: "external" })).toBeNull();
+    expect(formatExerciseLoad({ loadType: "external", targetWeightKg: 0 })).toBeNull();
   });
 
-  it("returns undefined for undefined input", () => {
-    expect(parseFirstRep(undefined)).toBeUndefined();
+  it("formats pure and weighted bodyweight in English and German", () => {
+    setLocale("en");
+    expect(formatExerciseLoad({ loadType: "bodyweight" })).toEqual({
+      value: "BW",
+      unit: "",
+      full: "BW",
+      isPureBodyweight: true,
+      isWeightedBodyweight: false,
+    });
+    expect(formatExerciseLoad({ loadType: "weighted_bodyweight", targetWeightKg: 15 })).toEqual({
+      value: "BW + 15",
+      unit: "kg",
+      full: "BW + 15 kg",
+      isPureBodyweight: false,
+      isWeightedBodyweight: true,
+    });
+    expect(formatExerciseLoad({ loadType: "weighted_bodyweight" })).toEqual({
+      value: "BW",
+      unit: "",
+      full: "BW",
+      isPureBodyweight: true,
+      isWeightedBodyweight: false,
+    });
+
+    setLocale("de");
+    expect(formatExerciseLoad({ loadType: "bodyweight" })).toEqual({
+      value: "Eigengew.",
+      unit: "",
+      full: "Eigengew.",
+      isPureBodyweight: true,
+      isWeightedBodyweight: false,
+    });
+    expect(formatExerciseLoad({ loadType: "weighted_bodyweight", targetWeightKg: 12.5 })).toEqual({
+      value: "Eigengew. + 12.5",
+      unit: "kg",
+      full: "Eigengew. + 12.5 kg",
+      isPureBodyweight: false,
+      isWeightedBodyweight: true,
+    });
   });
 
-  it("returns undefined when no number found", () => {
-    expect(parseFirstRep("AMRAP")).toBeUndefined();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// splitWeight
-// ---------------------------------------------------------------------------
-describe("splitWeight", () => {
-  it("splits integer kg string", () => {
-    expect(splitWeight("80kg")).toEqual({ value: "80", unit: "kg" });
-  });
-
-  it("splits decimal with unit", () => {
-    expect(splitWeight("80.5 kg")).toEqual({ value: "80.5", unit: "kg" });
-  });
-
-  it("defaults unit to kg when missing", () => {
-    expect(splitWeight("80")).toEqual({ value: "80", unit: "kg" });
-  });
-
-  it("handles pure bodyweight string gracefully", () => {
-    expect(splitWeight("bodyweight")).toEqual({ value: "BW", unit: "" });
-    expect(splitWeight("BW")).toEqual({ value: "BW", unit: "" });
-    expect(splitWeight("Körpergewicht")).toEqual({ value: "BW", unit: "" });
-    expect(splitWeight("Eigengewicht")).toEqual({ value: "BW", unit: "" });
-    expect(splitWeight("Eigengew.")).toEqual({ value: "BW", unit: "" });
-  });
-
-  it("handles bodyweight plus additional weight gracefully", () => {
-    expect(splitWeight("bodyweight + 10kg")).toEqual({ value: "BW + 10", unit: "kg" });
-    expect(splitWeight("BW + 20")).toEqual({ value: "BW + 20", unit: "kg" });
-    expect(splitWeight("bw+5.5 lbs")).toEqual({ value: "BW + 5.5", unit: "lbs" });
-    expect(splitWeight("Körpergewicht + 10 kg")).toEqual({ value: "BW + 10", unit: "kg" });
-    expect(splitWeight("Eigengewicht + 12.5")).toEqual({ value: "BW + 12.5", unit: "kg" });
-  });
-
-  it("returns empty strings for undefined", () => {
-    expect(splitWeight(undefined)).toEqual({ value: "", unit: "" });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// isDuration & splitReps
-// ---------------------------------------------------------------------------
-describe("isDuration", () => {
-  it("returns true for duration keywords", () => {
-    expect(isDuration("30 secs")).toBe(true);
-    expect(isDuration("1 min")).toBe(true);
-    expect(isDuration("30 sec hold")).toBe(true);
-  });
-
-  it("returns true for single character duration suffixes like s", () => {
-    expect(isDuration("30s")).toBe(true);
-    expect(isDuration("30 s")).toBe(true);
-  });
-
-  it("returns false for standard rep formats and distance", () => {
-    expect(isDuration("8-12")).toBe(false);
-    expect(isDuration("to failure")).toBe(false);
-    expect(isDuration(undefined)).toBe(false);
-    // make sure that 's' within words doesn't trigger it if it's not the exact suffix
-    expect(isDuration("10 reps")).toBe(false);
-    // 'm' should be treated as meters, not minutes
-    expect(isDuration("500m")).toBe(false);
-  });
-});
-
-describe("splitReps", () => {
-  it("splits duration correctly", () => {
-    expect(splitReps("30 secs")).toEqual({ value: "30", unit: "secs" });
-    expect(splitReps("1 min")).toEqual({ value: "1", unit: "min" });
-  });
-
-  it("handles standard rep ranges", () => {
-    expect(splitReps("8-12")).toEqual({ value: "8-12", unit: "" });
-    expect(splitReps("10")).toEqual({ value: "10", unit: "" });
-  });
-
-  it("handles freeform text", () => {
-    expect(splitReps("to failure")).toEqual({ value: "to failure", unit: "" });
+  it("returns null for loadType none", () => {
+    expect(formatExerciseLoad({ loadType: "none" })).toBeNull();
+    expect(formatExerciseLoad({ loadType: "none", targetWeightKg: 10 })).toBeNull();
   });
 });
 
@@ -408,71 +550,26 @@ describe("setSegments", () => {
 });
 
 // ---------------------------------------------------------------------------
-// getValidSupersetId & shouldShowWeekBadge
+// priorityBadgeVariant, duration & set formatting
 // ---------------------------------------------------------------------------
-describe("getValidSupersetId", () => {
-  it("returns supersetId when 2 or more exercises share the same id", () => {
-    const exercises = [{ supersetId: "ss-1" }, { supersetId: "ss-1" }, { supersetId: "ss-2" }];
-    expect(getValidSupersetId(exercises[0], exercises)).toBe("ss-1");
+describe("priorityBadgeVariant, formatDurationRangeLabel, and formatPlannedMuscleSets", () => {
+  it("maps focus, maintain, and normal to info, warning, and surface", () => {
+    expect(priorityBadgeVariant("focus")).toBe("info");
+    expect(priorityBadgeVariant("maintain")).toBe("warning");
+    expect(priorityBadgeVariant("normal")).toBe("surface");
   });
 
-  it("returns undefined for solitary superset exercises", () => {
-    const exercises = [{ supersetId: "ss-orphan" }, { supersetId: "ss-2" }];
-    expect(getValidSupersetId(exercises[0], exercises)).toBeUndefined();
+  it("formats single vs ranged session durations", () => {
+    expect(formatDurationRangeLabel(42, 42)).toBe("42");
+    expect(formatDurationRangeLabel(38, 45)).toBe("38–45");
   });
 
-  it("returns undefined when exercise has no supersetId or is undefined", () => {
-    expect(getValidSupersetId(undefined, [])).toBeUndefined();
-    expect(getValidSupersetId({}, [{ supersetId: "ss-1" }])).toBeUndefined();
-  });
-});
-
-describe("shouldShowWeekBadge", () => {
-  it("returns false if label contains week or woche case-insensitively", () => {
-    expect(shouldShowWeekBadge("Woche 1 - Einheit 1")).toBe(false);
-    expect(shouldShowWeekBadge("Week 2 - Pull")).toBe(false);
-    expect(shouldShowWeekBadge("WEEK 3")).toBe(false);
-    expect(shouldShowWeekBadge("W1 - Push")).toBe(false);
-    expect(shouldShowWeekBadge("w2 session")).toBe(false);
-  });
-
-  it("returns true if label does not contain week or woche", () => {
-    expect(shouldShowWeekBadge("Push Session A")).toBe(true);
-    expect(shouldShowWeekBadge("Lower Body Focus")).toBe(true);
-    expect(shouldShowWeekBadge("")).toBe(true);
-    expect(shouldShowWeekBadge(undefined)).toBe(true);
-    expect(shouldShowWeekBadge(null)).toBe(true);
-  });
-});
-
-describe("supersetConnectorClass and isSupersetStart", () => {
-  const exercises = [
-    { supersetId: "ss-1" },
-    { supersetId: "ss-1" },
-    { supersetId: "ss-2" },
-    { supersetId: "ss-2" },
-    { supersetId: "ss-2" },
-    {},
-  ];
-
-  it("returns top rounded class for the first exercise in a pair", () => {
-    expect(supersetConnectorClass(0, exercises)).toBe("top-2 bottom-0 rounded-t-full");
-    expect(isSupersetStart(0, exercises)).toBe(true);
-  });
-
-  it("returns bottom rounded class for the last exercise in a pair", () => {
-    expect(supersetConnectorClass(1, exercises)).toBe("top-0 bottom-2 rounded-b-full");
-    expect(isSupersetStart(1, exercises)).toBe(false);
-  });
-
-  it("returns middle continuous class for the middle exercise in a triplet", () => {
-    expect(supersetConnectorClass(3, exercises)).toBe("top-0 bottom-0");
-    expect(isSupersetStart(3, exercises)).toBe(false);
-  });
-
-  it("returns empty string and false for non-superset exercises", () => {
-    expect(supersetConnectorClass(5, exercises)).toBe("");
-    expect(isSupersetStart(5, exercises)).toBe(false);
+  it("shows direct and effective sets when secondary volume differs from direct sets", () => {
+    setLocale("en");
+    expect(formatPlannedMuscleSets({ directSets: 10, effectiveSets: 10 })).toContain("10");
+    const withSecondary = formatPlannedMuscleSets({ directSets: 0, effectiveSets: 3.5 });
+    expect(withSecondary).toContain("0");
+    expect(withSecondary).toContain("3.5");
   });
 });
 
@@ -486,32 +583,52 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
     setLocale(initialLocale);
   });
 
-  it("formats distance, duration, reps, and sets-only fallback consistently", () => {
+  it("formats distance, duration, reps, unilateral cues, and sets-only fallback consistently", () => {
     setLocale("en");
     expect(
       formatExercisePrescription({
         targetSets: 3,
+        targetMetric: "distance",
         targetDistanceMeters: 40,
-        targetDurationSeconds: 60,
-        targetReps: "10",
       }),
     ).toBe("3 × 40 m");
     expect(
       formatExercisePrescription({
         targetSets: 3,
+        targetMetric: "duration",
         targetDurationSeconds: 60,
-        targetReps: "60s",
       }),
     ).toBe("3 × 1 min");
-    expect(formatExercisePrescription({ targetSets: 3, targetDurationSeconds: 45 })).toBe(
-      "3 × 45 s",
-    );
-    expect(formatExercisePrescription({ targetSets: 4, targetReps: " 8-10 " })).toBe("4 × 8-10");
-    expect(formatExercisePrescription({ targetSets: 3, targetReps: "   " })).toBe("3 sets");
+    expect(
+      formatExercisePrescription({
+        targetSets: 3,
+        targetMetric: "duration",
+        targetDurationSeconds: 45,
+        isUnilateral: true,
+      }),
+    ).toBe("3 × 45 s / side");
+    expect(
+      formatExercisePrescription({
+        targetSets: 4,
+        targetMetric: "reps" as const,
+        targetRepsMin: 8,
+        targetRepsMax: 10,
+      }),
+    ).toBe("4 × 8–10");
+    expect(
+      formatExercisePrescription({
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 8,
+        targetRepsMax: 12,
+        isUnilateral: true,
+      }),
+    ).toBe("3 × 8–12 / side");
+    expect(formatExercisePrescription({ targetSets: 3 })).toBe("3 sets");
     expect(formatExercisePrescription({ targetSets: 1 })).toBe("1 set");
   });
 
-  it("formats a German training plan with messenger markers, supersets, details, and no branding/notes", () => {
+  it("formats a German training plan with messenger markers, supersets, unconditional week labels, and no branding/notes", () => {
     setLocale("de");
 
     const output = formatTrainingPlanForShare({
@@ -526,8 +643,11 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 3,
-              targetReps: "8-10",
-              targetWeight: "80kg",
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 80,
               targetRpe: 8,
               restSeconds: 120,
               notes: "Pause 1s on chest",
@@ -535,14 +655,18 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
             {
               exerciseName: "Barbell Row",
               targetSets: 3,
-              targetReps: "10-12",
+              targetMetric: "reps" as const,
+              targetRepsMin: 10,
+              targetRepsMax: 12,
               restSeconds: 90,
               supersetId: "ss-1",
             },
             {
               exerciseName: "Face Pulls",
               targetSets: 3,
-              targetReps: "15",
+              targetMetric: "reps" as const,
+              targetRepsMin: 15,
+              targetRepsMax: 15,
               supersetId: "ss-1",
             },
           ],
@@ -550,12 +674,13 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
         {
           id: "W2-S1",
           weekNumber: 2,
-          sessionLabel: "Woche 2 - Conditioning",
+          sessionLabel: "Conditioning",
           focusDescription: "  ",
           exercises: [
             {
               exerciseName: "Farmer's Walk",
               targetSets: 4,
+              targetMetric: "distance",
               targetDistanceMeters: 40,
               restSeconds: 0,
               supersetId: "orphan-ss",
@@ -563,6 +688,7 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
             {
               exerciseName: "Plank",
               targetSets: 3,
+              targetMetric: "duration",
               targetDurationSeconds: 60,
             },
           ],
@@ -577,12 +703,12 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
         "*Upper A · Woche 1*  ",
         "_Push & Pull Fokus_",
         "",
-        "- Bench Press — 3 × 8-10 · 80kg · RPE 8 · 120 s Pause",
+        "- Bench Press — 3 × 8–10 · 80 kg · RPE 8 · 120 s Pause",
         "- *Supersatz*",
-        "  - Barbell Row — 3 × 10-12 · 90 s Pause",
+        "  - Barbell Row — 3 × 10–12 · 90 s Pause",
         "  - Face Pulls — 3 × 15",
         "",
-        "*Woche 2 - Conditioning*",
+        "*Conditioning · Woche 2*",
         "",
         "- Farmer's Walk — 4 × 40 m",
         "- Plank — 3 × 1 Min.",
@@ -607,8 +733,11 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
             {
               exerciseName: "Deadlift",
               targetSets: 3,
-              targetReps: "5",
-              targetWeight: "140 kg",
+              targetMetric: "reps" as const,
+              targetRepsMin: 5,
+              targetRepsMax: 5,
+              loadType: "external",
+              targetWeightKg: 140,
               targetRpe: 8.5,
               restSeconds: 180,
             },
@@ -651,8 +780,11 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
             {
               exerciseName: "Bench\nPress",
               targetSets: 3,
-              targetReps: "8-\n10",
-              targetWeight: "80\nkg",
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 80,
               targetRpe: 0,
               restSeconds: Number.POSITIVE_INFINITY,
               supersetId: "ss-split",
@@ -660,20 +792,26 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
             {
               exerciseName: "Squat",
               targetSets: 3,
-              targetReps: "5",
+              targetMetric: "reps" as const,
+              targetRepsMin: 5,
+              targetRepsMax: 5,
               targetRpe: Number.NaN,
               supersetId: "   ",
             },
             {
               exerciseName: "Row",
               targetSets: 3,
-              targetReps: "10",
+              targetMetric: "reps" as const,
+              targetRepsMin: 10,
+              targetRepsMax: 10,
               supersetId: "ss-split",
             },
             {
               exerciseName: "Curl",
               targetSets: 2,
-              targetReps: "12",
+              targetMetric: "reps" as const,
+              targetRepsMin: 12,
+              targetRepsMax: 12,
               supersetId: "   ",
             },
           ],
@@ -696,7 +834,7 @@ describe("formatExercisePrescription & formatTrainingPlanForShare", () => {
         "_Push Focus_",
         "",
         "- *Superset*",
-        "  - Bench Press — 3 × 8- 10 · 80 kg",
+        "  - Bench Press — 3 × 8–10 · 80 kg",
         "  - Row — 3 × 10",
         "- Squat — 3 × 5",
         "- Curl — 2 × 12",
@@ -719,7 +857,15 @@ describe("resolveTodaysCoachWorkoutWithMeta", () => {
         role: "coach" as const,
         content: JSON.stringify({
           coachMessage: "Regular session",
-          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+          recommendedWorkout: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         }),
         timestamp: "2026-12-03T07:00:00.000Z",
         sessionId: "s1",
@@ -731,7 +877,15 @@ describe("resolveTodaysCoachWorkoutWithMeta", () => {
         role: "coach" as const,
         content: JSON.stringify({
           coachMessage: "Deload session",
-          recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+          recommendedWorkout: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         }),
         timestamp: "2026-12-03T09:00:00.000Z",
         sessionId: "s1",
@@ -757,5 +911,86 @@ describe("resolveTodaysCoachWorkoutWithMeta", () => {
     });
     expect(withClosedWindow?.workout[0]?.targetSets).toBe(3);
     expect(withClosedWindow?.timestamp).toBe("2026-12-03T07:00:00.000Z");
+  });
+
+  it("supersedes earlier same-day recommendedWorkout after a non-structural PlanProposal is adopted", () => {
+    const todayIso = "2026-12-30";
+    const planCreatedAt = "2026-12-20T00:00:00.000Z";
+    const messages = [
+      {
+        id: "coach-old-workout",
+        role: "coach" as const,
+        content: JSON.stringify({
+          coachMessage: "Original today workout",
+          recommendedWorkout: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
+        }),
+        timestamp: "2026-12-30T09:00:00.000Z",
+        sessionId: "W1-S1",
+        logsCount: 0,
+        workoutContext: { trainingDay: todayIso, planCreatedAt, sessionId: "W1-S1" },
+      },
+      {
+        id: "coach-adopted-proposal",
+        role: "coach" as const,
+        content: JSON.stringify({
+          coachMessage: "Adopted updated plan with supersets",
+          trainingPlan: { cycleWeeks: 2, sessions: [] },
+        }),
+        timestamp: "2026-12-30T10:00:00.000Z",
+        sessionId: "W1-S1",
+        logsCount: 0,
+        planProposalAppliedAt: "2026-12-30T10:05:00.000Z",
+      },
+    ];
+
+    expect(
+      resolveTodaysCoachWorkoutWithMeta({
+        messages,
+        trainingDay: todayIso,
+        planCreatedAt,
+        activeSessionId: "W1-S1",
+      }),
+    ).toBeUndefined();
+
+    // A subsequent acute same-day coaching card after adoption still resolves normally
+    const withPostAdoptionCard = [
+      ...messages,
+      {
+        id: "coach-later-tweak",
+        role: "coach" as const,
+        content: JSON.stringify({
+          coachMessage: "Lighter today due to mild soreness",
+          recommendedWorkout: [
+            {
+              exerciseName: "Incline DB Press",
+              targetSets: 2,
+              targetMetric: "reps" as const,
+              targetRepsMin: 10,
+              targetRepsMax: 10,
+            },
+          ],
+        }),
+        timestamp: "2026-12-30T10:15:00.000Z",
+        sessionId: "W1-S1",
+        logsCount: 0,
+        workoutContext: { trainingDay: todayIso, planCreatedAt, sessionId: "W1-S1" },
+      },
+    ];
+
+    const resolved = resolveTodaysCoachWorkoutWithMeta({
+      messages: withPostAdoptionCard,
+      trainingDay: todayIso,
+      planCreatedAt,
+      activeSessionId: "W1-S1",
+    });
+    expect(resolved?.workout[0]?.exerciseName).toBe("Incline DB Press");
   });
 });

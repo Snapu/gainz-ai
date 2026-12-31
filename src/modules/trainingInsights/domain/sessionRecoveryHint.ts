@@ -1,15 +1,19 @@
-import { isPureCardioOrTimedExercise } from "./deloadOverlay";
-import { getMuscleActivation, type MuscleActivation } from "./exerciseMuscleMap";
+import type { LoadType } from "@/modules/sharedKernel/domain";
+import { isCardioOrMobilityExercise } from "./deloadOverlay";
+import {
+  type ExerciseMovementPattern,
+  getMuscleActivation,
+  type MuscleActivation,
+} from "./exerciseMuscleMap";
 
 const PRIME_MOVER_SET_SHARE_THRESHOLD = 0.25;
 
 export interface SessionRecoveryExerciseShape {
   exerciseName: string;
   targetSets: number;
-  targetReps?: string;
-  targetDurationSeconds?: number;
-  targetDistanceMeters?: number;
-  targetWeight?: string;
+  movementPattern?: ExerciseMovementPattern;
+  loadType?: LoadType;
+  targetWeightKg?: number;
   primaryMuscle?: string;
 }
 
@@ -31,7 +35,7 @@ export function resolveSessionRecoveryStatus(
   let totalResistanceSets = 0;
 
   for (const ex of exercises) {
-    if (isPureCardioOrTimedExercise(ex)) continue;
+    if (isCardioOrMobilityExercise(ex)) continue;
     const muscle =
       ex.primaryMuscle ?? getMuscleActivation(ex.exerciseName, learnedMuscleMap)?.primaryMuscle;
     if (!muscle) continue;

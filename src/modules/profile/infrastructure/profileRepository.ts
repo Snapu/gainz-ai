@@ -13,7 +13,7 @@ import {
   type UserProfile,
   UserProfileSchema,
 } from "@/modules/profile/domain";
-import { parseData } from "@/modules/sharedKernel/domain";
+import { parseData, splitMusclePriorities } from "@/modules/sharedKernel/domain";
 
 const SHEET_NAME = "UserProfile";
 const USER_PROFILE_HEADERS = [
@@ -26,12 +26,15 @@ const USER_PROFILE_HEADERS = [
   "workoutDurationMinutes",
   "workoutLocation",
   "equipmentAccess",
+  "focusMuscles",
+  "maintainMuscles",
   "avatarGender",
   "avatarStartBuild",
   "freeUserInput",
 ] as const;
 
 function serializeForSheet(profile: UserProfile): Record<string, string> {
+  const { focus, maintain } = splitMusclePriorities(profile.musclePriorities);
   return {
     age: profile.age?.toString() ?? "",
     heightCm: profile.heightCm?.toString() ?? "",
@@ -43,6 +46,8 @@ function serializeForSheet(profile: UserProfile): Record<string, string> {
       parsePositiveOptionalNumber(profile.workoutDurationMinutes)?.toString() ?? "",
     workoutLocation: profile.workoutLocation ?? "",
     equipmentAccess: (normalizeEquipmentList(profile.equipmentAccess) ?? []).join(","),
+    focusMuscles: focus.join(","),
+    maintainMuscles: maintain.join(","),
     avatarGender: profile.avatarGender ?? "",
     avatarStartBuild: profile.avatarStartBuild ?? "",
     freeUserInput: profile.freeUserInput ?? "",

@@ -15,20 +15,33 @@ function makeValidFiveDayWeek(weekNumber: number): PlannedSession[] {
         {
           exerciseName: "Barbell Bench Press",
           targetSets: 3,
-          targetReps: "8-10",
+          targetMetric: "reps" as const,
+          targetRepsMin: 8,
+          targetRepsMax: 10,
           primaryMuscle: "Chest",
         },
-        { exerciseName: "Pull-Up", targetSets: 3, targetReps: "6-8", primaryMuscle: "Lats" },
+        {
+          exerciseName: "Pull-Up",
+          targetSets: 3,
+          targetMetric: "reps" as const,
+          targetRepsMin: 6,
+          targetRepsMax: 8,
+          primaryMuscle: "Lats",
+        },
         {
           exerciseName: "Cable Row",
           targetSets: 3,
-          targetReps: "10-12",
+          targetMetric: "reps" as const,
+          targetRepsMin: 10,
+          targetRepsMax: 12,
           primaryMuscle: "Upper Back",
         },
         {
           exerciseName: "Cable Lateral Raise",
           targetSets: 3,
-          targetReps: "12-15",
+          targetMetric: "reps" as const,
+          targetRepsMin: 12,
+          targetRepsMax: 15,
           primaryMuscle: "Side Delts",
         },
       ],
@@ -38,23 +51,36 @@ function makeValidFiveDayWeek(weekNumber: number): PlannedSession[] {
       sessionLabel: `Woche ${weekNumber} — Einheit 2: Unterkörper A`,
       focusDescription: "Fokus auf Beine, Quads und Rumpf",
       exercises: [
-        { exerciseName: "Barbell Squat", targetSets: 3, targetReps: "6-8", primaryMuscle: "Quads" },
+        {
+          exerciseName: "Barbell Squat",
+          targetSets: 3,
+          targetMetric: "reps" as const,
+          targetRepsMin: 6,
+          targetRepsMax: 8,
+          primaryMuscle: "Quads",
+        },
         {
           exerciseName: "Barbell Romanian Deadlift",
           targetSets: 3,
-          targetReps: "8-10",
+          targetMetric: "reps" as const,
+          targetRepsMin: 8,
+          targetRepsMax: 10,
           primaryMuscle: "Hamstrings",
         },
         {
           exerciseName: "Bulgarian Split Squat",
           targetSets: 3,
-          targetReps: "10-12",
+          targetMetric: "reps" as const,
+          targetRepsMin: 10,
+          targetRepsMax: 12,
           primaryMuscle: "Quads",
         },
         {
           exerciseName: "Hanging Leg Raise",
           targetSets: 3,
-          targetReps: "10-15",
+          targetMetric: "reps" as const,
+          targetRepsMin: 10,
+          targetRepsMax: 15,
           primaryMuscle: "Abs",
         },
       ],
@@ -67,20 +93,33 @@ function makeValidFiveDayWeek(weekNumber: number): PlannedSession[] {
         {
           exerciseName: "Barbell Overhead Press",
           targetSets: 3,
-          targetReps: "6-8",
+          targetMetric: "reps" as const,
+          targetRepsMin: 6,
+          targetRepsMax: 8,
           primaryMuscle: "Front Delts",
         },
-        { exerciseName: "Dip", targetSets: 3, targetReps: "8-12", primaryMuscle: "Chest" },
+        {
+          exerciseName: "Dip",
+          targetSets: 3,
+          targetMetric: "reps" as const,
+          targetRepsMin: 8,
+          targetRepsMax: 12,
+          primaryMuscle: "Chest",
+        },
         {
           exerciseName: "Cable Crossover",
           targetSets: 3,
-          targetReps: "12-15",
+          targetMetric: "reps" as const,
+          targetRepsMin: 12,
+          targetRepsMax: 15,
           primaryMuscle: "Chest",
         },
         {
           exerciseName: "Cable Tricep Pushdown",
           targetSets: 3,
-          targetReps: "10-12",
+          targetMetric: "reps" as const,
+          targetRepsMin: 10,
+          targetRepsMax: 12,
           primaryMuscle: "Triceps",
         },
       ],
@@ -93,20 +132,33 @@ function makeValidFiveDayWeek(weekNumber: number): PlannedSession[] {
         {
           exerciseName: "Barbell Row",
           targetSets: 3,
-          targetReps: "8-10",
+          targetMetric: "reps" as const,
+          targetRepsMin: 8,
+          targetRepsMax: 10,
           primaryMuscle: "Upper Back",
         },
-        { exerciseName: "Lat Pulldown", targetSets: 3, targetReps: "8-12", primaryMuscle: "Lats" },
+        {
+          exerciseName: "Lat Pulldown",
+          targetSets: 3,
+          targetMetric: "reps" as const,
+          targetRepsMin: 8,
+          targetRepsMax: 12,
+          primaryMuscle: "Lats",
+        },
         {
           exerciseName: "Face Pull",
           targetSets: 3,
-          targetReps: "12-15",
+          targetMetric: "reps" as const,
+          targetRepsMin: 12,
+          targetRepsMax: 15,
           primaryMuscle: "Upper Back",
         },
         {
           exerciseName: "Cable Bicep Curl",
           targetSets: 3,
-          targetReps: "10-12",
+          targetMetric: "reps" as const,
+          targetRepsMin: 10,
+          targetRepsMax: 12,
           primaryMuscle: "Biceps",
         },
       ],
@@ -119,20 +171,33 @@ function makeValidFiveDayWeek(weekNumber: number): PlannedSession[] {
         {
           exerciseName: "Barbell Romanian Deadlift",
           targetSets: 3,
-          targetReps: "8-10",
+          targetMetric: "reps" as const,
+          targetRepsMin: 8,
+          targetRepsMax: 10,
           primaryMuscle: "Hamstrings",
         },
-        { exerciseName: "Front Squat", targetSets: 3, targetReps: "8-10", primaryMuscle: "Quads" },
+        {
+          exerciseName: "Front Squat",
+          targetSets: 3,
+          targetMetric: "reps" as const,
+          targetRepsMin: 8,
+          targetRepsMax: 10,
+          primaryMuscle: "Quads",
+        },
         {
           exerciseName: "Barbell Hip Thrust",
           targetSets: 3,
-          targetReps: "10-12",
+          targetMetric: "reps" as const,
+          targetRepsMin: 10,
+          targetRepsMax: 12,
           primaryMuscle: "Glutes",
         },
         {
           exerciseName: "Standing Barbell Calf Raise",
           targetSets: 3,
-          targetReps: "12-15",
+          targetMetric: "reps" as const,
+          targetRepsMin: 12,
+          targetRepsMax: 15,
           primaryMuscle: "Calves",
         },
       ],
@@ -222,7 +287,13 @@ describe("validateTrainingPlanIntegrity", () => {
       workoutDurationMinutes: 60,
       fitnessGoal: ["build_muscle"],
     });
-    expect(result).toEqual({ ok: true, violations: [] });
+    expect(result).toMatchObject({
+      ok: true,
+      hardOk: true,
+      violations: [],
+      hardViolations: [],
+      softViolations: [],
+    });
   });
 
   it("rejects the exact production Plan #2 incident (upper-body lifts on Unterkörper & Rumpf + 4 recycled exercises across 5 days)", () => {
@@ -235,15 +306,33 @@ describe("validateTrainingPlanIntegrity", () => {
           {
             exerciseName: "Barbell Bench Press",
             targetSets: 3,
-            targetReps: "8-10",
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
             primaryMuscle: "Chest",
           },
-          { exerciseName: "Dip", targetSets: 3, targetReps: "8-12", primaryMuscle: "Chest" },
-          { exerciseName: "Pull-Up", targetSets: 3, targetReps: "6-8", primaryMuscle: "Lats" },
+          {
+            exerciseName: "Dip",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+            primaryMuscle: "Chest",
+          },
+          {
+            exerciseName: "Pull-Up",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
+            primaryMuscle: "Lats",
+          },
           {
             exerciseName: "Cable Row",
             targetSets: 3,
-            targetReps: "10-12",
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 12,
             primaryMuscle: "Upper Back",
           },
         ],
@@ -252,17 +341,22 @@ describe("validateTrainingPlanIntegrity", () => {
         weekNumber,
         sessionLabel: `Woche ${weekNumber} — Einheit 2: Unterkörper & Rumpf`,
         focusDescription: "Fokus auf Beine und Stabilität.",
+        sessionFocus: "lower",
         exercises: [
           {
             exerciseName: "Barbell Bench Press",
             targetSets: 3,
-            targetReps: "8-10",
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
             primaryMuscle: "Chest",
           },
           {
             exerciseName: "Cable Row",
             targetSets: 3,
-            targetReps: "10-12",
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 12,
             primaryMuscle: "Upper Back",
           },
         ],
@@ -272,8 +366,22 @@ describe("validateTrainingPlanIntegrity", () => {
         sessionLabel: `Woche ${weekNumber} — Einheit 3: Oberkörper Hypertrophie`,
         focusDescription: "Volumen für Brust und Rücken.",
         exercises: [
-          { exerciseName: "Pull-Up", targetSets: 3, targetReps: "6-8", primaryMuscle: "Lats" },
-          { exerciseName: "Dip", targetSets: 3, targetReps: "8-12", primaryMuscle: "Chest" },
+          {
+            exerciseName: "Pull-Up",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
+            primaryMuscle: "Lats",
+          },
+          {
+            exerciseName: "Dip",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+            primaryMuscle: "Chest",
+          },
         ],
       },
       {
@@ -284,10 +392,19 @@ describe("validateTrainingPlanIntegrity", () => {
           {
             exerciseName: "Barbell Bench Press",
             targetSets: 4,
-            targetReps: "6-8",
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
             primaryMuscle: "Chest",
           },
-          { exerciseName: "Pull-Up", targetSets: 3, targetReps: "6-8", primaryMuscle: "Lats" },
+          {
+            exerciseName: "Pull-Up",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
+            primaryMuscle: "Lats",
+          },
         ],
       },
       {
@@ -298,10 +415,19 @@ describe("validateTrainingPlanIntegrity", () => {
           {
             exerciseName: "Cable Row",
             targetSets: 3,
-            targetReps: "10-12",
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 12,
             primaryMuscle: "Upper Back",
           },
-          { exerciseName: "Dip", targetSets: 3, targetReps: "8-12", primaryMuscle: "Chest" },
+          {
+            exerciseName: "Dip",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+            primaryMuscle: "Chest",
+          },
         ],
       },
     ];
@@ -324,10 +450,34 @@ describe("validateTrainingPlanIntegrity", () => {
         sessionLabel: "Oberkörper A",
         focusDescription: "Brust & Rücken",
         exercises: [
-          { exerciseName: "Barbell Bench Press", targetSets: 3, targetReps: "8-10" },
-          { exerciseName: "Pull-Up", targetSets: 3, targetReps: "6-8" },
-          { exerciseName: "Cable Row", targetSets: 3, targetReps: "10-12" },
-          { exerciseName: "Dip", targetSets: 3, targetReps: "8-12" },
+          {
+            exerciseName: "Barbell Bench Press",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+          },
+          {
+            exerciseName: "Pull-Up",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
+          },
+          {
+            exerciseName: "Cable Row",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 12,
+          },
+          {
+            exerciseName: "Dip",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+          },
         ],
       },
       {
@@ -335,8 +485,20 @@ describe("validateTrainingPlanIntegrity", () => {
         sessionLabel: "Unterkörper A",
         focusDescription: "Beine",
         exercises: [
-          { exerciseName: "Barbell Squat", targetSets: 3, targetReps: "6-8" },
-          { exerciseName: "Barbell Romanian Deadlift", targetSets: 3, targetReps: "8-10" },
+          {
+            exerciseName: "Barbell Squat",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
+          },
+          {
+            exerciseName: "Barbell Romanian Deadlift",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+          },
         ],
       },
       {
@@ -344,8 +506,20 @@ describe("validateTrainingPlanIntegrity", () => {
         sessionLabel: "Push",
         focusDescription: "Schultern & Brust",
         exercises: [
-          { exerciseName: "Barbell Overhead Press", targetSets: 3, targetReps: "8-10" },
-          { exerciseName: "Cable Crossover", targetSets: 3, targetReps: "12-15" },
+          {
+            exerciseName: "Barbell Overhead Press",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+          },
+          {
+            exerciseName: "Cable Crossover",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 12,
+            targetRepsMax: 15,
+          },
         ],
       },
       {
@@ -353,8 +527,20 @@ describe("validateTrainingPlanIntegrity", () => {
         sessionLabel: "Pull",
         focusDescription: "Rücken",
         exercises: [
-          { exerciseName: "Pull-Up", targetSets: 3, targetReps: "6-8" },
-          { exerciseName: "Cable Row", targetSets: 3, targetReps: "10-12" },
+          {
+            exerciseName: "Pull-Up",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
+          },
+          {
+            exerciseName: "Cable Row",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 12,
+          },
         ],
       },
       {
@@ -362,8 +548,20 @@ describe("validateTrainingPlanIntegrity", () => {
         sessionLabel: "Unterkörper B",
         focusDescription: "Beine",
         exercises: [
-          { exerciseName: "Barbell Romanian Deadlift", targetSets: 3, targetReps: "8-10" },
-          { exerciseName: "Barbell Squat", targetSets: 3, targetReps: "6-8" },
+          {
+            exerciseName: "Barbell Romanian Deadlift",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+          },
+          {
+            exerciseName: "Barbell Squat",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
+          },
         ],
       },
     ];
@@ -378,104 +576,133 @@ describe("validateTrainingPlanIntegrity", () => {
     expect(result.violations).not.toContain("focus_muscle_mismatch");
   });
 
-  it("detects focus_muscle_mismatch even when primaryMuscle is omitted (legacy stored plan fallback)", () => {
-    const result = validateTrainingPlanIntegrity(
+  it("detects focus_muscle_mismatch via canonical sessionFocus and primaryMuscle across any language (EN/DE/FR/ES/JA/TR)", () => {
+    const cases: Array<{
+      label: string;
+      focus: string;
+      sessionFocus: "lower" | "upper";
+      exercises: PlannedSession["exercises"];
+    }> = [
       {
-        cycleWeeks: 1,
-        sessions: [
-          {
-            weekNumber: 1,
-            sessionLabel: "Lower Body & Core",
-            focusDescription: "Legs and stability",
-            exercises: [
-              { exerciseName: "Barbell Bench Press", targetSets: 3, targetReps: "8-10" },
-              { exerciseName: "Cable Row", targetSets: 3, targetReps: "10-12" },
-              { exerciseName: "Lat Pulldown", targetSets: 3, targetReps: "10-12" },
-            ],
-          },
-        ],
-      },
-      { workoutDaysPerWeek: 1, workoutDurationMinutes: 45 },
-    );
-
-    expect(result.ok).toBe(false);
-    expect(result.violations).toContain("focus_muscle_mismatch");
-  });
-
-  it("detects focus_muscle_mismatch on German compound session labels like Beintraining, Unterkörpertraining, Gesäß & Waden, and Schultertraining", () => {
-    const cases: Array<{ label: string; focus: string; exercises: PlannedSession["exercises"] }> = [
-      {
-        label: "Beintraining",
-        focus: "Kraft",
+        label: "Séance Jambes (FR)",
+        focus: "Force jambes",
+        sessionFocus: "lower",
         exercises: [
           {
-            exerciseName: "Barbell Bench Press",
+            exerciseName: "Développé couché",
             targetSets: 3,
-            targetReps: "8-10",
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
             primaryMuscle: "Chest",
           },
           {
-            exerciseName: "Cable Row",
+            exerciseName: "Tirage horizontal",
             targetSets: 3,
-            targetReps: "10-12",
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 12,
             primaryMuscle: "Upper Back",
           },
-          { exerciseName: "Pull-Up", targetSets: 3, targetReps: "6-8", primaryMuscle: "Lats" },
+          {
+            exerciseName: "Tractions",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
+            primaryMuscle: "Lats",
+          },
         ],
       },
       {
-        label: "Unterkörpertraining",
-        focus: "Hypertrophie",
+        label: "脚の日 (JA)",
+        focus: "下半身強化",
+        sessionFocus: "lower",
         exercises: [
           {
-            exerciseName: "Barbell Bench Press",
+            exerciseName: "ベンチプレス",
             targetSets: 3,
-            targetReps: "8-10",
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
             primaryMuscle: "Chest",
           },
-          { exerciseName: "Dip", targetSets: 3, targetReps: "8-12", primaryMuscle: "Chest" },
           {
-            exerciseName: "Cable Row",
+            exerciseName: "ディップス",
             targetSets: 3,
-            targetReps: "10-12",
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+            primaryMuscle: "Chest",
+          },
+          {
+            exerciseName: "シーテッドロウ",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 12,
             primaryMuscle: "Upper Back",
           },
         ],
       },
       {
-        label: "Gesäß & Waden",
-        focus: "Fokus",
+        label: "Bacak Günü (TR)",
+        focus: "Alt vücut",
+        sessionFocus: "lower",
         exercises: [
           {
-            exerciseName: "Barbell Bench Press",
+            exerciseName: "Bench Press",
             targetSets: 3,
-            targetReps: "8-10",
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
             primaryMuscle: "Chest",
           },
-          { exerciseName: "Dip", targetSets: 3, targetReps: "8-12", primaryMuscle: "Chest" },
-          { exerciseName: "Pull-Up", targetSets: 3, targetReps: "6-8", primaryMuscle: "Lats" },
+          {
+            exerciseName: "Dips",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+            primaryMuscle: "Chest",
+          },
+          {
+            exerciseName: "Barfiks",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
+            primaryMuscle: "Lats",
+          },
         ],
       },
       {
-        label: "Schultertraining",
-        focus: "Hypertrophie",
+        label: "Tren Superior (ES)",
+        focus: "Hipertrofia",
+        sessionFocus: "upper",
         exercises: [
           {
-            exerciseName: "Barbell Squat",
+            exerciseName: "Sentadilla",
             targetSets: 3,
-            targetReps: "6-8",
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
             primaryMuscle: "Quads",
           },
           {
-            exerciseName: "Barbell Romanian Deadlift",
+            exerciseName: "Peso muerto rumano",
             targetSets: 3,
-            targetReps: "8-10",
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
             primaryMuscle: "Hamstrings",
           },
           {
-            exerciseName: "Standing Barbell Calf Raise",
+            exerciseName: "Elevación de talones",
             targetSets: 3,
-            targetReps: "12-15",
+            targetMetric: "reps" as const,
+            targetRepsMin: 12,
+            targetRepsMax: 15,
             primaryMuscle: "Calves",
           },
         ],
@@ -491,6 +718,7 @@ describe("validateTrainingPlanIntegrity", () => {
               weekNumber: 1,
               sessionLabel: tc.label,
               focusDescription: tc.focus,
+              sessionFocus: tc.sessionFocus,
               exercises: tc.exercises,
             },
           ],
@@ -506,16 +734,27 @@ describe("validateTrainingPlanIntegrity", () => {
       {
         exerciseName: "Barbell Bench Press",
         targetSets: 3,
-        targetReps: "8-10",
+        targetMetric: "reps" as const,
+        targetRepsMin: 8,
+        targetRepsMax: 10,
         primaryMuscle: "Chest",
       },
       {
         exerciseName: "Cable Row",
         targetSets: 3,
-        targetReps: "10-12",
+        targetMetric: "reps" as const,
+        targetRepsMin: 10,
+        targetRepsMax: 12,
         primaryMuscle: "Upper Back",
       },
-      { exerciseName: "Pull-Up", targetSets: 3, targetReps: "6-8", primaryMuscle: "Lats" },
+      {
+        exerciseName: "Pull-Up",
+        targetSets: 3,
+        targetMetric: "reps" as const,
+        targetRepsMin: 6,
+        targetRepsMax: 8,
+        primaryMuscle: "Lats",
+      },
     ];
     const genericLabelsResult = validateTrainingPlanIntegrity(
       {
@@ -583,19 +822,25 @@ describe("validateTrainingPlanIntegrity", () => {
             {
               exerciseName: "Barbell Squat",
               targetSets: 3,
-              targetReps: "6-8",
+              targetMetric: "reps" as const,
+              targetRepsMin: 6,
+              targetRepsMax: 8,
               primaryMuscle: "Quads",
             },
             {
               exerciseName: "Barbell Bench Press",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               primaryMuscle: "Chest",
             },
             {
               exerciseName: "Barbell Row",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               primaryMuscle: "Upper Back",
             },
           ],
@@ -608,16 +853,27 @@ describe("validateTrainingPlanIntegrity", () => {
             {
               exerciseName: "Barbell Romanian Deadlift",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               primaryMuscle: "Hamstrings",
             },
             {
               exerciseName: "Barbell Overhead Press",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               primaryMuscle: "Front Delts",
             },
-            { exerciseName: "Pull-Up", targetSets: 3, targetReps: "6-8", primaryMuscle: "Lats" },
+            {
+              exerciseName: "Pull-Up",
+              targetSets: 3,
+              targetMetric: "reps" as const,
+              targetRepsMin: 6,
+              targetRepsMax: 8,
+              primaryMuscle: "Lats",
+            },
           ],
         },
       ]),
@@ -641,13 +897,17 @@ describe("validateTrainingPlanIntegrity", () => {
             {
               exerciseName: "Barbell Squat",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               primaryMuscle: "Quads",
             },
             {
               exerciseName: "Barbell Bench Press",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               primaryMuscle: "Chest",
             },
           ],
@@ -672,19 +932,25 @@ describe("validateTrainingPlanIntegrity", () => {
             {
               exerciseName: "Barbell Squat",
               targetSets: 3,
-              targetReps: "6-8",
+              targetMetric: "reps" as const,
+              targetRepsMin: 6,
+              targetRepsMax: 8,
               primaryMuscle: "Quads",
             },
             {
               exerciseName: "Barbell Bench Press",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               primaryMuscle: "Chest",
             },
             {
               exerciseName: "Cable Row",
               targetSets: 3,
-              targetReps: "10-12",
+              targetMetric: "reps" as const,
+              targetRepsMin: 10,
+              targetRepsMax: 12,
               primaryMuscle: "Upper Back",
             },
           ],
@@ -693,7 +959,17 @@ describe("validateTrainingPlanIntegrity", () => {
           weekNumber: 1,
           sessionLabel: "LISS Cardio",
           focusDescription: "Aerobic conditioning",
-          exercises: [{ exerciseName: "Jogging", targetSets: 1, targetDurationSeconds: 2400 }],
+          sessionFocus: "cardio_mobility" as const,
+          exercises: [
+            {
+              exerciseName: "Jogging",
+              targetSets: 1,
+              targetMetric: "duration" as const,
+              targetDurationSeconds: 2400,
+              movementPattern: "cardio" as const,
+              loadType: "none" as const,
+            },
+          ],
         },
       ],
     };
@@ -716,13 +992,17 @@ describe("validateTrainingPlanIntegrity", () => {
             {
               exerciseName: "Cable Row",
               targetSets: 2,
-              targetReps: "12-15",
+              targetMetric: "reps" as const,
+              targetRepsMin: 12,
+              targetRepsMax: 15,
               primaryMuscle: "Upper Back",
             },
             {
               exerciseName: "Cable Crossover",
               targetSets: 2,
-              targetReps: "12-15",
+              targetMetric: "reps" as const,
+              targetRepsMin: 12,
+              targetRepsMax: 15,
               primaryMuscle: "Chest",
             },
           ],
@@ -735,6 +1015,7 @@ describe("validateTrainingPlanIntegrity", () => {
         workoutDurationMinutes: 60,
         localDate: "2026-12-29",
         events: [{ type: "injury", dates: ["2026-12-29"] }],
+        musclePriorities: { Chest: "focus", Quads: "maintain" },
       }).ok,
     ).toBe(true);
 
@@ -748,7 +1029,7 @@ describe("validateTrainingPlanIntegrity", () => {
       }).violations,
     ).toContain("under_dosed_resistance_session");
 
-    // Dedicated mobility/conditioning sessions with rep-based drills are exempt from resistance floor
+    // Dedicated mobility/conditioning sessions with sessionFocus="cardio_mobility" are exempt from resistance floor
     const dedicatedMobilitySession = {
       cycleWeeks: 1,
       sessions: [
@@ -756,9 +1037,24 @@ describe("validateTrainingPlanIntegrity", () => {
           weekNumber: 1,
           sessionLabel: "Mobility & Active Recovery",
           focusDescription: "Hip and thoracic mobility flow",
+          sessionFocus: "cardio_mobility" as const,
           exercises: [
-            { exerciseName: "Hip 90/90 Switch", targetSets: 2, targetReps: "10" },
-            { exerciseName: "Thoracic Rotation", targetSets: 2, targetReps: "8" },
+            {
+              exerciseName: "Hip 90/90 Switch",
+              targetSets: 2,
+              targetMetric: "reps" as const,
+              targetRepsMin: 10,
+              targetRepsMax: 10,
+              movementPattern: "mobility_stretch" as const,
+            },
+            {
+              exerciseName: "Thoracic Rotation",
+              targetSets: 2,
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              movementPattern: "mobility_stretch" as const,
+            },
           ],
         },
       ],
@@ -769,6 +1065,53 @@ describe("validateTrainingPlanIntegrity", () => {
         workoutDurationMinutes: 60,
       }).ok,
     ).toBe(true);
+  });
+
+  it("flags missing_target_metric as a hard violation when an exercise declares targetMetric without a valid value", () => {
+    const result = validateTrainingPlanIntegrity(
+      {
+        cycleWeeks: 1,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "Upper A",
+            focusDescription: "Push & Pull",
+            sessionFocus: "upper",
+            exercises: [
+              {
+                exerciseName: "Barbell Bench Press",
+                targetSets: 3,
+                targetMetric: "reps" as const,
+                primaryMuscle: "Chest",
+                movementPattern: "compound_push",
+              },
+              {
+                exerciseName: "Pull-Up",
+                targetSets: 3,
+                targetMetric: "reps" as const,
+                targetRepsMin: 8,
+                targetRepsMax: 10,
+                primaryMuscle: "Lats",
+                movementPattern: "compound_pull",
+              },
+              {
+                exerciseName: "Cable Row",
+                targetSets: 3,
+                targetMetric: "reps" as const,
+                targetRepsMin: 10,
+                targetRepsMax: 12,
+                primaryMuscle: "Upper Back",
+                movementPattern: "compound_pull",
+              },
+            ],
+          },
+        ],
+      },
+      { workoutDaysPerWeek: 1, workoutDurationMinutes: 45 },
+    );
+
+    expect(result.hardOk).toBe(false);
+    expect(result.hardViolations).toContain("missing_target_metric");
   });
 });
 
@@ -795,13 +1138,17 @@ describe("buildCycleAuditAndPreviousCycleSections", () => {
               {
                 exerciseName: "Barbell Bench Press",
                 targetSets: 3,
-                targetReps: "8-10",
+                targetMetric: "reps" as const,
+                targetRepsMin: 8,
+                targetRepsMax: 10,
                 primaryMuscle: "Chest",
               },
               {
                 exerciseName: "Cable Row",
                 targetSets: 3,
-                targetReps: "10-12",
+                targetMetric: "reps" as const,
+                targetRepsMin: 10,
+                targetRepsMax: 12,
                 primaryMuscle: "Upper Back",
               },
             ],
@@ -815,13 +1162,17 @@ describe("buildCycleAuditAndPreviousCycleSections", () => {
               {
                 exerciseName: "Barbell Bench Press",
                 targetSets: 3,
-                targetReps: "8-10",
+                targetMetric: "reps" as const,
+                targetRepsMin: 8,
+                targetRepsMax: 10,
                 primaryMuscle: "Chest",
               },
               {
                 exerciseName: "Cable Row",
                 targetSets: 3,
-                targetReps: "10-12",
+                targetMetric: "reps" as const,
+                targetRepsMin: 10,
+                targetRepsMax: 12,
                 primaryMuscle: "Upper Back",
               },
             ],
@@ -994,5 +1345,450 @@ describe("buildCycleAuditAndPreviousCycleSections", () => {
 
     expect(previousCycleSection).toBeNull();
     expect(cycleAuditSection).toContain("days_changed: 5->3");
+  });
+
+  it("does not flag maintain-priority muscles as below_mev in # cycle_audit", () => {
+    const dto = makeBaseDto({
+      userProfile: {
+        ...makeBaseDto().userProfile,
+        musclePriorities: { Quads: "maintain", Hamstrings: "maintain", Chest: "focus" },
+      },
+      insights: {
+        ...makeBaseDto().insights,
+        muscleGroups: {
+          Quads: {
+            sets: 3,
+            directSets: 3,
+            landmark: "below_MEV",
+            frequencyPerWeek: 1,
+            hoursSinceLastTrained: 72,
+            recoveryReady: true,
+          },
+          Chest: {
+            sets: 6,
+            directSets: 6,
+            landmark: "below_MEV",
+            frequencyPerWeek: 2,
+            hoursSinceLastTrained: 48,
+            recoveryReady: true,
+          },
+        },
+      },
+    });
+
+    const { cycleAuditSection } = buildCycleAuditAndPreviousCycleSections(dto);
+    expect(cycleAuditSection).toContain("below_mev: [Chest]");
+    expect(cycleAuditSection).not.toContain("Quads");
+  });
+});
+
+describe("validateTrainingPlanIntegrity two-tier PlanAudit (ADR-0008)", () => {
+  it("catches every defect from the 3x45m production incident (4x/3x superset, RDL+stretch, dedicated legs maintenance day, 6-set chest focus, and removes freeUserInput maintain bypass)", () => {
+    const incidentWeek = (weekNumber: number): PlannedSession[] => [
+      {
+        weekNumber,
+        sessionLabel: "Unit A — Brust & Rücken",
+        focusDescription: "Oberkörper",
+        exercises: [
+          {
+            exerciseName: "Schrägbankdrücken Kurzhanteln",
+            targetSets: 4,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            restSeconds: 120,
+            supersetId: "A",
+            primaryMuscle: "Chest",
+          },
+          {
+            exerciseName: "Klimmzüge",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            restSeconds: 120,
+            supersetId: "A",
+            primaryMuscle: "Lats",
+          },
+          {
+            exerciseName: "Seitheben mit Kurzhanteln",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 15,
+            restSeconds: 60,
+            supersetId: "B",
+            primaryMuscle: "Side Delts",
+          },
+          {
+            exerciseName: "Kabel Trizepsdrücken",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 15,
+            restSeconds: 60,
+            supersetId: "B",
+            primaryMuscle: "Triceps",
+          },
+        ],
+      },
+      {
+        weekNumber,
+        sessionLabel: "Unit B — Beine Erhalt",
+        focusDescription: "Beine & Haltung",
+        exercises: [
+          {
+            exerciseName: "Rumänische Deadlifts",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+            restSeconds: 90,
+            supersetId: "A",
+            primaryMuscle: "Hamstrings",
+            secondaryMuscles: [{ muscleGroup: "Glutes", contribution: 0.5 }],
+            movementPattern: "compound_hinge",
+            equipmentType: "barbell",
+          },
+          {
+            exerciseName: "Hip Flexor Stretch",
+            targetSets: 2,
+            targetDurationSeconds: 60,
+            restSeconds: 45,
+            supersetId: "A",
+            primaryMuscle: "Glutes",
+            movementPattern: "mobility_stretch",
+            equipmentType: "bodyweight",
+          },
+          {
+            exerciseName: "Bulgarian Split Squat mit Kurzhanteln",
+            targetSets: 2,
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 15,
+            restSeconds: 120,
+            primaryMuscle: "Quads",
+            secondaryMuscles: [{ muscleGroup: "Glutes", contribution: 0.5 }],
+          },
+          {
+            exerciseName: "Plank",
+            targetSets: 2,
+            targetDurationSeconds: 60,
+            restSeconds: 60,
+            primaryMuscle: "Abs",
+          },
+        ],
+      },
+      {
+        weekNumber,
+        sessionLabel: "Unit C — Push & Arme",
+        focusDescription: "Brust & Arme",
+        exercises: [
+          {
+            exerciseName: "Bankdrücken",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            restSeconds: 120,
+            primaryMuscle: "Chest",
+          },
+          {
+            exerciseName: "Seated Cable Row",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            restSeconds: 120,
+            primaryMuscle: "Upper Back",
+          },
+          {
+            exerciseName: "Hammer Curls mit Kurzhanteln",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+            restSeconds: 90,
+            primaryMuscle: "Biceps",
+          },
+        ],
+      },
+    ];
+
+    const result = validateTrainingPlanIntegrity(
+      { cycleWeeks: 2, sessions: [...incidentWeek(1), ...incidentWeek(2)] },
+      {
+        workoutDaysPerWeek: 3,
+        workoutDurationMinutes: 45,
+        workoutLocation: "home",
+        fitnessGoal: ["build_muscle"],
+        musclePriorities: {
+          Chest: "focus",
+          Lats: "focus",
+          "Side Delts": "focus",
+          Quads: "maintain",
+          Hamstrings: "maintain",
+          Glutes: "maintain",
+        },
+      },
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.hardOk).toBe(false);
+    expect(result.hardViolations).toContain("superset_set_count_mismatch");
+    expect(result.hardViolations).toContain("superset_unsafe_pairing");
+    // Even with "Erhalt/maintenance" in freeUserInput, under-dosing is NOT globally bypassed!
+    expect(result.hardViolations).toContain("under_dosed_resistance_session");
+    expect(result.softViolations).toContain("focus_muscle_under_dosed");
+    expect(result.softViolations).toContain("dedicated_maintenance_day");
+    expect(result.softViolations).toContain("maintain_muscle_under_dosed");
+    expect(result.diagnostics.length).toBeGreaterThan(0);
+  });
+
+  it("validates realistic 45m APS timing, flags commercial gym cross-station supersets as soft, and avoids false-positive dedicated_maintenance_day when a focus muscle is trained", () => {
+    const clean3x45mWeek = (weekNumber: number): PlannedSession[] => [
+      {
+        weekNumber,
+        sessionLabel: "Tag 1 — Brust Kraft & Quads Erhalt",
+        focusDescription: "Oberkörper + Quads",
+        exercises: [
+          {
+            exerciseName: "Barbell Bench Press",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 4,
+            targetRepsMax: 6,
+            restSeconds: 75,
+            supersetId: "A",
+            primaryMuscle: "Chest",
+            movementPattern: "compound_push",
+            equipmentType: "barbell",
+          },
+          {
+            exerciseName: "Seated Cable Row",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            restSeconds: 75,
+            supersetId: "A",
+            primaryMuscle: "Upper Back",
+            secondaryMuscles: [{ muscleGroup: "Lats", contribution: 0.5 }],
+            movementPattern: "compound_pull",
+            equipmentType: "cable",
+          },
+          {
+            exerciseName: "Incline Dumbbell Press",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+            restSeconds: 60,
+            supersetId: "B",
+            primaryMuscle: "Chest",
+          },
+          {
+            exerciseName: "Pull-Ups",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            restSeconds: 60,
+            supersetId: "B",
+            primaryMuscle: "Lats",
+          },
+          {
+            exerciseName: "Barbell Back Squat",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
+            restSeconds: 60,
+            supersetId: "C",
+            primaryMuscle: "Quads",
+            secondaryMuscles: [{ muscleGroup: "Glutes", contribution: 0.5 }],
+          },
+          {
+            exerciseName: "Dumbbell Lateral Raise",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 12,
+            targetRepsMax: 15,
+            restSeconds: 60,
+            supersetId: "C",
+            primaryMuscle: "Side Delts",
+          },
+        ],
+      },
+      {
+        weekNumber,
+        sessionLabel: "Tag 2 — Oberkörper Hypertrophie",
+        focusDescription: "Brust, V-Taper & Arme",
+        exercises: [
+          {
+            exerciseName: "Dumbbell Bench Press",
+            targetSets: 4,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+            restSeconds: 60,
+            supersetId: "A",
+            primaryMuscle: "Chest",
+          },
+          {
+            exerciseName: "Lat Pulldown",
+            targetSets: 4,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+            restSeconds: 60,
+            supersetId: "A",
+            primaryMuscle: "Lats",
+          },
+          {
+            exerciseName: "Cable Flyes",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 15,
+            restSeconds: 45,
+            supersetId: "B",
+            primaryMuscle: "Chest",
+          },
+          {
+            exerciseName: "Dumbbell Lateral Raise",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 12,
+            targetRepsMax: 15,
+            restSeconds: 45,
+            supersetId: "B",
+            primaryMuscle: "Side Delts",
+          },
+          {
+            exerciseName: "Cable Tricep Pushdown",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 15,
+            restSeconds: 45,
+            supersetId: "C",
+            primaryMuscle: "Triceps",
+          },
+          {
+            exerciseName: "Hammer Curls",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 10,
+            targetRepsMax: 15,
+            restSeconds: 45,
+            supersetId: "C",
+            primaryMuscle: "Biceps",
+          },
+        ],
+      },
+      {
+        weekNumber,
+        sessionLabel: "Tag 3 — Posterior Chain Erhalt & Brust",
+        focusDescription: "RDL + Oberkörper",
+        exercises: [
+          {
+            exerciseName: "Romanian Deadlift",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 6,
+            targetRepsMax: 8,
+            restSeconds: 150,
+            primaryMuscle: "Hamstrings",
+            secondaryMuscles: [{ muscleGroup: "Glutes", contribution: 0.5 }],
+          },
+          {
+            exerciseName: "Incline Dumbbell Press",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            restSeconds: 60,
+            supersetId: "A",
+            primaryMuscle: "Chest",
+          },
+          {
+            exerciseName: "Pull-Ups",
+            targetSets: 3,
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            restSeconds: 60,
+            supersetId: "A",
+            primaryMuscle: "Lats",
+          },
+          {
+            exerciseName: "Cable Lateral Raise",
+            targetSets: 4,
+            targetMetric: "reps" as const,
+            targetRepsMin: 12,
+            targetRepsMax: 15,
+            restSeconds: 45,
+            supersetId: "B",
+            primaryMuscle: "Side Delts",
+          },
+          {
+            exerciseName: "Face Pulls",
+            targetSets: 4,
+            targetMetric: "reps" as const,
+            targetRepsMin: 12,
+            targetRepsMax: 15,
+            restSeconds: 45,
+            supersetId: "B",
+            primaryMuscle: "Upper Back",
+          },
+        ],
+      },
+    ];
+
+    const homeResult = validateTrainingPlanIntegrity(
+      { cycleWeeks: 2, sessions: [...clean3x45mWeek(1), ...clean3x45mWeek(2)] },
+      {
+        workoutDaysPerWeek: 3,
+        workoutDurationMinutes: 45,
+        workoutLocation: "home",
+        fitnessGoal: ["build_muscle"],
+        musclePriorities: {
+          Chest: "focus",
+          Lats: "focus",
+          "Side Delts": "focus",
+          Quads: "maintain",
+          Hamstrings: "maintain",
+          Glutes: "maintain",
+        },
+      },
+    );
+
+    expect(homeResult.ok).toBe(true);
+    expect(homeResult.hardViolations).toEqual([]);
+    expect(homeResult.softViolations).toEqual([]);
+    expect(homeResult.metrics.weeklyMuscleSets.Chest?.directSets).toBe(16);
+    expect(homeResult.metrics.weeklyMuscleSets.Glutes?.effectiveSets).toBe(3);
+
+    // Same plan in a commercial gym triggers soft superset_gym_logistics on Bench + Seated Cable Row
+    const gymResult = validateTrainingPlanIntegrity(
+      { cycleWeeks: 2, sessions: [...clean3x45mWeek(1), ...clean3x45mWeek(2)] },
+      {
+        workoutDaysPerWeek: 3,
+        workoutDurationMinutes: 45,
+        workoutLocation: "gym",
+        fitnessGoal: ["build_muscle"],
+        musclePriorities: {
+          Chest: "focus",
+          Lats: "focus",
+          "Side Delts": "focus",
+          Quads: "maintain",
+          Hamstrings: "maintain",
+          Glutes: "maintain",
+        },
+      },
+    );
+    expect(gymResult.hardOk).toBe(true);
+    expect(gymResult.softViolations).toContain("superset_gym_logistics");
   });
 });
