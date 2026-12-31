@@ -68,10 +68,9 @@ const durationRangeLabel = computed<string>(() =>
   formatDurationRangeLabel(proposal.summary.minSessionMinutes, proposal.summary.maxSessionMinutes),
 );
 
-const statusBadgeVariant = computed<"info" | "success" | "surface">(() => {
+const statusBadgeVariant = computed<"success" | "surface">(() => {
   if (proposal.status === "applied") return "success";
-  if (proposal.status === "superseded") return "surface";
-  return "info";
+  return "surface";
 });
 
 const statusLabel = computed<string>(() => {
@@ -203,7 +202,7 @@ function handleAdoptClick(): void {
             class="w-full py-2.5 flex items-baseline justify-between gap-3 text-left cursor-pointer hover:bg-white/5 rounded-lg px-1 -mx-1 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95"
             @click="toggleSession(entry.key)"
           >
-            <span class="text-sm font-semibold text-foreground/95 leading-snug break-words min-w-0">
+            <span class="text-sm font-medium text-foreground/95 leading-snug break-words min-w-0">
               {{ entry.session.sessionLabel }}
             </span>
             <div class="flex items-center gap-2 shrink-0 tabular-nums text-xs text-muted-foreground">
@@ -244,7 +243,7 @@ function handleAdoptClick(): void {
         variant="default"
         size="sm"
         data-testid="plan-proposal-adopt-btn"
-        class="w-full active:scale-95"
+        class="w-full rounded-xl active:scale-95"
         @click="handleAdoptClick"
       >
         {{ t("coach.proposal.adoptPlan") }}
