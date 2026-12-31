@@ -27,7 +27,7 @@ describe("LocalStoragePlanRepository", () => {
       expect(result._unsafeUnwrap()).toBeNull();
     });
 
-    it("saves and loads a valid v2 structured plan with stable W{week}-S{n} session IDs", () => {
+    it("saves and loads a valid v3 structured plan with stable W{week}-S{n} session IDs", () => {
       const plan = TrainingPlan.create("2026-06-01T10:00:00.000Z", 2, [
         {
           weekNumber: 1,
@@ -38,9 +38,14 @@ describe("LocalStoragePlanRepository", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               primaryMuscle: "Chest",
               movementPattern: "compound_push",
               equipmentType: "barbell",
+              loadType: "external",
+              targetWeightKg: 80,
             },
           ],
         },
@@ -53,17 +58,17 @@ describe("LocalStoragePlanRepository", () => {
     });
 
     it("returns storage-error on invalid JSON or Zod schema violation (including unstructured exercises)", () => {
-      localStorage.setItem("training-plan-v2", "{invalid json");
+      localStorage.setItem("training-plan-v3", "{invalid json");
       expect(repository.loadPlan().isErr()).toBe(true);
 
       localStorage.setItem(
-        "training-plan-v2",
+        "training-plan-v3",
         JSON.stringify({ createdAt: 123, sessions: "nope" }),
       );
       expect(repository.loadPlan().isErr()).toBe(true);
 
       localStorage.setItem(
-        "training-plan-v2",
+        "training-plan-v3",
         JSON.stringify({
           createdAt: "2026-06-01T10:00:00.000Z",
           cycleWeeks: 2,
@@ -80,22 +85,21 @@ describe("LocalStoragePlanRepository", () => {
       expect(repository.loadPlan().isErr()).toBe(true);
     });
 
-    it("discards legacy training-plan-v1 and stale completions to force fresh v2 plan creation", () => {
-      localStorage.setItem(
-        "training-plan-v1",
-        JSON.stringify({
-          createdAt: "2026-05-01T10:00:00.000Z",
-          cycleWeeks: 2,
-          sessions: [
-            {
-              weekNumber: 1,
-              sessionLabel: "Legacy Push",
-              focusDescription: "Chest",
-              exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
-            },
-          ],
-        }),
-      );
+    it("discards legacy training-plan-v1 and training-plan-v2 and stale completions to force fresh v3 plan creation", () => {
+      const legacyPayload = JSON.stringify({
+        createdAt: "2026-05-01T10:00:00.000Z",
+        cycleWeeks: 2,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "Legacy Push",
+            focusDescription: "Chest",
+            exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+          },
+        ],
+      });
+      localStorage.setItem("training-plan-v1", legacyPayload);
+      localStorage.setItem("training-plan-v2", legacyPayload);
       localStorage.setItem(
         "training-plan-completed-v1",
         JSON.stringify([
@@ -108,16 +112,23 @@ describe("LocalStoragePlanRepository", () => {
         ]),
       );
 
-      const loaded = repository.loadPlan();
+      const loaded = repository.loadPlanWithMigrationInfo();
       expect(loaded.isOk()).toBe(true);
-      expect(loaded._unsafeUnwrap()).toBeNull();
+      expect(loaded._unsafeUnwrap()).toEqual({ plan: null, clearedLegacyPlan: true });
       expect(localStorage.getItem("training-plan-v1")).toBeNull();
+      expect(localStorage.getItem("training-plan-v2")).toBeNull();
       expect(localStorage.getItem("training-plan-completed-v1")).toBeNull();
+
+      // Subsequent loads do not re-trigger the one-time cutover flag
+      expect(repository.loadPlanWithMigrationInfo()._unsafeUnwrap()).toEqual({
+        plan: null,
+        clearedLegacyPlan: false,
+      });
     });
 
     it("assigns deterministic W{week}-S{n} IDs when stored sessions omit id and strips unknown fields", () => {
       localStorage.setItem(
-        "training-plan-v2",
+        "training-plan-v3",
         JSON.stringify({
           createdAt: "2026-06-01T10:00:00.000Z",
           cycleWeeks: 2,
@@ -131,10 +142,14 @@ describe("LocalStoragePlanRepository", () => {
                 {
                   exerciseName: "Bench Press",
                   targetSets: 3,
-                  targetReps: "8-10",
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
                   primaryMuscle: "Chest",
                   movementPattern: "compound_push",
                   equipmentType: "barbell",
+                  loadType: "external",
+                  targetWeightKg: 80,
                 },
               ],
             },

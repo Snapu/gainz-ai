@@ -55,43 +55,18 @@ describe("planMath (language-agnostic structured enums)", () => {
       ).toBe(false);
     });
 
-    it("identifies static stretches via mobility_stretch or unweighted timed holds >= 30s without flagging core/cardio", () => {
+    it("identifies static stretches strictly via movementPattern === 'mobility_stretch' and decouples isometric core resistance", () => {
+      expect(isStaticStretchExercise({ movementPattern: "mobility_stretch" })).toBe(true);
+      expect(isStaticStretchExercise({})).toBe(false);
+      expect(isStaticStretchExercise({ movementPattern: "core" })).toBe(false);
+      expect(isStaticStretchExercise({ movementPattern: "isolation" })).toBe(false);
+      expect(hasNumericExternalWeight({ loadType: "bodyweight" })).toBe(false);
+      expect(hasNumericExternalWeight({ loadType: "none" })).toBe(false);
+      expect(hasNumericExternalWeight({ loadType: "external" })).toBe(false);
+      expect(hasNumericExternalWeight({ loadType: "external", targetWeightKg: 22.5 })).toBe(true);
       expect(
-        isStaticStretchExercise({
-          exerciseName: "Étirement fléchisseur de hanche",
-          targetSets: 2,
-          targetDurationSeconds: 45,
-          movementPattern: "mobility_stretch",
-        }),
+        hasNumericExternalWeight({ loadType: "weighted_bodyweight", targetWeightKg: 15 }),
       ).toBe(true);
-      expect(
-        isStaticStretchExercise({
-          exerciseName: "90/90 Hip Hold",
-          targetSets: 2,
-          targetDurationSeconds: 60,
-        }),
-      ).toBe(true);
-      expect(
-        isStaticStretchExercise({
-          exerciseName: "Plank",
-          targetSets: 2,
-          targetDurationSeconds: 60,
-          targetWeight: "Poids du corps",
-          movementPattern: "core",
-        }),
-      ).toBe(false);
-      expect(
-        isStaticStretchExercise({
-          exerciseName: "Weighted Hold",
-          targetSets: 2,
-          targetDurationSeconds: 45,
-          targetWeight: "20kg",
-        }),
-      ).toBe(false);
-      expect(hasNumericExternalWeight("Körpergewicht")).toBe(false);
-      expect(hasNumericExternalWeight("Poids du corps")).toBe(false);
-      expect(hasNumericExternalWeight("自重")).toBe(false);
-      expect(hasNumericExternalWeight("22.5kg")).toBe(true);
     });
 
     it("detects unilateral exercises from explicit isUnilateral flag", () => {
@@ -110,7 +85,9 @@ describe("planMath (language-agnostic structured enums)", () => {
             {
               exerciseName: "Sentadilla",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               restSeconds: 120,
               movementPattern: "compound_squat",
               isUnilateral: false,
@@ -126,7 +103,9 @@ describe("planMath (language-agnostic structured enums)", () => {
             {
               exerciseName: "Fentes bulgares haltères",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               restSeconds: 120,
               movementPattern: "compound_squat",
               isUnilateral: true,
@@ -157,6 +136,45 @@ describe("planMath (language-agnostic structured enums)", () => {
       );
       // 2m warmup + 2*330s + 60s = 840s = 14m
       expect(mins).toBe(14);
+
+      // Loaded carry paces slower (~0.8 s/m) than unloaded running/rowing (0.33 s/m)
+      const unloaded100m = estimateSessionDurationMinutes(
+        {
+          weekNumber: 1,
+          exercises: [
+            {
+              exerciseName: "Shuttle Run",
+              targetSets: 4,
+              targetMetric: "distance",
+              targetDistanceMeters: 100,
+              loadType: "none",
+              restSeconds: 90,
+              movementPattern: "core",
+            },
+          ],
+        },
+        30,
+      );
+      const carry100m = estimateSessionDurationMinutes(
+        {
+          weekNumber: 1,
+          exercises: [
+            {
+              exerciseName: "Farmer's Carry",
+              targetSets: 4,
+              targetMetric: "distance",
+              targetDistanceMeters: 100,
+              loadType: "external",
+              targetWeightKg: 48,
+              restSeconds: 90,
+              movementPattern: "core",
+            },
+          ],
+        },
+        30,
+      );
+      // 4 sets * (80s - 33s) = 188s (~3 min slower)
+      expect(carry100m - unloaded100m).toBe(3);
     });
 
     it("models APS superset rest overlap faster than straight sets", () => {
@@ -167,14 +185,18 @@ describe("planMath (language-agnostic structured enums)", () => {
             {
               exerciseName: "Schrägbankdrücken Kurzhanteln",
               targetSets: 4,
-              targetReps: "6-10",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
               restSeconds: 120,
               movementPattern: "compound_push",
             },
             {
               exerciseName: "Klimmzüge",
               targetSets: 4,
-              targetReps: "6-10",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
               restSeconds: 120,
               movementPattern: "compound_pull",
             },
@@ -189,7 +211,9 @@ describe("planMath (language-agnostic structured enums)", () => {
             {
               exerciseName: "Schrägbankdrücken Kurzhanteln",
               targetSets: 4,
-              targetReps: "6-10",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
               restSeconds: 75,
               supersetId: "A",
               movementPattern: "compound_push",
@@ -197,7 +221,9 @@ describe("planMath (language-agnostic structured enums)", () => {
             {
               exerciseName: "Klimmzüge",
               targetSets: 4,
-              targetReps: "6-10",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
               restSeconds: 75,
               supersetId: "A",
               movementPattern: "compound_pull",
@@ -211,7 +237,7 @@ describe("planMath (language-agnostic structured enums)", () => {
   });
 
   describe("computePlannedWeeklyMuscleSets", () => {
-    it("uses canonical primaryMuscle and fallback activation callback while skipping timed/stretch exercises", () => {
+    it("counts unweighted isometric core holds in planned weekly sets while skipping unloaded cardio/mobility stretches", () => {
       const totals = computePlannedWeeklyMuscleSets(
         [
           {
@@ -220,22 +246,45 @@ describe("planMath (language-agnostic structured enums)", () => {
               {
                 exerciseName: "Développé incliné",
                 targetSets: 4,
-                targetReps: "6-10",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
                 primaryMuscle: "Chest",
                 movementPattern: "compound_push",
               },
-              { exerciseName: "Custom Cable Row", targetSets: 3, targetReps: "8-12" },
+              {
+                exerciseName: "Custom Cable Row",
+                targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 12,
+              },
               {
                 exerciseName: "Planche",
                 targetSets: 2,
+                targetMetric: "duration",
                 targetDurationSeconds: 60,
+                loadType: "bodyweight",
+                primaryMuscle: "Abs",
                 movementPattern: "core",
               },
               {
                 exerciseName: "Étirement psoas",
                 targetSets: 2,
+                targetMetric: "duration",
                 targetDurationSeconds: 45,
+                loadType: "none",
+                primaryMuscle: "Glutes",
                 movementPattern: "mobility_stretch",
+              },
+              {
+                exerciseName: "Jogging",
+                targetSets: 1,
+                targetMetric: "duration",
+                targetDurationSeconds: 1800,
+                loadType: "none",
+                primaryMuscle: "Quads",
+                movementPattern: "cardio",
               },
             ],
           },
@@ -255,7 +304,9 @@ describe("planMath (language-agnostic structured enums)", () => {
       expect(totals.Chest).toEqual({ directSets: 4, effectiveSets: 4 });
       expect(totals["Upper Back"]).toEqual({ directSets: 3, effectiveSets: 3 });
       expect(totals.Lats).toEqual({ directSets: 0, effectiveSets: 1.5 });
-      expect(totals.Abs).toBeUndefined();
+      expect(totals.Abs).toEqual({ directSets: 2, effectiveSets: 2 });
+      expect(totals.Glutes).toBeUndefined();
+      expect(totals.Quads).toBeUndefined();
     });
 
     it("falls back to averaged weekly sets when Week 1 sessions are absent", () => {
@@ -263,13 +314,27 @@ describe("planMath (language-agnostic structured enums)", () => {
         {
           weekNumber: 2,
           exercises: [
-            { exerciseName: "Bench Press", targetSets: 4, targetReps: "8", primaryMuscle: "Chest" },
+            {
+              exerciseName: "Bench Press",
+              targetSets: 4,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              primaryMuscle: "Chest",
+            },
           ],
         },
         {
           weekNumber: 3,
           exercises: [
-            { exerciseName: "Bench Press", targetSets: 6, targetReps: "8", primaryMuscle: "Chest" },
+            {
+              exerciseName: "Bench Press",
+              targetSets: 6,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              primaryMuscle: "Chest",
+            },
           ],
         },
       ]);
@@ -286,7 +351,9 @@ describe("planMath (language-agnostic structured enums)", () => {
           {
             exerciseName: "Bench Press",
             targetSets: 3,
-            targetReps: "8-10",
+            targetMetric: "reps" as const,
+            targetRepsMin: 8,
+            targetRepsMax: 10,
             supersetId: "A",
             movementPattern: "compound_push" as const,
           },
@@ -514,6 +581,30 @@ describe("planMath (language-agnostic structured enums)", () => {
       expect(computeFocusWeeklyDirectFloor("Chest", 3, 45, 3)).toBe(10);
       expect(computeFocusWeeklyDirectFloor("Chest", 2, 30, 3)).toBeLessThan(10);
       expect(computeFocusWeeklyDirectFloor("Chest", 2, 30, 3)).toBeGreaterThanOrEqual(4);
+    });
+
+    it("excludes machine and bodyweight stations from heavy axial compound pairing bans", () => {
+      const legPressAndBack = {
+        weekNumber: 1,
+        exercises: [
+          {
+            exerciseName: "Leg Press",
+            targetSets: 3,
+            supersetId: "A",
+            movementPattern: "compound_squat" as const,
+            equipmentType: "machine" as const,
+          },
+          {
+            exerciseName: "Barbell Row",
+            targetSets: 3,
+            supersetId: "A",
+            movementPattern: "compound_pull" as const,
+            equipmentType: "barbell" as const,
+          },
+        ],
+      };
+      // Machine Leg Press is NOT a spinal-loading axial compound
+      expect(auditSupersets(legPressAndBack, "home").hardIssues).toEqual([]);
     });
   });
 });

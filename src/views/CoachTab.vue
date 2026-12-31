@@ -2,6 +2,7 @@
 import { ArrowRight, ArrowUp, ChevronDown, Copy, Dumbbell, Sparkles } from "@lucide/vue";
 import { computed } from "vue";
 import {
+  DeloadProposalCard,
   PlanProposalCard,
   PlanProposalSheet,
   useCoachChatViewModel,
@@ -43,7 +44,9 @@ const {
   copyPayload,
   openProposalDetails,
   needsMidWorkoutConfirm,
+  needsDeloadMidWorkoutConfirm,
   adoptPlanProposal,
+  acceptDeloadProposal,
   navigateToTrainTab,
   navigateToPlanTab,
   renderMarkdown,
@@ -166,6 +169,15 @@ const showContentContainer = computed(
             <div
               class="coach-content markdown-content min-w-0 break-words text-sm leading-relaxed text-foreground/90 font-medium"
               v-html="renderMarkdown(message.content)"
+            />
+
+            <!-- Deload Proposal Card (Rendered above any sibling recommendedWorkout) -->
+            <DeloadProposalCard
+              v-if="message.deloadProposal"
+              :proposal="message.deloadProposal"
+              :needs-mid-workout-confirm="needsDeloadMidWorkoutConfirm()"
+              @accept="acceptDeloadProposal"
+              @open-train="navigateToTrainTab"
             />
 
             <!-- Plan Proposal Card (Compact summary + 1-tap Adopt / Bottom Sheet details) -->

@@ -1,9 +1,12 @@
 import { computeDeloadLoadKg, subtractSteppedLoad } from "@shared-edge/deloadMath";
+import type { LoadType } from "@/modules/sharedKernel/domain";
 import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import {
   clusterLogsIntoSessions,
   type ExerciseCategory,
+  type ExerciseStepMetadata,
   filterWorkingWeightedLogs,
+  type MuscleActivation,
   normalizeExerciseName,
   resolveProgressionStepKg,
   roundToTwoDecimals,
@@ -29,7 +32,8 @@ export type AdherenceStatus =
   "exceeded" | "met" | "missed_reps" | "missed_floor" | "weight_adjusted" | "no_prior_target";
 
 export interface PriorPrescriptionTarget {
-  targetReps?: string;
+  targetRepsMin?: number;
+  targetRepsMax?: number;
   targetWeightKg?: number;
   targetRpe?: number;
 }
@@ -37,7 +41,8 @@ export interface PriorPrescriptionTarget {
 export interface ExerciseAdherence {
   status: AdherenceStatus;
   prescribedWeightKg?: number;
-  prescribedReps?: string;
+  prescribedRepsMin?: number;
+  prescribedRepsMax?: number;
 }
 
 export interface ProgressionPrescription {
@@ -67,35 +72,32 @@ export interface ComputeProgressionInput {
   now?: Date;
   swapRecommended?: boolean;
   priorPrescription?: PriorPrescriptionTarget;
+  overrideMap?: Record<string, MuscleActivation>;
+  explicitMetadata?: ExerciseStepMetadata;
 }
 
-const REP_RANGE_RE = /(\d+)\s*[-–]\s*(\d+)/;
-const SINGLE_REP_RE = /(\d+)/;
-
-/** Parses a target rep string (e.g. "6-10", "8–12", "10") into numeric min/max bounds. */
-export function parseRepRange(targetReps?: string): { min: number; max: number } | null {
-  if (!targetReps) return null;
-  const trimmed = targetReps.trim();
-  if (!trimmed) return null;
-
-  const rangeMatch = trimmed.match(REP_RANGE_RE);
-  if (rangeMatch?.[1] && rangeMatch[2]) {
-    const a = Number.parseInt(rangeMatch[1], 10);
-    const b = Number.parseInt(rangeMatch[2], 10);
-    if (a >= 1 && b >= 1 && a <= 100 && b <= 100) {
-      return { min: Math.min(a, b), max: Math.max(a, b) };
-    }
-  }
-
-  const singleMatch = trimmed.match(SINGLE_REP_RE);
-  if (singleMatch?.[1]) {
-    const n = Number.parseInt(singleMatch[1], 10);
-    if (n >= 1 && n <= 100) {
-      return { min: n, max: n };
-    }
-  }
-
-  return null;
+function resolvePriorRepRange(
+  prior?: PriorPrescriptionTarget,
+): { min: number; max: number } | null {
+  if (!prior) return null;
+  const rawMin =
+    typeof prior.targetRepsMin === "number" &&
+    Number.isFinite(prior.targetRepsMin) &&
+    prior.targetRepsMin >= 1 &&
+    prior.targetRepsMin <= 100
+      ? Math.round(prior.targetRepsMin)
+      : undefined;
+  const rawMax =
+    typeof prior.targetRepsMax === "number" &&
+    Number.isFinite(prior.targetRepsMax) &&
+    prior.targetRepsMax >= 1 &&
+    prior.targetRepsMax <= 100
+      ? Math.round(prior.targetRepsMax)
+      : undefined;
+  const a = rawMin ?? rawMax;
+  const b = rawMax ?? rawMin;
+  if (a === undefined || b === undefined) return null;
+  return { min: Math.min(a, b), max: Math.max(a, b) };
 }
 
 /** Returns a default target rep corridor based on primary training goal and exercise category. */
@@ -161,10 +163,14 @@ function evaluateAdherence(input: EvaluateAdherenceInput): ExerciseAdherence {
     status = "met";
   }
 
+  const prescribedRange = resolvePriorRepRange(priorPrescription);
+
   return {
     status,
     ...(prescribedWeightKg != null ? { prescribedWeightKg } : {}),
-    ...(priorPrescription.targetReps ? { prescribedReps: priorPrescription.targetReps } : {}),
+    ...(prescribedRange
+      ? { prescribedRepsMin: prescribedRange.min, prescribedRepsMax: prescribedRange.max }
+      : {}),
   };
 }
 
@@ -285,6 +291,7 @@ function decideProgressionAction(params: {
   targetRepMax: number;
   targetRpe: number;
   stepKg: number;
+  loadType?: LoadType;
 }): {
   action: ProgressionAction;
   reasonCode: ProgressionReasonCode;
@@ -303,13 +310,18 @@ function decideProgressionAction(params: {
     targetRepMax,
     targetRpe,
     stepKg,
+    loadType,
   } = params;
 
   if (deloadActive) {
+    const deloadOpts =
+      loadType === "weighted_bodyweight"
+        ? { bypassLightHold: true, allowZeroFloor: true }
+        : undefined;
     return {
       action: "deload",
       reasonCode: "active_deload",
-      prescribedWeightKg: computeDeloadLoadKg(lastWeightKg, stepKg),
+      prescribedWeightKg: computeDeloadLoadKg(lastWeightKg, stepKg, deloadOpts),
       allowWeightIncrease: false,
     };
   }
@@ -385,7 +397,7 @@ export function computeProgressionPrescription(
   if (!session) return null;
 
   const repRange =
-    parseRepRange(input.priorPrescription?.targetReps) ??
+    resolvePriorRepRange(input.priorPrescription) ??
     defaultRepRangeForGoal(input.primaryGoal, input.category);
   const priorTargetRpe = input.priorPrescription?.targetRpe ?? 8.5;
   const targetRpe = input.deloadActive ? 6.5 : input.isInPostDeloadReentry ? 7.5 : priorTargetRpe;
@@ -394,6 +406,8 @@ export function computeProgressionPrescription(
     input.category,
     session.allExerciseWeights,
     session.lastWeightKg,
+    input.overrideMap,
+    input.explicitMetadata,
   );
   const referenceNow = input.now ?? new Date();
   const gapSinceLatestMs = Math.max(0, referenceNow.getTime() - session.latestLoggedAt.getTime());
@@ -419,6 +433,7 @@ export function computeProgressionPrescription(
     targetRepMax: repRange.max,
     targetRpe,
     stepKg,
+    loadType: input.explicitMetadata?.loadType,
   });
 
   return {
@@ -470,6 +485,8 @@ function resolveLoadAndStepFromSortedLogs<T extends ExerciseLog & { weight: numb
   sortedLogs: readonly T[],
   extractClusterWorkingWeights: (cluster: readonly T[]) => number[],
   fallbackWeightKg?: number,
+  overrideMap?: Record<string, MuscleActivation>,
+  explicitMetadata?: ExerciseStepMetadata,
 ): { latestWeightKg: number | undefined; stepKg: number } {
   const clusters = clusterLogsIntoSessions(sortedLogs);
   const workingWeights = clusters.flatMap(extractClusterWorkingWeights);
@@ -479,7 +496,14 @@ function resolveLoadAndStepFromSortedLogs<T extends ExerciseLog & { weight: numb
     latestWorkingWeights.length > 0 ? Math.max(...latestWorkingWeights) : fallbackWeightKg;
   return {
     latestWeightKg,
-    stepKg: resolveProgressionStepKg(exerciseName, category, workingWeights, latestWeightKg),
+    stepKg: resolveProgressionStepKg(
+      exerciseName,
+      category,
+      workingWeights,
+      latestWeightKg,
+      overrideMap,
+      explicitMetadata,
+    ),
   };
 }
 
@@ -493,6 +517,8 @@ export function resolveLatestWorkingLoadFromLogs(
   logs: readonly ExerciseLog[],
   sessionStartBoundaryMs?: number,
   fallbackWeightKg?: number,
+  overrideMap?: Record<string, MuscleActivation>,
+  explicitMetadata?: ExerciseStepMetadata,
 ): { latestWeightKg: number | undefined; stepKg: number } {
   const canonicalTarget = normalizeExerciseName(exerciseName);
   const repLogs = logs
@@ -508,6 +534,8 @@ export function resolveLatestWorkingLoadFromLogs(
       repLogs,
       (cluster) => filterWorkingWeightedLogs(cluster).map((l) => l.weight),
       fallbackWeightKg,
+      overrideMap,
+      explicitMetadata,
     );
   }
 
@@ -524,12 +552,21 @@ export function resolveLatestWorkingLoadFromLogs(
       weightedTimedOrDistanceLogs,
       (cluster) => cluster.map((l) => l.weight),
       fallbackWeightKg,
+      overrideMap,
+      explicitMetadata,
     );
   }
 
   return {
     latestWeightKg: fallbackWeightKg,
-    stepKg: resolveProgressionStepKg(exerciseName, category, [], fallbackWeightKg),
+    stepKg: resolveProgressionStepKg(
+      exerciseName,
+      category,
+      [],
+      fallbackWeightKg,
+      overrideMap,
+      explicitMetadata,
+    ),
   };
 }
 
@@ -540,6 +577,8 @@ export interface ComputeWeightedTimedOrDistanceProgressionInput {
   sessionStartBoundaryMs?: number;
   deloadActive?: boolean;
   isInPostDeloadReentry?: boolean;
+  overrideMap?: Record<string, MuscleActivation>;
+  explicitMetadata?: ExerciseStepMetadata;
 }
 
 /**
@@ -554,14 +593,21 @@ export function computeWeightedTimedOrDistanceProgression(
     input.category,
     input.logs,
     input.sessionStartBoundaryMs,
+    undefined,
+    input.overrideMap,
+    input.explicitMetadata,
   );
   if (!latestWeightKg || latestWeightKg <= 0) return null;
 
   const deloadActive = Boolean(input.deloadActive);
   const isInPostDeloadReentry = Boolean(input.isInPostDeloadReentry);
   const targetRpe = deloadActive ? 6.5 : isInPostDeloadReentry ? 7.5 : 8.5;
+  const deloadOpts =
+    input.explicitMetadata?.loadType === "weighted_bodyweight"
+      ? { bypassLightHold: true, allowZeroFloor: true }
+      : undefined;
   const prescribedWeightKg = deloadActive
-    ? computeDeloadLoadKg(latestWeightKg, stepKg)
+    ? computeDeloadLoadKg(latestWeightKg, stepKg, deloadOpts)
     : latestWeightKg;
 
   return {

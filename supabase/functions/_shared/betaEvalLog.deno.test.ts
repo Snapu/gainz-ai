@@ -68,7 +68,8 @@ function makeSampleDto(): BetaEvalSourceDto & {
             adherence: {
               status: "missed_reps",
               prescribedWeightKg: 78,
-              prescribedReps: "6-10",
+              prescribedRepsMin: 6,
+              prescribedRepsMax: 10,
             },
           },
         },
@@ -147,7 +148,15 @@ Deno.test("recordBetaCoachEvalLog inserts expected PostgREST payload with Prefer
       advice: {
         coachMessage: "Wir bleiben bei 78kg.",
         recommendedWorkout: [
-          { exerciseName: "Bench Press", targetSets: 3, targetReps: "6-10", targetWeight: "78kg" },
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 78,
+          },
         ],
       },
       guardrailOverrides: [

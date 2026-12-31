@@ -3,6 +3,7 @@ import type { ExerciseLog } from "@/modules/trainingLogs/domain";
 import {
   classifyExercise,
   filterWorkingWeightedLogs,
+  type MuscleActivation,
   normalizeExerciseName,
   resolveProgressionStepKg,
   roundToTwoDecimals,
@@ -331,6 +332,7 @@ function linearRegressionSlope(values: number[]): number {
 export function calculateE1RMInsights(
   logs: ExerciseLog[],
   now: Date = new Date(),
+  overrideMap?: Record<string, MuscleActivation>,
 ): Record<string, ExerciseE1RM> {
   const filteredLogs = logs.filter((log) => !log.synthetic && !log.isDeload);
 
@@ -494,9 +496,10 @@ export function calculateE1RMInsights(
         const latestWorkingWeight = workingWeights[workingWeights.length - 1];
         const resolvedStep = resolveProgressionStepKg(
           displayName,
-          classifyExercise(displayName),
+          classifyExercise(displayName, overrideMap),
           workingWeights,
           latestWorkingWeight,
+          overrideMap,
         );
         const targetStep = resolvedStep > 0 ? resolvedStep : 2.5;
         targetWeightHyp = {

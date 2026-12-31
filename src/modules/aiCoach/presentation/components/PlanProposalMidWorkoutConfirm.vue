@@ -6,10 +6,14 @@ withDefaults(
   defineProps<{
     testId?: string;
     confirmTestId?: string;
+    title?: string;
+    confirmLabel?: string;
   }>(),
   {
     testId: "plan-proposal-midworkout-confirm",
     confirmTestId: "plan-proposal-confirm-adopt-btn",
+    title: undefined,
+    confirmLabel: undefined,
   },
 );
 
@@ -25,7 +29,7 @@ const emit = defineEmits<{
     class="rounded-xl bg-orange-500/10 border border-orange-500/20 p-3 flex flex-col gap-2"
   >
     <p class="text-xs font-semibold text-orange-400">
-      {{ t("coach.proposal.midWorkoutConfirmTitle") }}
+      {{ title ?? t("coach.proposal.midWorkoutConfirmTitle") }}
     </p>
     <div class="flex items-center gap-2">
       <UiButton
@@ -35,7 +39,7 @@ const emit = defineEmits<{
         class="active:scale-95"
         @click="emit('confirm')"
       >
-        {{ t("coach.proposal.midWorkoutConfirmAction") }}
+        {{ confirmLabel ?? t("coach.proposal.midWorkoutConfirmAction") }}
       </UiButton>
       <UiButton
         type="button"

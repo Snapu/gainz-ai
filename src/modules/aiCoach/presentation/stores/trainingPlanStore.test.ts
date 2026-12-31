@@ -20,7 +20,7 @@ describe("useTrainingPlanStore", () => {
   it("initializes persisted plan and structured completion records and ignores malformed legacy string keys", () => {
     const planCreatedAt = "2026-06-01T08:00:00.000Z";
     localStorage.setItem(
-      "training-plan-v2",
+      "training-plan-v3",
       JSON.stringify({
         createdAt: planCreatedAt,
         cycleWeeks: 2,
@@ -35,9 +35,14 @@ describe("useTrainingPlanStore", () => {
               {
                 exerciseName: "Bench Press",
                 targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 10,
                 primaryMuscle: "Chest",
                 movementPattern: "compound_push",
                 equipmentType: "barbell",
+                loadType: "external",
+                targetWeightKg: 80,
               },
             ],
           },
@@ -51,9 +56,14 @@ describe("useTrainingPlanStore", () => {
               {
                 exerciseName: "Row",
                 targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 12,
                 primaryMuscle: "Upper Back",
                 movementPattern: "compound_pull",
                 equipmentType: "cable",
+                loadType: "external",
+                targetWeightKg: 60,
               },
             ],
           },

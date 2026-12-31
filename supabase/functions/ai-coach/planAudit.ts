@@ -4,7 +4,7 @@ import {
   computeFocusWeeklyDirectFloor,
   computePlannedWeeklyMuscleSets,
   estimateSessionDurationMinutes,
-  isPureTimedOrDistanceExercise,
+  isCardioOrMobilityExercise,
   PLAN_VOLUME_BASELINES,
   type PlanMathMuscleGroup,
   type PlanMathMusclePriorities,
@@ -15,6 +15,7 @@ import {
 } from "../_shared/planMath.ts";
 import {
   type CoachActionRequestDto,
+  hasValidTargetMetricValue,
   type PlannedExercise,
   type PlannedSession,
   resolveSessionSlotId,
@@ -37,7 +38,8 @@ export type HardPlanViolation =
   | "intra_week_duplicate_sessions"
   | "under_dosed_resistance_session"
   | "superset_set_count_mismatch"
-  | "superset_unsafe_pairing";
+  | "superset_unsafe_pairing"
+  | "missing_target_metric";
 
 export type SoftPlanViolation =
   | "session_duration_exceeded"
@@ -114,7 +116,7 @@ function classifySessionDeclaredRegion(session: PlannedSession): "lower" | "uppe
 }
 
 function getResistanceExercises(session: PlannedSession): PlannedExercise[] {
-  return session.exercises.filter((ex) => !isPureTimedOrDistanceExercise(ex));
+  return session.exercises.filter((ex) => !isCardioOrMobilityExercise(ex));
 }
 
 function hasActiveOrUpcomingHealthEvent(
@@ -142,8 +144,7 @@ function hasActiveOrUpcomingHealthEvent(
 function isDedicatedCardioOrMobilitySession(session: PlannedSession): boolean {
   if (session.sessionFocus === "cardio_mobility") return true;
   return (
-    session.exercises.length > 0 &&
-    session.exercises.every((ex) => isPureTimedOrDistanceExercise(ex))
+    session.exercises.length > 0 && session.exercises.every((ex) => isCardioOrMobilityExercise(ex))
   );
 }
 
@@ -340,6 +341,15 @@ function evaluateSessionsTimeAndSupersets(
     for (const issue of ssAudit.softIssues) {
       pushUnique(collector.softViolations, issue.kind);
       collector.diagnostics.push(`${slotId}: ${issue.detail}`);
+    }
+
+    for (const ex of session.exercises) {
+      if (ex.targetMetric !== undefined && !hasValidTargetMetricValue(ex)) {
+        pushUnique(collector.hardViolations, "missing_target_metric");
+        collector.diagnostics.push(
+          `${slotId}: ${sanitizeInline(ex.exerciseName)} is missing a valid numeric target for targetMetric '${ex.targetMetric}'`,
+        );
+      }
     }
   }
 

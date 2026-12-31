@@ -49,7 +49,7 @@ describe("WorkoutExerciseList", () => {
     app.unmount();
   });
 
-  it("prioritizes distance then duration over legacy targetReps and keeps text-primary on Superset badge", async () => {
+  it("renders structured distance and duration targets and keeps text-primary on Superset badge", async () => {
     const Host = defineComponent({
       setup() {
         return () =>
@@ -58,16 +58,15 @@ describe("WorkoutExerciseList", () => {
               {
                 exerciseName: "Farmer's Walk",
                 targetSets: 3,
+                targetMetric: "distance",
                 targetDistanceMeters: 40,
-                targetDurationSeconds: 60,
-                targetReps: "60s",
                 supersetId: "ss-1",
               },
               {
                 exerciseName: "Plank",
                 targetSets: 3,
+                targetMetric: "duration",
                 targetDurationSeconds: 60,
-                targetReps: "60s",
                 supersetId: "ss-1",
               },
             ],
@@ -82,7 +81,6 @@ describe("WorkoutExerciseList", () => {
 
     expect(container.textContent).toContain("3 × 40 m");
     expect(container.textContent).toContain("3 × 1 min");
-    expect(container.textContent).not.toContain("3 × 60s");
 
     const badgeEl = Array.from(container.querySelectorAll("div")).find(
       (el) => el.textContent?.trim() === "Superset",
@@ -102,20 +100,33 @@ describe("WorkoutExerciseList", () => {
               {
                 exerciseName: "Incline DB Press",
                 targetSets: 4,
-                targetReps: "6-10",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
                 supersetId: "A",
               },
-              { exerciseName: "Pull-Ups", targetSets: 4, targetReps: "6-10", supersetId: "A" },
+              {
+                exerciseName: "Pull-Ups",
+                targetSets: 4,
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
+                supersetId: "A",
+              },
               {
                 exerciseName: "Lateral Raises",
                 targetSets: 3,
-                targetReps: "10-15",
+                targetMetric: "reps",
+                targetRepsMin: 10,
+                targetRepsMax: 15,
                 supersetId: "B",
               },
               {
                 exerciseName: "Cable Pushdowns",
                 targetSets: 3,
-                targetReps: "10-15",
+                targetMetric: "reps",
+                targetRepsMin: 10,
+                targetRepsMax: 15,
                 supersetId: "B",
               },
             ],

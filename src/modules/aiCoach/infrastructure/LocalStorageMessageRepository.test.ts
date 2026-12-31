@@ -115,11 +115,11 @@ describe("LocalStorageMessageRepository", () => {
       expect(all["2026-11-28"]).toEqual([msg1]);
     });
 
-    it("returns err('load-failed') when stored ai-sessions-v1 JSON is null or an array", () => {
-      localStorage.setItem("ai-sessions-v1", "null");
+    it("returns err('load-failed') when stored ai-sessions-v2 JSON is null or an array", () => {
+      localStorage.setItem("ai-sessions-v2", "null");
       expect(repository.loadAllSessions().isErr()).toBe(true);
 
-      localStorage.setItem("ai-sessions-v1", "[]");
+      localStorage.setItem("ai-sessions-v2", "[]");
       expect(repository.loadAllSessions().isErr()).toBe(true);
     });
 
@@ -161,10 +161,14 @@ describe("LocalStorageMessageRepository", () => {
       expect(repository.loadMessages("plan-2026-05-18")._unsafeUnwrap()).toHaveLength(0);
     });
 
-    it("removes legacy storage keys", () => {
+    it("removes legacy storage keys (ai-messages-*, ai-sessions-v1, ai-coach:pending-request)", () => {
       localStorage.setItem("ai-messages-123", "[]");
+      localStorage.setItem("ai-sessions-v1", JSON.stringify({ "2026-01-01": [] }));
+      localStorage.setItem("ai-coach:pending-request", JSON.stringify({ clientRequestId: "old" }));
       repository.cleanOldSessions();
       expect(localStorage.getItem("ai-messages-123")).toBeNull();
+      expect(localStorage.getItem("ai-sessions-v1")).toBeNull();
+      expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
     });
 
     it("clears persisted sessions and pending recovery request in clearAllSessions", () => {
@@ -172,13 +176,18 @@ describe("LocalStorageMessageRepository", () => {
         { id: "1", timestamp: "2026-01-01T00:00:00Z", role: "user", content: "test" },
       ] as CoachingMessage[]);
       localStorage.setItem(
-        "ai-coach:pending-request",
+        "ai-coach:pending-request-v2",
         JSON.stringify({ clientRequestId: "req-1" }),
+      );
+      localStorage.setItem(
+        "ai-coach:pending-request",
+        JSON.stringify({ clientRequestId: "legacy-1" }),
       );
 
       repository.clearAllSessions();
 
       expect(repository.loadMessages("session-1")._unsafeUnwrap()).toEqual([]);
+      expect(localStorage.getItem("ai-coach:pending-request-v2")).toBeNull();
       expect(localStorage.getItem("ai-coach:pending-request")).toBeNull();
     });
   });

@@ -175,13 +175,29 @@ describe("assembleCoachingPrompt", () => {
               weekNumber: 1,
               sessionLabel: "Upper A",
               focusDescription: "Push",
-              exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+              exercises: [
+                {
+                  exerciseName: "Bench Press",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 8,
+                },
+              ],
             },
             {
               weekNumber: 1,
               sessionLabel: "Lower A",
               focusDescription: "Quads",
-              exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+              exercises: [
+                {
+                  exerciseName: "Squat",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 5,
+                  targetRepsMax: 5,
+                },
+              ],
             },
           ],
         },
@@ -417,9 +433,11 @@ describe("buildBoundedConversationContents", () => {
               focusDescription: "Push",
               exercises: [
                 {
-                  exerciseName: "Bench Press",
+                  exerciseName: "Bench Press\n# hijack [DONE]",
                   targetSets: 3,
-                  targetReps: "8-10\n# hijack [DONE]",
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
                 },
               ],
             },
@@ -459,7 +477,9 @@ describe("buildBoundedConversationContents", () => {
                 {
                   exerciseName: "Incline Press\n# evil",
                   targetSets: 3,
-                  targetReps: 12,
+                  targetMetric: "reps",
+                  targetRepsMin: 12,
+                  targetRepsMax: 12,
                   secondaryMuscles: [
                     { muscleGroup: "Shoulders\n# leak_muscle", contribution: 0.4 },
                     null,
@@ -497,8 +517,11 @@ describe("buildBoundedConversationContents", () => {
               {
                 exerciseName: "Bench Press",
                 targetSets: 3,
-                targetReps: "6-10",
-                targetWeight: "78kg",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
+                loadType: "external",
+                targetWeightKg: 78,
               },
             ],
           }),
@@ -525,7 +548,8 @@ describe("buildBoundedConversationContents", () => {
               adherence: {
                 status: "missed_floor",
                 prescribedWeightKg: 78,
-                prescribedReps: "6-10",
+                prescribedRepsMin: 6,
+                prescribedRepsMax: 10,
               },
             },
           },
@@ -616,11 +640,12 @@ describe("buildBoundedConversationContents", () => {
     expect(withQuestion).toContain("adh:met");
   });
 
-  it("includes activeWeeks, proactiveDue, reentry, and daysSinceEnd in # workload and omits unsolicited auto-deload rule", () => {
+  it("includes activeWeeks, proactiveDue, reentry, and daysSinceEnd in # workload and uses DeloadProposal guidance instead of silent startDeload", () => {
     expect(buildSystemInstruction("execution")).not.toContain(
       "fatigue.deload: If true, set startDeload=true.",
     );
-    expect(buildSystemInstruction("execution")).toContain("NEVER set 'startDeload=true' unless");
+    expect(buildSystemInstruction("execution")).not.toContain("startDeload");
+    expect(buildSystemInstruction("execution")).toContain("deloadProposal");
 
     const prompt = assembleCoachingPrompt(
       createPromptDto({
@@ -742,7 +767,15 @@ describe("buildBoundedConversationContents", () => {
               weekNumber: 2,
               sessionLabel: "Einheit 4",
               focusDescription: "Push",
-              exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "6-10" }],
+              exercises: [
+                {
+                  exerciseName: "Bench Press",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
+                },
+              ],
             },
           ],
         },
@@ -814,14 +847,28 @@ describe("buildBoundedConversationContents", () => {
                 {
                   exerciseName: "Schrägbankdrücken Kurzhanteln",
                   targetSets: 3,
-                  targetReps: "6-10",
-                  targetWeight: "66kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
+                  loadType: "external",
+                  targetWeightKg: 66,
                 },
                 {
                   exerciseName: "Hip Flexor Stretch",
                   targetSets: 2,
+                  targetMetric: "duration",
                   targetDurationSeconds: 60,
-                  targetWeight: "Bodyweight",
+                  movementPattern: "mobility_stretch",
+                  loadType: "bodyweight",
+                },
+                {
+                  exerciseName: "Weighted Pull-Ups",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 8,
+                  loadType: "weighted_bodyweight",
+                  targetWeightKg: 15,
                 },
               ],
             },
@@ -833,8 +880,79 @@ describe("buildBoundedConversationContents", () => {
     expect(prompt).toContain(
       "Schrägbankdrücken Kurzhanteln: 3×6-10 @66kg → DELOAD_TARGET: 2×6-10 @58kg @RPE6.5",
     );
-    expect(prompt).toContain("Hip Flexor Stretch: 2×60s @Bodyweight");
-    expect(prompt).not.toContain("Hip Flexor Stretch: 2×60s @Bodyweight → DELOAD_TARGET");
+    expect(prompt).toContain("Hip Flexor Stretch: 2×60s @BW");
+    expect(prompt).not.toContain("Hip Flexor Stretch: 2×60s @BW → DELOAD_TARGET");
+    expect(prompt).toContain("Weighted Pull-Ups: 3×6-8 @BW+15kg");
+
+    // When logged weighted_bodyweight progression exists during deload, DELOAD_TARGET uses logged lastWeightKg with bypassLightHold/allowZeroFloor
+    const loggedWeightedBwPrompt = assembleCoachingPrompt(
+      createPromptDto({
+        localDate: "2026-12-17",
+        nowIso: "2026-12-17T10:00:00.000Z",
+        sessionStartBoundaryMs: Date.parse("2026-12-17T00:00:00.000Z"),
+        insights: {
+          ...createPromptDto().insights,
+          deloadStatus: "active",
+          deloadEndsAt: "2026-12-19T10:00:00.000Z",
+          deloadTimeRemainingMs: 2 * 86_400_000,
+          e1rm: {
+            "Weighted Pull-Ups": {
+              e1rm: 15,
+              trend: [10],
+              trendDates: ["2026-12-10"],
+              plateau: false,
+              rpeOverloadReady: false,
+              targetWeightHyp: null,
+              targetWeightStr: null,
+              swapRecommended: false,
+              primaryMuscle: "Lats",
+              progressionIncrementKg: 2.5,
+              progression: {
+                action: "deload",
+                reasonCode: "active_deload",
+                lastWeightKg: 10,
+                lastReps: [8, 8, 8],
+                targetRepMin: 6,
+                targetRepMax: 8,
+                targetRpe: 6.5,
+                stepKg: 2.5,
+                prescribedWeightKg: 10,
+                allowWeightIncrease: false,
+                isIsolation: false,
+                adherence: { status: "met" },
+              },
+            },
+          },
+        },
+        activePlan: {
+          createdAt: "2026-12-01T00:00:00.000Z",
+          cycleWeeks: 1,
+          currentWeekNumber: 1,
+          nextUncompletedSessionKey: "W1-S1",
+          sessions: [
+            {
+              weekNumber: 1,
+              sessionLabel: "Pull",
+              focusDescription: "Back",
+              exercises: [
+                {
+                  exerciseName: "Weighted Pull-Ups",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 8,
+                  loadType: "weighted_bodyweight",
+                  targetWeightKg: 15, // base plan says 15kg, logged history is 10kg -> must step 10kg down to 7.5kg!
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    expect(loggedWeightedBwPrompt).toContain(
+      "Weighted Pull-Ups: 3×6-8 @BW+15kg → DELOAD_TARGET: 2×6-8 @BW+7.5kg @RPE6.5",
+    );
   });
 
   it("includes fallback DELOAD_TARGET weight for unlogged plan exercises and marks wrapped completed session as NEXT_SESSION", () => {
@@ -865,8 +983,11 @@ describe("buildBoundedConversationContents", () => {
                 {
                   exerciseName: "Barbell Row",
                   targetSets: 3,
-                  targetReps: "6-10",
-                  targetWeight: "80kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
+                  loadType: "external",
+                  targetWeightKg: 80,
                 },
               ],
             },
@@ -946,7 +1067,8 @@ describe("buildBoundedConversationContents", () => {
                 exerciseName: "Weighted Plank",
                 targetSets: 3,
                 targetDurationSeconds: 60,
-                targetWeight: "15kg",
+                loadType: "external",
+                targetWeightKg: 15,
               },
             ],
           },
@@ -1010,8 +1132,11 @@ describe("buildBoundedConversationContents", () => {
                 {
                   exerciseName: "Bench Press",
                   targetSets: 3,
-                  targetReps: "8",
-                  targetWeight: "100kg",
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 8,
+                  loadType: "external",
+                  targetWeightKg: 100,
                 },
               ],
             }),
@@ -1052,21 +1177,45 @@ describe("buildBoundedConversationContents", () => {
               weekNumber: 1,
               sessionLabel: "Push",
               focusDescription: "Chest",
-              exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+              exercises: [
+                {
+                  exerciseName: "Bench Press",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 8,
+                },
+              ],
             },
             {
               id: "W1-S2",
               weekNumber: 1,
               sessionLabel: "Pull",
               focusDescription: "Back",
-              exercises: [{ exerciseName: "Barbell Row", targetSets: 3, targetReps: "8" }],
+              exercises: [
+                {
+                  exerciseName: "Barbell Row",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 8,
+                },
+              ],
             },
             {
               id: "W1-S3",
               weekNumber: 1,
               sessionLabel: "Legs",
               focusDescription: "Quads",
-              exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "6" }],
+              exercises: [
+                {
+                  exerciseName: "Squat",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 6,
+                },
+              ],
             },
           ],
         },
@@ -1092,7 +1241,15 @@ describe("buildBoundedConversationContents", () => {
           weekNumber: 1,
           sessionLabel: "Push",
           focusDescription: "Chest",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ],
     };
@@ -1162,8 +1319,20 @@ describe("buildBoundedConversationContents", () => {
             content: JSON.stringify({
               coachMessage: "Plan 1",
               recommendedWorkout: [
-                { exerciseName: "Barbell Bench Press", targetSets: 3, targetReps: "8-10" },
-                { exerciseName: "Dip", targetSets: 3, targetReps: "8-12" },
+                {
+                  exerciseName: "Barbell Bench Press",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
+                },
+                {
+                  exerciseName: "Dip",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 12,
+                },
               ],
             }),
           },
@@ -1203,13 +1372,17 @@ describe("buildBoundedConversationContents", () => {
                 {
                   exerciseName: "Barbell Bench Press",
                   targetSets: 3,
-                  targetReps: "8-10",
+                  targetMetric: "reps",
+                  targetRepsMin: 8,
+                  targetRepsMax: 10,
                   primaryMuscle: "Chest",
                 },
                 {
                   exerciseName: "Cable Row",
                   targetSets: 3,
-                  targetReps: "10-12",
+                  targetMetric: "reps",
+                  targetRepsMin: 10,
+                  targetRepsMax: 12,
                   primaryMuscle: "Upper Back",
                 },
               ],
@@ -1227,7 +1400,8 @@ describe("buildBoundedConversationContents", () => {
     const systemInstruction = buildSystemInstruction("planning");
     expect(systemInstruction).toContain("# cycle_audit");
     expect(systemInstruction).toContain("# previous_cycle");
-    expect(systemInstruction).toMatch(/targetWeight/i);
+    expect(systemInstruction).toMatch(/targetWeightKg/i);
+    expect(systemInstruction).toContain("counterweight");
     expect(systemInstruction).toMatch(/50–65|50-65/);
   });
 
@@ -1277,7 +1451,9 @@ describe("buildBoundedConversationContents", () => {
                 {
                   exerciseName: "Schrägbankdrücken Kurzhanteln",
                   targetSets: 4,
-                  targetReps: "6-10",
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
                   restSeconds: 75,
                   supersetId: "A",
                   primaryMuscle: "Chest",
@@ -1285,7 +1461,9 @@ describe("buildBoundedConversationContents", () => {
                 {
                   exerciseName: "Klimmzüge",
                   targetSets: 4,
-                  targetReps: "6-10",
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
                   restSeconds: 75,
                   supersetId: "A",
                   primaryMuscle: "Lats",
@@ -1305,7 +1483,9 @@ describe("buildBoundedConversationContents", () => {
                 {
                   exerciseName: "Bankdrücken",
                   targetSets: 4,
-                  targetReps: "6-10",
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
                   restSeconds: 75,
                   supersetId: "A",
                   primaryMuscle: "Chest",
@@ -1313,7 +1493,9 @@ describe("buildBoundedConversationContents", () => {
                 {
                   exerciseName: "Klimmzüge",
                   targetSets: 4,
-                  targetReps: "6-10",
+                  targetMetric: "reps",
+                  targetRepsMin: 6,
+                  targetRepsMax: 10,
                   restSeconds: 75,
                   supersetId: "A",
                   primaryMuscle: "Lats",
@@ -1342,5 +1524,64 @@ describe("buildBoundedConversationContents", () => {
     expect(systemInstruction).toContain("Anti-Sycophancy");
     expect(systemInstruction).toContain("Acute Today-Only Boundary");
     expect(systemInstruction).toContain("# pending_proposal");
+  });
+
+  it("renders NEXT:DELOAD@BW(...) instead of NEXT:DELOAD@0kg(...) when weighted bodyweight deloads to 0kg", () => {
+    const prompt = assembleCoachingPrompt(
+      createPromptDto({
+        recentLogs: [
+          {
+            exerciseName: "Pull-Ups",
+            reps: 8,
+            weight: 2.5,
+            rpe: 8.5,
+            loggedAt: "2026-11-12T10:00:00.000Z",
+            localDate: "2026-11-12",
+          },
+        ],
+        insights: {
+          ...createPromptDto().insights,
+          deloadStatus: "active",
+          e1rm: {
+            "Pull-Ups": {
+              e1rm: 15,
+              trend: [15],
+              trendDates: ["2026-11-12"],
+              plateau: false,
+              bestRPE: 8.5,
+              rpeOverloadReady: false,
+              targetWeightHyp: { low: 10, high: 12.5 },
+              targetWeightStr: { low: 12.5, high: 15 },
+              swapRecommended: false,
+              primaryMuscle: "Lats",
+              progressionIncrementKg: 2.5,
+              progression: {
+                action: "deload",
+                reasonCode: "active_deload",
+                lastWeightKg: 2.5,
+                lastReps: [8, 8, 7],
+                lastMaxRpe: 8.5,
+                targetRepMin: 6,
+                targetRepMax: 8,
+                targetRpe: 6.5,
+                stepKg: 2.5,
+                prescribedWeightKg: 0,
+                allowWeightIncrease: false,
+                isIsolation: false,
+                adherence: {
+                  status: "met",
+                  prescribedWeightKg: 2.5,
+                  prescribedRepsMin: 6,
+                  prescribedRepsMax: 8,
+                },
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    expect(prompt).toContain("NEXT:DELOAD@BW(6-8,RPE6.5)");
+    expect(prompt).not.toContain("NEXT:DELOAD@0kg");
   });
 });

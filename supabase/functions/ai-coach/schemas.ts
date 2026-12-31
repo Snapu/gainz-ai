@@ -5,12 +5,20 @@ import {
   type EquipmentStation,
   EXERCISE_MOVEMENT_PATTERNS,
   type ExerciseMovementPattern,
+  hasValidTargetMetricValue,
+  LOAD_TYPES,
+  type LoadType,
   MAX_FOCUS_MUSCLES,
   MAX_MAINTAIN_MUSCLES,
+  normalizeStructuredExerciseFields,
   SESSION_FOCUS_TYPES,
   type SessionFocusType,
   splitCanonicalMusclePriorities,
+  TARGET_METRICS,
+  type TargetMetric,
 } from "../_shared/planMath.ts";
+
+export { hasValidTargetMetricValue };
 
 export type CoachingMode = "planning" | "execution";
 export type WorkoutPhase = "planning" | "mid-workout" | "post-workout";
@@ -26,10 +34,13 @@ export interface SuggestedFollowUp {
 export interface PlannedExercise {
   exerciseName: string;
   targetSets: number;
-  targetReps?: string;
+  targetMetric?: TargetMetric;
+  targetRepsMin?: number;
+  targetRepsMax?: number;
   targetDurationSeconds?: number;
   targetDistanceMeters?: number;
-  targetWeight?: string;
+  loadType?: LoadType;
+  targetWeightKg?: number;
   targetRpe?: number;
   restSeconds?: number;
   isMetabolicProtocol?: boolean;
@@ -39,6 +50,7 @@ export interface PlannedExercise {
   secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
   movementPattern?: ExerciseMovementPattern;
   equipmentType?: EquipmentStation;
+  isPairedDumbbell?: boolean;
   isUnilateral?: boolean;
   prescriptionMode?: PrescriptionMode;
 }
@@ -73,10 +85,14 @@ export function withSessionOrdinals<T extends { weekNumber: number }>(
   });
 }
 
+export interface DeloadProposal {
+  reason: string;
+}
+
 export interface CoachingAdvice {
   scratchpad?: string;
   coachMessage: string;
-  startDeload?: boolean;
+  deloadProposal?: DeloadProposal;
   deloadAdjusted?: boolean;
   suggestedFollowUps?: SuggestedFollowUp[];
   recommendedWorkout?: PlannedExercise[];
@@ -91,6 +107,9 @@ export interface ExerciseCleanupResult {
     exerciseName: string;
     primaryMuscle: string;
     secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
+    equipmentType: EquipmentStation;
+    movementPattern: ExerciseMovementPattern;
+    isPairedDumbbell?: boolean;
     confidence: number;
   }>;
 }
@@ -185,7 +204,8 @@ const exerciseProgressionDtoSchema = z.object({
       "no_prior_target",
     ]),
     prescribedWeightKg: z.number().finite().min(0).max(1000).optional(),
-    prescribedReps: z.string().max(40).optional(),
+    prescribedRepsMin: z.number().int().min(1).max(100).optional(),
+    prescribedRepsMax: z.number().int().min(1).max(100).optional(),
   }),
 });
 
@@ -207,10 +227,13 @@ const exerciseE1rmDtoSchema = z.object({
 const plannedExerciseDtoSchema = z.object({
   exerciseName: z.string().trim().min(1).max(120),
   targetSets: z.number().int().min(1).max(20),
-  targetReps: z.string().max(40).optional(),
+  targetMetric: z.enum(TARGET_METRICS).optional(),
+  targetRepsMin: z.number().int().min(1).max(100).optional(),
+  targetRepsMax: z.number().int().min(1).max(100).optional(),
   targetDurationSeconds: z.number().int().min(1).max(14400).optional(),
   targetDistanceMeters: z.number().int().min(1).max(100000).optional(),
-  targetWeight: z.string().max(40).optional(),
+  loadType: z.enum(LOAD_TYPES).optional(),
+  targetWeightKg: z.number().finite().min(0).max(2000).optional(),
   targetRpe: z.number().min(1).max(10).optional(),
   restSeconds: z.number().int().min(0).max(600).optional(),
   notes: z.string().max(300).optional(),
@@ -228,6 +251,7 @@ const plannedExerciseDtoSchema = z.object({
     .optional(),
   movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS).optional(),
   equipmentType: z.enum(EQUIPMENT_STATIONS).optional(),
+  isPairedDumbbell: z.boolean().optional(),
   isUnilateral: z.boolean().optional(),
 });
 
@@ -376,7 +400,7 @@ export const coachActionRequestDtoSchema = z.object({
 
 export const classifyActionRequestDtoSchema = z.object({
   action: z.literal("classify"),
-  exerciseNames: z.array(z.string().trim().min(1).max(120)).min(0).max(100),
+  exerciseNames: z.array(z.string().trim().min(1).max(120)).min(0).max(30),
   muscleGroups: z.array(muscleGroupItemSchema).min(1).max(50),
 });
 
@@ -454,58 +478,6 @@ function buildExerciseProperties(muscleGroupsList: string[]): Record<string, unk
 
   return {
     exerciseName: { type: "string" },
-    targetSets: { type: "integer", description: "Number of sets (1–20)." },
-    targetReps: {
-      type: "string",
-      description:
-        "Used for counting movements (e.g. '8-12', 'failure'). Do NOT use if duration or distance is provided.",
-    },
-    targetDurationSeconds: {
-      type: "integer",
-      description:
-        "Used ONLY for time-based exercises like planks or isometric holds (1–14400s, e.g. 30, 60). Do NOT use targetReps if this is used.",
-    },
-    targetDistanceMeters: {
-      type: "integer",
-      description:
-        "Used ONLY for distance-based cardio like running or rowing (1–100000m, e.g. 500, 1000). Do NOT use targetReps if this is used.",
-    },
-    targetWeight: {
-      type: "string",
-      description:
-        "Exact numeric weight only (e.g. '60kg', 'Bodyweight'). For dumbbell exercises, ALWAYS output the TOTAL combined weight (e.g., for two 20kg dumbbells, output '40kg'). Keep it extremely concise.",
-    },
-    targetRpe: {
-      type: "number",
-      description:
-        "Target RPE (Rate of Perceived Exertion) from 6.0 to 10.0 (e.g. 8.5). Prescribe for all lifting/resistance exercises (8.0-9.0 for hypertrophy, 8.5-9.5 for strength, 6.0-6.5 for deload).",
-    },
-    restSeconds: {
-      type: "integer",
-      description:
-        "Recommended rest in seconds (0–600). Straight sets: 180–300 strength (1–5 reps), 120–180 compound hypertrophy (6–15 reps), 60–120 isolation hypertrophy (6–15 reps), 45–90 endurance (16–20 reps), 15–45 circuit (>20 reps). When supersetId is set, specify the symmetric intra-pair pause AFTER THIS EXERCISE before switching to its superset partner: 60–90 compound hypertrophy, 75–120 compound strength, 35–60 isolation.",
-    },
-    notes: {
-      type: "string",
-      description:
-        "Advanced execution cue, tempo (e.g. '3s eccentric pause'), or anatomical focus (e.g. 'Bias long head'). Omit if nothing special.",
-    },
-    supersetId: {
-      type: "string",
-      description:
-        "Optional. Assign the same identifier (e.g. 'A', 'B') to exactly 2 exercises with identical targetSets performed together as an Antagonist Paired Set (APS).",
-    },
-    isMetabolicProtocol: {
-      type: "boolean",
-      description:
-        "Set to true for drop-sets, myo-reps, or rest-pause sets to bypass strict rest periods.",
-    },
-    prescriptionMode: {
-      type: "string",
-      enum: ["standard", "pain_modified", "user_override"],
-      description:
-        "Intent classification for recommendedWorkout: 'standard' (default — follow exact system NEXT:/DELOAD_TARGET: numbers), 'pain_modified' (lower load/sets/RPE for acute joint/tendon pain or discomfort), 'user_override' (athlete explicitly requested custom sets or weight).",
-    },
     primaryMuscle: muscleProp,
     secondaryMuscles: {
       type: "array",
@@ -536,10 +508,84 @@ function buildExerciseProperties(muscleGroupsList: string[]): Record<string, unk
       description:
         "Primary equipment station: barbell, dumbbell, cable, machine, bodyweight, or other.",
     },
+    isPairedDumbbell: {
+      type: "boolean",
+      description:
+        "Set true ONLY when equipmentType is 'dumbbell' and the athlete holds TWO dumbbells simultaneously (e.g. Dumbbell Incline Press, Lateral Raises, Bulgarian Split Squat with Dumbbells). Omit or set false for single-dumbbell lifts (Goblet Squat, Single-Arm Row, Pullover) and all non-dumbbell exercises.",
+    },
     isUnilateral: {
       type: "boolean",
       description:
         "Set true ONLY for single-arm or single-leg exercises performed one side at a time (e.g. Bulgarian Split Squat, Single-Arm Row).",
+    },
+    targetSets: { type: "integer", description: "Number of sets (1–20)." },
+    targetMetric: {
+      type: "string",
+      enum: [...TARGET_METRICS],
+      description:
+        "Canonical measurement unit for this exercise: 'reps' (populate targetRepsMin & targetRepsMax), 'duration' (populate targetDurationSeconds — isometric holds, planks, stretches, timed cardio), or 'distance' (populate targetDistanceMeters — running, rowing, carries).",
+    },
+    targetRepsMin: {
+      type: "integer",
+      description:
+        "Minimum target repetitions per set (1–100, e.g. 6 for a 6–10 rep range, or 5 for fixed 5 reps). Set ONLY when targetMetric is 'reps'; omit otherwise.",
+    },
+    targetRepsMax: {
+      type: "integer",
+      description:
+        "Maximum target repetitions per set (1–100, >= targetRepsMin; equal to targetRepsMin for fixed rep targets like 5). Set ONLY when targetMetric is 'reps'; omit otherwise.",
+    },
+    targetDurationSeconds: {
+      type: "integer",
+      description:
+        "Target duration in seconds (1–14400s, e.g. 30, 60). Set ONLY when targetMetric is 'duration'; omit otherwise.",
+    },
+    targetDistanceMeters: {
+      type: "integer",
+      description:
+        "Target distance in meters (1–100000m, e.g. 40, 500, 1000). Set ONLY when targetMetric is 'distance'; omit otherwise.",
+    },
+    loadType: {
+      type: "string",
+      enum: [...LOAD_TYPES],
+      description:
+        "Canonical load classification: 'external' (barbell, dumbbell, cable, machine — total combined kg for paired dumbbells; NEVER use for counterweight-assisted machines), 'bodyweight' (pure bodyweight resistance including Pull-Ups, Push-Ups, Dips, and unweighted isometric holds like Plank, Wall Sit, L-Sit, Dead Hang — omit targetWeightKg), 'weighted_bodyweight' (bodyweight + added external kg in targetWeightKg), or 'none' (unloaded stretches, mobility drills, and unweighted ergometer cardio like Rowing/Running — omit targetWeightKg).",
+    },
+    targetWeightKg: {
+      type: "number",
+      description:
+        "Positive weight in kilograms (e.g. 64 or 12.5). Required for 'weighted_bodyweight' (added external kg only) and 'external' (total combined kg of both dumbbells when isPairedDumbbell is true; omit only for brand-new external exercises with zero history). MUST be omitted for 'bodyweight' and 'none'.",
+    },
+    targetRpe: {
+      type: "number",
+      description:
+        "Target RPE (Rate of Perceived Exertion) from 6.0 to 10.0 (e.g. 8.5). Prescribe for all lifting/resistance exercises (8.0-9.0 for hypertrophy, 8.5-9.5 for strength, 6.0-6.5 for deload).",
+    },
+    restSeconds: {
+      type: "integer",
+      description:
+        "Recommended rest in seconds (0–600). Straight sets: 180–300 strength (1–5 reps), 120–180 compound hypertrophy (6–15 reps), 60–120 isolation hypertrophy (6–15 reps) & isometric holds, 90–150 high-rep compound (16–20 reps), 60–120 high-rep isolation/endurance (16+ reps). When supersetId is set, specify the symmetric intra-pair pause AFTER THIS EXERCISE before switching to its superset partner: 60–90 compound hypertrophy, 75–120 compound strength, 35–60 isolation.",
+    },
+    supersetId: {
+      type: "string",
+      description:
+        "Optional. Assign the same identifier (e.g. 'A', 'B') to exactly 2 exercises with identical targetSets performed together as an Antagonist Paired Set (APS).",
+    },
+    isMetabolicProtocol: {
+      type: "boolean",
+      description:
+        "Set to true for drop-sets, myo-reps, or rest-pause sets to bypass strict rest periods.",
+    },
+    prescriptionMode: {
+      type: "string",
+      enum: ["standard", "pain_modified", "user_override"],
+      description:
+        "Intent classification for recommendedWorkout: 'standard' (default — follow exact system NEXT:/DELOAD_TARGET: numbers), 'pain_modified' (lower load/sets/RPE for acute joint/tendon pain or discomfort), 'user_override' (athlete explicitly requested custom sets or weight).",
+    },
+    notes: {
+      type: "string",
+      description:
+        "Advanced execution cue, tempo (e.g. '3s eccentric pause'), or anatomical focus (e.g. 'Bias long head'). Omit if nothing special.",
     },
   };
 }
@@ -548,20 +594,40 @@ export function createCoachingAdviceJsonSchema(
   muscleGroupsList: string[],
   mode: CoachingMode = "execution",
   allowPlanUpdate = false,
-  allowStartDeload = false,
+  allowDeloadProposal = false,
 ): Record<string, unknown> {
   const exerciseProps = buildExerciseProperties(muscleGroupsList);
+  const exercisePropertyOrdering = Object.keys(exerciseProps);
 
   const recommendedExerciseSchema = {
     type: "object",
     properties: exerciseProps,
-    required: ["exerciseName", "targetSets", "restSeconds", "primaryMuscle", "movementPattern"],
+    propertyOrdering: exercisePropertyOrdering,
+    required: [
+      "exerciseName",
+      "primaryMuscle",
+      "movementPattern",
+      "equipmentType",
+      "targetSets",
+      "targetMetric",
+      "loadType",
+      "restSeconds",
+    ],
   };
 
   const plannedExerciseSchema = {
     type: "object",
     properties: exerciseProps,
-    required: ["exerciseName", "targetSets", "primaryMuscle", "movementPattern", "equipmentType"],
+    propertyOrdering: exercisePropertyOrdering,
+    required: [
+      "exerciseName",
+      "primaryMuscle",
+      "movementPattern",
+      "equipmentType",
+      "targetSets",
+      "targetMetric",
+      "loadType",
+    ],
   };
 
   const trainingPlanSchema = {
@@ -583,7 +649,8 @@ export function createCoachingAdviceJsonSchema(
             },
             sessionLabel: {
               type: "string",
-              description: "e.g., 'Unit A — Push Focus'",
+              description:
+                "Short localized session title WITHOUT any week prefix (e.g., 'Unit A — Push Focus', NEVER 'Week 1 — Unit A' or 'Woche 1 — Einheit 1'). The UI renders weekNumber separately.",
             },
             focusDescription: { type: "string" },
             sessionFocus: {
@@ -640,12 +707,20 @@ export function createCoachingAdviceJsonSchema(
       description:
         "Brief 2-3 line rationale summarizing the key training adjustments and data signals for the athlete.",
     },
-    ...(allowStartDeload
+    ...(allowDeloadProposal
       ? {
-          startDeload: {
-            type: "boolean",
+          deloadProposal: {
+            type: "object",
             description:
-              "Set to true ONLY when the athlete explicitly requests or confirms starting a 7-day deload phase in # question. Never set true on automated session turns or during an already-active deload (deloadStatus='active'). Omit or set false otherwise.",
+              "Optional user-authorized 7-day deload recommendation card. Include ONLY in execution mode when deload.status !== 'active' and systemic fatigue, overreaching, a prolonged training block (proactiveDue=true), or an explicit athlete deload request warrants a deload week. Never use for acute illness (prescribe rest day instead) or localized joint injury (use pain_modified instead). Never activates automatically — the athlete confirms with 1 tap.",
+            properties: {
+              reason: {
+                type: "string",
+                description:
+                  "One concise localized sentence explaining why a 7-day deload week is recommended right now.",
+              },
+            },
+            required: ["reason"],
           },
         }
       : {}),
@@ -674,30 +749,38 @@ export function createCoachingAdviceJsonSchema(
 
   const orderingTemplate =
     mode === "planning"
-      ? [
-          "trainingPlan",
-          "recommendedWorkout",
-          "coachMessage",
-          "scratchpad",
-          "startDeload",
-          "suggestedFollowUps",
-        ]
+      ? ["trainingPlan", "recommendedWorkout", "coachMessage", "scratchpad", "suggestedFollowUps"]
       : allowPlanUpdate
         ? [
             "trainingPlan",
             "coachMessage",
             "scratchpad",
-            "startDeload",
+            "deloadProposal",
             "suggestedFollowUps",
             "recommendedWorkout",
           ]
-        : ["coachMessage", "scratchpad", "startDeload", "suggestedFollowUps", "recommendedWorkout"];
+        : [
+            "coachMessage",
+            "scratchpad",
+            "deloadProposal",
+            "suggestedFollowUps",
+            "recommendedWorkout",
+          ];
 
   const propertyOrdering = orderingTemplate.filter((key) => key in properties);
+  const orderedProperties: Record<string, unknown> = {};
+  for (const key of propertyOrdering) {
+    orderedProperties[key] = properties[key];
+  }
+  for (const key of Object.keys(properties)) {
+    if (!(key in orderedProperties)) {
+      orderedProperties[key] = properties[key];
+    }
+  }
 
   return {
     type: "object",
-    properties,
+    properties: orderedProperties,
     propertyOrdering,
     required,
   };
@@ -952,12 +1035,35 @@ export function createExerciseCleanupJsonSchema(
                 required: ["muscleGroup"],
               },
             },
+            equipmentType: {
+              type: "string",
+              enum: [...EQUIPMENT_STATIONS],
+              description:
+                "Primary equipment station: barbell, dumbbell, cable, machine, bodyweight, or other.",
+            },
+            movementPattern: {
+              type: "string",
+              enum: [...EXERCISE_MOVEMENT_PATTERNS],
+              description:
+                "Canonical biomechanical movement pattern: compound_push, compound_pull, compound_squat, compound_hinge, isolation, core, mobility_stretch, or cardio.",
+            },
+            isPairedDumbbell: {
+              type: "boolean",
+              description:
+                "Set true ONLY when equipmentType is 'dumbbell' and TWO dumbbells are held simultaneously (omit/false for single-dumbbell lifts like Goblet Squat or One-Arm Row, and all non-dumbbell lifts).",
+            },
             confidence: {
               type: "number",
               description: "Confidence score 0.0–1.0. Use < 0.8 only when genuinely ambiguous.",
             },
           },
-          required: ["exerciseName", "primaryMuscle", "confidence"],
+          required: [
+            "exerciseName",
+            "primaryMuscle",
+            "equipmentType",
+            "movementPattern",
+            "confidence",
+          ],
         },
       },
     },
@@ -984,10 +1090,13 @@ function buildExerciseFields() {
   return {
     exerciseName: z.string().trim().min(1),
     targetSets: validationIntSchemas.sets,
-    targetReps: z.string().optional(),
-    targetDurationSeconds: validationIntSchemas.duration.optional(),
-    targetDistanceMeters: validationIntSchemas.distance.optional(),
-    targetWeight: z.string().optional(),
+    targetMetric: z.enum(TARGET_METRICS),
+    targetRepsMin: z.number().finite().nullish(),
+    targetRepsMax: z.number().finite().nullish(),
+    targetDurationSeconds: z.number().finite().nullish(),
+    targetDistanceMeters: z.number().finite().nullish(),
+    loadType: z.enum(LOAD_TYPES),
+    targetWeightKg: z.number().finite().nullish(),
     targetRpe: z.number().min(1).max(10).optional(),
     restSeconds: validationIntSchemas.rest.optional(),
     notes: z.string().optional(),
@@ -998,17 +1107,32 @@ function buildExerciseFields() {
     secondaryMuscles: z.array(secondaryMuscleSchema).optional(),
     movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS).optional(),
     equipmentType: z.enum(EQUIPMENT_STATIONS).optional(),
+    isPairedDumbbell: z.boolean().nullish(),
     isUnilateral: z.boolean().optional(),
   };
 }
 
+function buildRecommendedExerciseSchema() {
+  return z
+    .object({
+      ...buildExerciseFields(),
+      equipmentType: z.enum(EQUIPMENT_STATIONS),
+    })
+    .transform(normalizeStructuredExerciseFields)
+    .refine(hasValidTargetMetricValue, "Missing valid numeric value for declared targetMetric");
+}
+
 function buildTrainingPlanSchema() {
-  const plannedExerciseSchema = z.object({
-    ...buildExerciseFields(),
-    primaryMuscle: z.string().trim().min(1),
-    movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS),
-    equipmentType: z.enum(EQUIPMENT_STATIONS),
-  });
+  // Missing target metrics pass Zod here so PlanAudit catches them as HardPlanViolation
+  // ("missing_target_metric") and triggers the targeted 3.8-flash repair turn instead of burning a fallback model.
+  const plannedExerciseSchema = z
+    .object({
+      ...buildExerciseFields(),
+      primaryMuscle: z.string().trim().min(1),
+      movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS),
+      equipmentType: z.enum(EQUIPMENT_STATIONS),
+    })
+    .transform(normalizeStructuredExerciseFields);
 
   const plannedSessionSchema = z.object({
     weekNumber: validationIntSchemas.weekNumber,
@@ -1030,13 +1154,16 @@ const coachingAdviceValidationSchema = z.object({
     .nullish()
     .transform((v) => v ?? undefined),
   coachMessage: z.string().trim().min(1),
-  startDeload: z
-    .boolean()
+  deloadProposal: z
+    .object({ reason: z.string() })
     .nullish()
-    .transform((v) => v ?? undefined),
+    .transform((v) => {
+      const trimmed = v?.reason?.trim();
+      return trimmed ? { reason: trimmed } : undefined;
+    }),
   suggestedFollowUps: z.unknown().optional().transform(sanitizeSuggestedFollowUps),
   recommendedWorkout: z
-    .array(z.object(buildExerciseFields()))
+    .array(buildRecommendedExerciseSchema())
     .max(30)
     .nullish()
     .transform((v) => v ?? undefined),
@@ -1061,19 +1188,29 @@ export function parseCoachingAdviceResponse(
 
 const exerciseCleanupValidationSchema = z.object({
   classifications: z.array(
-    z.object({
-      exerciseName: z.string(),
-      primaryMuscle: z.string(),
-      secondaryMuscles: z
-        .array(
-          z.object({
-            muscleGroup: z.string(),
-            contribution: z.number().optional(),
-          }),
-        )
-        .optional(),
-      confidence: z.number(),
-    }),
+    z
+      .object({
+        exerciseName: z.string(),
+        primaryMuscle: z.string(),
+        secondaryMuscles: z
+          .array(
+            z.object({
+              muscleGroup: z.string(),
+              contribution: z.number().optional(),
+            }),
+          )
+          .optional(),
+        equipmentType: z.enum(EQUIPMENT_STATIONS),
+        movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS),
+        isPairedDumbbell: z.boolean().nullish(),
+        confidence: z.number(),
+      })
+      .transform(({ isPairedDumbbell, ...rest }) => ({
+        ...rest,
+        ...(rest.equipmentType === "dumbbell" && isPairedDumbbell === true
+          ? { isPairedDumbbell: true }
+          : {}),
+      })),
   ),
 });
 

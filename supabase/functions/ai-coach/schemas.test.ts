@@ -281,13 +281,14 @@ describe("createCoachingAdviceJsonSchema", () => {
     expect(propKeys[0]).toBe("coachMessage");
     expect(propKeys.indexOf("scratchpad")).toBeGreaterThan(propKeys.indexOf("coachMessage"));
     expect(execNoPlanProps.trainingPlan).toBeUndefined();
-    expect(execNoPlanProps.startDeload).toBeUndefined();
+    expect(execNoPlanProps.deloadProposal).toBeUndefined();
     expect(execNoPlan.propertyOrdering).toEqual([
       "coachMessage",
       "scratchpad",
       "suggestedFollowUps",
       "recommendedWorkout",
     ]);
+    expect(Object.keys(execNoPlanProps)).toEqual(execNoPlan.propertyOrdering);
 
     const execWithPlanAndDeload = createCoachingAdviceJsonSchema(
       ["Chest"],
@@ -298,21 +299,26 @@ describe("createCoachingAdviceJsonSchema", () => {
     expect(
       (execWithPlanAndDeload.properties as Record<string, unknown>).trainingPlan,
     ).toBeDefined();
-    expect((execWithPlanAndDeload.properties as Record<string, unknown>).startDeload).toBeDefined();
+    expect(
+      (execWithPlanAndDeload.properties as Record<string, unknown>).deloadProposal,
+    ).toBeDefined();
     expect(execWithPlanAndDeload.required).not.toContain("trainingPlan");
     expect(execWithPlanAndDeload.propertyOrdering).toEqual([
       "trainingPlan",
       "coachMessage",
       "scratchpad",
-      "startDeload",
+      "deloadProposal",
       "suggestedFollowUps",
       "recommendedWorkout",
     ]);
+    expect(Object.keys(execWithPlanAndDeload.properties as Record<string, unknown>)).toEqual(
+      execWithPlanAndDeload.propertyOrdering,
+    );
 
     const planningSchema = createCoachingAdviceJsonSchema(["Chest"], "planning", false, false);
     const planningProps = planningSchema.properties as Record<string, Record<string, unknown>>;
     expect(planningProps.trainingPlan).toBeDefined();
-    expect(planningProps.startDeload).toBeUndefined();
+    expect(planningProps.deloadProposal).toBeUndefined();
     expect(planningSchema.required).toContain("trainingPlan");
     expect(planningSchema.propertyOrdering).toEqual([
       "trainingPlan",
@@ -321,6 +327,7 @@ describe("createCoachingAdviceJsonSchema", () => {
       "scratchpad",
       "suggestedFollowUps",
     ]);
+    expect(Object.keys(planningProps)).toEqual(planningSchema.propertyOrdering);
 
     // Omit FSM-exploding schema bounds (minLength/minItems/maxItems/minimum/maximum) from Gemini responseJsonSchema;
     // strict bounds are enforced post-parse by parseCoachingAdviceResponse (Zod).
@@ -344,9 +351,28 @@ describe("createCoachingAdviceJsonSchema", () => {
     expect(sessionProps.focusDescription?.minLength).toBeUndefined();
     expect(sessionProps.exercises?.maxItems).toBeUndefined();
     expect(sessionProps.exercises?.minItems).toBeUndefined();
-    const planExProps = (sessionProps.exercises?.items as Record<string, unknown>)
-      ?.properties as Record<string, Record<string, unknown>>;
+    const planExItem = sessionProps.exercises?.items as Record<string, unknown>;
+    const planExProps = planExItem?.properties as Record<string, Record<string, unknown>>;
+    const planExOrdering = planExItem?.propertyOrdering as string[];
+    expect(planExOrdering).toEqual(Object.keys(planExProps));
+    // Causal ordering: classification fields precede dosage/load/rest
+    expect(planExOrdering.indexOf("movementPattern")).toBeLessThan(
+      planExOrdering.indexOf("targetMetric"),
+    );
+    expect(planExOrdering.indexOf("equipmentType")).toBeLessThan(
+      planExOrdering.indexOf("loadType"),
+    );
+    expect(planExOrdering.indexOf("isPairedDumbbell")).toBeLessThan(
+      planExOrdering.indexOf("targetWeightKg"),
+    );
     expect(planExProps.exerciseName?.minLength).toBeUndefined();
+    expect(planExProps.targetMetric).toMatchObject({ type: "string" });
+    expect(planExProps.targetRepsMin).toMatchObject({ type: "integer" });
+    expect(planExProps.targetRepsMax).toMatchObject({ type: "integer" });
+    expect(planExProps.targetReps).toBeUndefined();
+    expect(String(sessionProps.sessionLabel?.description ?? "")).toContain(
+      "WITHOUT any week prefix",
+    );
     expect(planExProps.isMetabolicProtocol).toMatchObject({ type: "boolean" });
     expect(planExProps.movementPattern).toMatchObject({ type: "string" });
     expect(planExProps.equipmentType).toMatchObject({ type: "string" });
@@ -368,7 +394,9 @@ describe("createCoachingAdviceJsonSchema", () => {
               {
                 exerciseName: "Schrägbankdrücken Kurzhanteln",
                 targetSets: 4,
-                targetReps: "6-10",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
                 restSeconds: 75,
                 supersetId: "A",
                 primaryMuscle: "Chest",
@@ -421,7 +449,18 @@ describe("hasTopLevelObjectField", () => {
     expect(parsed.trainingPlan).toBeUndefined();
     expect(parsed.recommendedWorkout).toBeUndefined();
     expect(parsed.scratchpad).toBeUndefined();
-    expect(parsed.startDeload).toBeUndefined();
+    expect(parsed.deloadProposal).toBeUndefined();
+  });
+
+  it("strips empty or whitespace-only deloadProposal.reason to undefined", () => {
+    const parsed = parseCoachingAdviceResponse(
+      {
+        coachMessage: "Keep going.",
+        deloadProposal: { reason: "   " },
+      },
+      "execution",
+    );
+    expect(parsed.deloadProposal).toBeUndefined();
   });
 });
 
@@ -444,8 +483,13 @@ describe("parseCoachingAdviceResponse", () => {
           {
             exerciseName: "Bench Press",
             targetSets: 3.2,
+            targetMetric: "duration",
             restSeconds: 90.6,
             targetDurationSeconds: 45.4,
+            equipmentType: "barbell",
+            loadType: "external",
+            targetWeightKg: 80,
+            isPairedDumbbell: true,
           },
         ],
       },
@@ -464,6 +508,8 @@ describe("parseCoachingAdviceResponse", () => {
     expect(parsed.recommendedWorkout?.[0]?.targetSets).toBe(3);
     expect(parsed.recommendedWorkout?.[0]?.restSeconds).toBe(91);
     expect(parsed.recommendedWorkout?.[0]?.targetDurationSeconds).toBe(45);
+    expect(parsed.recommendedWorkout?.[0]?.equipmentType).toBe("barbell");
+    expect(parsed.recommendedWorkout?.[0]?.isPairedDumbbell).toBeUndefined();
   });
 
   it("validates planning responses with structured trainingPlan and rejects missing structured metadata or out-of-range fields", () => {
@@ -482,10 +528,14 @@ describe("parseCoachingAdviceResponse", () => {
                 {
                   exerciseName: "Squat",
                   targetSets: 3,
-                  targetReps: "5",
+                  targetMetric: "reps",
+                  targetRepsMin: 5,
+                  targetRepsMax: 5,
                   primaryMuscle: "Quads",
                   movementPattern: "compound_squat",
                   equipmentType: "barbell",
+                  loadType: "external",
+                  targetWeightKg: 100,
                 },
               ],
             },
@@ -508,7 +558,15 @@ describe("parseCoachingAdviceResponse", () => {
                 weekNumber: 1,
                 sessionLabel: "Unit A",
                 focusDescription: "Push",
-                exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+                exercises: [
+                  {
+                    exerciseName: "Squat",
+                    targetSets: 3,
+                    targetMetric: "reps",
+                    targetRepsMin: 5,
+                    targetRepsMax: 5,
+                  },
+                ],
               },
             ],
           },
@@ -521,7 +579,15 @@ describe("parseCoachingAdviceResponse", () => {
       parseCoachingAdviceResponse(
         {
           coachMessage: "Workout only",
-          recommendedWorkout: [{ exerciseName: "Squat", targetSets: 3, targetReps: "8" }],
+          recommendedWorkout: [
+            {
+              exerciseName: "Squat",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
         "planning",
       ),
@@ -538,7 +604,15 @@ describe("parseCoachingAdviceResponse", () => {
                 weekNumber: 8,
                 sessionLabel: "Unit A",
                 focusDescription: "Push",
-                exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+                exercises: [
+                  {
+                    exerciseName: "Squat",
+                    targetSets: 3,
+                    targetMetric: "reps",
+                    targetRepsMin: 5,
+                    targetRepsMax: 5,
+                  },
+                ],
               },
             ],
           },
@@ -590,19 +664,39 @@ describe("parseCoachingAdviceResponse", () => {
     ).toThrow();
   });
 
-  it("parses valid classify response and rejects invalid classify payload", () => {
+  it("parses valid classify response with ExerciseMetadata and rejects invalid classify payload", () => {
     const valid = parseClassifyResponse({
       classifications: [
         {
           exerciseName: "Pendlay Row",
           primaryMuscle: "Upper Back",
           secondaryMuscles: [{ muscleGroup: "Biceps", contribution: 0.4 }],
+          equipmentType: "barbell",
+          movementPattern: "compound_pull",
+          isPairedDumbbell: true,
           confidence: 0.9,
+        },
+        {
+          exerciseName: "Bulgarian Split Squat",
+          primaryMuscle: "Quads",
+          equipmentType: "dumbbell",
+          movementPattern: "compound_squat",
+          isPairedDumbbell: true,
+          confidence: 0.95,
         },
       ],
     });
-    expect(valid.classifications).toHaveLength(1);
+    expect(valid.classifications).toHaveLength(2);
+    expect(valid.classifications[0]?.isPairedDumbbell).toBeUndefined();
+    expect(valid.classifications[1]?.isPairedDumbbell).toBe(true);
     expect(() => parseClassifyResponse({ wrong: true })).toThrow();
+    expect(
+      aiCoachRequestDtoSchema.safeParse({
+        action: "classify",
+        exerciseNames: Array.from({ length: 31 }, (_, i) => `Exercise ${i}`),
+        muscleGroups: ["Chest"],
+      }).success,
+    ).toBe(false);
   });
 
   it("preserves isMetabolicProtocol on planned trainingPlan exercises", () => {
@@ -622,11 +716,14 @@ describe("parseCoachingAdviceResponse", () => {
                 {
                   exerciseName: "Kettlebell Swing",
                   targetSets: 4,
+                  targetMetric: "duration",
                   targetDurationSeconds: 40,
                   isMetabolicProtocol: true,
                   primaryMuscle: "Glutes",
                   movementPattern: "cardio",
                   equipmentType: "other",
+                  loadType: "external",
+                  targetWeightKg: 16,
                 },
               ],
             },
@@ -657,8 +754,12 @@ describe("parseCoachingAdviceResponse", () => {
           {
             exerciseName: "Bench Press",
             targetSets: 2,
-            targetReps: "8-10",
-            targetWeight: "50kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 50,
+            equipmentType: "barbell",
             prescriptionMode: "pain_modified",
           },
         ],
@@ -666,6 +767,200 @@ describe("parseCoachingAdviceResponse", () => {
       "execution",
     );
     expect(parsed.recommendedWorkout?.[0]?.prescriptionMode).toBe("pain_modified");
+    expect(parsed.recommendedWorkout?.[0]?.loadType).toBe("external");
+    expect(parsed.recommendedWorkout?.[0]?.targetWeightKg).toBe(50);
+  });
+
+  it("normalizes LoadPrescription edge cases via loose-parse-then-normalize without rejecting valid turns", () => {
+    const parsed = parseCoachingAdviceResponse(
+      {
+        coachMessage: "Normalized loads.",
+        recommendedWorkout: [
+          {
+            exerciseName: "Pull-Ups",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            equipmentType: "bodyweight",
+            loadType: "bodyweight",
+            targetWeightKg: 0,
+          },
+          {
+            exerciseName: "Weighted Dips",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 10,
+            equipmentType: "bodyweight",
+            loadType: "weighted_bodyweight",
+            targetWeightKg: 0,
+          },
+          {
+            exerciseName: "Hip Flexor Stretch",
+            targetSets: 2,
+            targetMetric: "duration",
+            targetDurationSeconds: 45,
+            equipmentType: "bodyweight",
+            loadType: "none",
+            targetWeightKg: 10,
+          },
+          {
+            exerciseName: "Cable Row",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+            equipmentType: "cable",
+            loadType: "external",
+            targetWeightKg: -5,
+          },
+        ],
+      },
+      "execution",
+    );
+
+    expect(parsed.recommendedWorkout?.[0]).toMatchObject({ loadType: "bodyweight" });
+    expect(parsed.recommendedWorkout?.[0]?.targetWeightKg).toBeUndefined();
+    // weighted_bodyweight with <= 0 kg demotes to pure bodyweight
+    expect(parsed.recommendedWorkout?.[1]).toMatchObject({ loadType: "bodyweight" });
+    expect(parsed.recommendedWorkout?.[1]?.targetWeightKg).toBeUndefined();
+    // none strips targetWeightKg
+    expect(parsed.recommendedWorkout?.[2]).toMatchObject({ loadType: "none" });
+    expect(parsed.recommendedWorkout?.[2]?.targetWeightKg).toBeUndefined();
+    // external with <= 0 kg drops invalid weight instead of throwing
+    expect(parsed.recommendedWorkout?.[3]).toMatchObject({ loadType: "external" });
+    expect(parsed.recommendedWorkout?.[3]?.targetWeightKg).toBeUndefined();
+  });
+
+  it("normalizes TargetMetric fields (strips mismatches, backfills/sorts reps, recovers single populated metric) and splits missing-metric handling between recommendedWorkout and trainingPlan", () => {
+    const parsed = parseCoachingAdviceResponse(
+      {
+        coachMessage: "Normalized target metrics.",
+        recommendedWorkout: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 12,
+            targetRepsMax: 8,
+            targetDurationSeconds: 60,
+            equipmentType: "barbell",
+            loadType: "external",
+            targetWeightKg: 80,
+          },
+          {
+            exerciseName: "Overhead Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 5,
+            equipmentType: "barbell",
+            loadType: "external",
+            targetWeightKg: 50,
+          },
+          {
+            exerciseName: "Plank",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetDurationSeconds: 60,
+            equipmentType: "bodyweight",
+            loadType: "bodyweight",
+          },
+          {
+            exerciseName: "Farmer's Walk",
+            targetSets: 3,
+            targetMetric: "duration",
+            targetDistanceMeters: 40,
+            equipmentType: "dumbbell",
+            loadType: "external",
+            targetWeightKg: 48,
+          },
+        ],
+      },
+      "execution",
+    );
+
+    // Reversed rep bounds sorted ascending; mismatched duration stripped
+    expect(parsed.recommendedWorkout?.[0]).toMatchObject({
+      targetMetric: "reps",
+      targetRepsMin: 8,
+      targetRepsMax: 12,
+    });
+    expect(parsed.recommendedWorkout?.[0]?.targetDurationSeconds).toBeUndefined();
+
+    // Single-sided rep bound backfilled
+    expect(parsed.recommendedWorkout?.[1]).toMatchObject({
+      targetMetric: "reps",
+      targetRepsMin: 5,
+      targetRepsMax: 5,
+    });
+
+    // Deterministic recovery when declared metric unpopulated and exactly 1 other valid field exists
+    expect(parsed.recommendedWorkout?.[2]).toMatchObject({
+      targetMetric: "duration",
+      targetDurationSeconds: 60,
+    });
+    expect(parsed.recommendedWorkout?.[3]).toMatchObject({
+      targetMetric: "distance",
+      targetDistanceMeters: 40,
+    });
+
+    // Completely missing target metric fails Zod directly on recommendedWorkout
+    expect(() =>
+      parseCoachingAdviceResponse(
+        {
+          coachMessage: "Missing metric",
+          recommendedWorkout: [
+            {
+              exerciseName: "Squat",
+              targetSets: 3,
+              targetMetric: "reps",
+              equipmentType: "barbell",
+              loadType: "external",
+              targetWeightKg: 100,
+            },
+          ],
+        },
+        "execution",
+      ),
+    ).toThrow();
+
+    // Missing target metric on trainingPlan passes Zod so PlanAudit flags "missing_target_metric" for repair
+    const planWithMissingMetric = parseCoachingAdviceResponse(
+      {
+        coachMessage: "Plan needing repair",
+        trainingPlan: {
+          cycleWeeks: 1,
+          sessions: [
+            {
+              weekNumber: 1,
+              sessionLabel: "Lower A",
+              focusDescription: "Legs",
+              sessionFocus: "lower",
+              exercises: [
+                {
+                  exerciseName: "Squat",
+                  targetSets: 3,
+                  targetMetric: "reps",
+                  primaryMuscle: "Quads",
+                  movementPattern: "compound_squat",
+                  equipmentType: "barbell",
+                  loadType: "external",
+                  targetWeightKg: 100,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      "planning",
+    );
+    expect(planWithMissingMetric.trainingPlan?.sessions[0]?.exercises[0]?.targetMetric).toBe(
+      "reps",
+    );
+    expect(
+      planWithMissingMetric.trainingPlan?.sessions[0]?.exercises[0]?.targetRepsMin,
+    ).toBeUndefined();
   });
 });
 

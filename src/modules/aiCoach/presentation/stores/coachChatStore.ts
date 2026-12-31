@@ -76,6 +76,18 @@ export const useCoachChatStore = defineStore("coachChat", () => {
     }
   }
 
+  function markDeloadProposalAccepted(messageId: string, acceptedAtIso: string) {
+    let changed = false;
+    messages.value = messages.value.map((msg) => {
+      if (msg.id !== messageId) return msg;
+      changed = true;
+      return { ...msg, deloadProposalAcceptedAt: acceptedAtIso };
+    });
+    if (changed) {
+      messageRepository.saveMessages(currentSessionId.value, messages.value);
+    }
+  }
+
   function removeMessage(messageId: string) {
     messages.value = messages.value.filter((msg) => msg.id !== messageId);
     messageRepository.saveMessages(currentSessionId.value, messages.value);
@@ -136,6 +148,7 @@ export const useCoachChatStore = defineStore("coachChat", () => {
     addMessage,
     updateMessageContent,
     markPlanProposalApplied,
+    markDeloadProposalAccepted,
     removeMessage,
     clearMessages,
     resetAllSessions,

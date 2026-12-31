@@ -1,22 +1,26 @@
 import {
   collectValidSupersetIds,
   computePlannedWeeklyMuscleSets,
-  EQUIPMENT_STATIONS,
-  EXERCISE_MOVEMENT_PATTERNS,
   estimateSessionDurationMinutes,
   type PlanMathActivationFallback,
   type PlanMathMuscleGroup,
   SESSION_FOCUS_TYPES,
   splitCanonicalMusclePriorities,
 } from "@shared-edge/planMath";
-import type { MusclePriorities, MusclePriority } from "@/modules/sharedKernel/domain";
-import type { CoachingAdvice, CoachingMessage, PlannedSessionInput } from "./types";
+import {
+  isEquipmentStation,
+  isExerciseMovementPattern,
+  isLoadType,
+  isTargetMetric,
+  type MusclePriorities,
+  type MusclePriority,
+} from "@/modules/sharedKernel/domain";
+import type { CoachingAdvice, CoachingMessage, DeloadProposal, PlannedSessionInput } from "./types";
 
 const VALID_SESSION_FOCUS: ReadonlySet<string> = new Set(SESSION_FOCUS_TYPES);
-const VALID_MOVEMENT_PATTERNS: ReadonlySet<string> = new Set(EXERCISE_MOVEMENT_PATTERNS);
-const VALID_EQUIPMENT_STATIONS: ReadonlySet<string> = new Set(EQUIPMENT_STATIONS);
 
 export type PlanProposalStatus = "pending" | "applied" | "superseded";
+export type DeloadProposalStatus = "pending" | "accepted" | "superseded";
 
 export interface TrainingPlanSessionRow {
   id: string;
@@ -75,10 +79,10 @@ function isStructuredTrainingPlan(
           ex.targetSets >= 1 &&
           typeof ex.primaryMuscle === "string" &&
           ex.primaryMuscle.trim().length > 0 &&
-          typeof ex.movementPattern === "string" &&
-          VALID_MOVEMENT_PATTERNS.has(ex.movementPattern) &&
-          typeof ex.equipmentType === "string" &&
-          VALID_EQUIPMENT_STATIONS.has(ex.equipmentType),
+          isExerciseMovementPattern(ex.movementPattern) &&
+          isEquipmentStation(ex.equipmentType) &&
+          isLoadType(ex.loadType) &&
+          isTargetMetric(ex.targetMetric),
       ),
   );
 }
@@ -98,6 +102,32 @@ export function extractTrainingPlanFromMessageContent(
   }
 }
 
+function hasNewerCoachMessageMatching(
+  message: CoachingMessage,
+  allMessages: readonly CoachingMessage[],
+  predicate: (candidate: CoachingMessage) => boolean,
+): boolean {
+  const messageIdx = allMessages.findIndex((m) => m.id === message.id);
+  const messageMs = Date.parse(message.timestamp);
+
+  for (let i = 0; i < allMessages.length; i++) {
+    const candidate = allMessages[i];
+    if (!candidate || candidate.id === message.id || candidate.role !== "coach") continue;
+
+    const candidateMs = Date.parse(candidate.timestamp);
+    const isNewer =
+      messageIdx >= 0
+        ? i > messageIdx ||
+          (Number.isFinite(messageMs) && Number.isFinite(candidateMs) && candidateMs > messageMs)
+        : Number.isFinite(messageMs) && Number.isFinite(candidateMs) && candidateMs > messageMs;
+
+    if (isNewer && predicate(candidate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Resolves the lifecycle state of a coach message's `PlanProposal`:
  * - `"applied"` when `planProposalAppliedAt` is persisted on the message
@@ -113,25 +143,15 @@ export function resolvePlanProposalStatus(
     return "applied";
   }
 
-  const messageIdx = allMessages.findIndex((m) => m.id === message.id);
-  const messageMs = Date.parse(message.timestamp);
-
-  for (let i = 0; i < allMessages.length; i++) {
-    const candidate = allMessages[i];
-    if (!candidate || candidate.id === message.id || candidate.role !== "coach") continue;
-
-    const candidateMs = Date.parse(candidate.timestamp);
-    const isNewer =
-      messageIdx >= 0
-        ? i > messageIdx ||
-          (Number.isFinite(messageMs) && Number.isFinite(candidateMs) && candidateMs > messageMs)
-        : Number.isFinite(messageMs) && Number.isFinite(candidateMs) && candidateMs > messageMs;
-
-    if (isNewer && extractTrainingPlanFromMessageContent(candidate.content)) {
-      return "superseded";
-    }
+  if (
+    hasNewerCoachMessageMatching(message, allMessages, (c) =>
+      Boolean(extractTrainingPlanFromMessageContent(c.content)),
+    )
+  ) {
+    return "superseded";
   }
 
+  const messageMs = Date.parse(message.timestamp);
   if (activePlanCreatedAt) {
     const activeMs = Date.parse(activePlanCreatedAt);
     if (Number.isFinite(activeMs) && Number.isFinite(messageMs) && activeMs > messageMs) {
@@ -158,6 +178,69 @@ export function findLatestPendingPlanProposal(
     return null;
   }
   return null;
+}
+
+/** Extracts a valid `DeloadProposal` from raw serialized coach message JSON, or null. */
+export function extractDeloadProposalFromMessageContent(content: string): DeloadProposal | null {
+  try {
+    const parsed = JSON.parse(content) as { deloadProposal?: unknown };
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      parsed.deloadProposal &&
+      typeof parsed.deloadProposal === "object"
+    ) {
+      const reason = (parsed.deloadProposal as { reason?: unknown }).reason;
+      if (typeof reason === "string" && reason.trim().length > 0) {
+        return { reason: reason.trim() };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the lifecycle state of a coach message's `DeloadProposal`:
+ * - `"accepted"` when `deloadProposalAcceptedAt` is persisted on the message
+ * - `"superseded"` when a newer coach message carries a `deloadProposal`, a `DeloadPhase` is
+ *   currently active, or any `DeloadPhase` (active, completed, or canceled) has `startedAt >= message.timestamp`
+ * - `"pending"` otherwise
+ */
+export function resolveDeloadProposalStatus(
+  message: CoachingMessage,
+  allMessages: readonly CoachingMessage[],
+  deloadHistory: ReadonlyArray<{ startedAt: string }>,
+  isDeloadActive: boolean,
+): DeloadProposalStatus {
+  if (message.deloadProposalAcceptedAt) {
+    return "accepted";
+  }
+
+  if (
+    hasNewerCoachMessageMatching(message, allMessages, (c) =>
+      Boolean(extractDeloadProposalFromMessageContent(c.content)),
+    )
+  ) {
+    return "superseded";
+  }
+
+  if (isDeloadActive) {
+    return "superseded";
+  }
+
+  const messageMs = Date.parse(message.timestamp);
+  if (Number.isFinite(messageMs)) {
+    for (const phase of deloadHistory) {
+      const startedMs = Date.parse(phase.startedAt);
+      if (Number.isFinite(startedMs) && startedMs >= messageMs) {
+        return "superseded";
+      }
+    }
+  }
+
+  return "pending";
 }
 
 /**

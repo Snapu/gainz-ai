@@ -26,13 +26,15 @@ export const useTrainingPlanStore = defineStore("trainingPlan", () => {
   const dailySelection = ref<DailySessionSelection | null>(null);
   const planRepository = new LocalStoragePlanRepository();
   const hasInitialized = ref(false);
+  const legacyPlanCleared = ref(false);
 
   function initialize() {
     if (hasInitialized.value) return;
     hasInitialized.value = true;
 
-    planRepository.loadPlan().andTee((plan) => {
+    planRepository.loadPlanWithMigrationInfo().andTee(({ plan, clearedLegacyPlan }) => {
       if (plan) activePlan.value = plan;
+      if (clearedLegacyPlan) legacyPlanCleared.value = true;
     });
 
     planRepository.loadCompletedSessions().andTee((records) => {
@@ -174,8 +176,15 @@ export const useTrainingPlanStore = defineStore("trainingPlan", () => {
     setPlan(restarted);
   }
 
+  function consumeLegacyPlanCleared(): boolean {
+    if (!legacyPlanCleared.value) return false;
+    legacyPlanCleared.value = false;
+    return true;
+  }
+
   return {
     initialize,
+    consumeLegacyPlanCleared,
     activePlan,
     completedSessions,
     deloadCompletions,

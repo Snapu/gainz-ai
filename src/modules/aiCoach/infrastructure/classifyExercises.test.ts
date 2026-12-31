@@ -45,6 +45,9 @@ describe("classifyExercises", () => {
             {
               exerciseName: "Bench Press",
               primaryMuscle: "Chest",
+              equipmentType: "barbell",
+              movementPattern: "compound_push",
+              isPairedDumbbell: true,
               confidence: 0.99,
             },
           ],
@@ -64,7 +67,13 @@ describe("classifyExercises", () => {
     });
     expect(result.isOk()).toBe(true);
     if (result.isOk()) {
-      expect(result.value.classifications[0]?.primaryMuscle).toBe("Chest");
+      expect(result.value.classifications[0]).toMatchObject({
+        primaryMuscle: "Chest",
+        equipmentType: "barbell",
+        movementPattern: "compound_push",
+      });
+      // Non-dumbbell exercises must have isPairedDumbbell stripped
+      expect(result.value.classifications[0]?.isPairedDumbbell).toBeUndefined();
     }
   });
 
@@ -150,7 +159,13 @@ describe("classifyExercises", () => {
       json: async () => ({
         text: JSON.stringify({
           classifications: [
-            { exerciseName: "Bench Press", primaryMuscle: "Chest", confidence: 0.99 },
+            {
+              exerciseName: "Bench Press",
+              primaryMuscle: "Chest",
+              equipmentType: "barbell",
+              movementPattern: "compound_push",
+              confidence: 0.99,
+            },
           ],
         }),
         entitlement,
@@ -191,5 +206,47 @@ describe("classifyExercises", () => {
       expect(result.error).toBe("unauthorized");
     }
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("chunks exercise batches > 25 sequentially and merges classifications cleanly", async () => {
+    const names = Array.from({ length: 30 }, (_, i) => `Custom Exercise ${i + 1}`);
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          text: JSON.stringify({
+            classifications: names.slice(0, 25).map((exerciseName) => ({
+              exerciseName,
+              primaryMuscle: "Chest",
+              equipmentType: "machine",
+              movementPattern: "compound_push",
+              confidence: 0.9,
+            })),
+          }),
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          text: JSON.stringify({
+            classifications: names.slice(25).map((exerciseName) => ({
+              exerciseName,
+              primaryMuscle: "Lats",
+              equipmentType: "cable",
+              movementPattern: "compound_pull",
+              confidence: 0.9,
+            })),
+          }),
+        }),
+      });
+
+    const result = await classifyExercises(names, "test-access-token");
+    expect(result.isOk()).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    if (result.isOk()) {
+      expect(result.value.classifications).toHaveLength(30);
+    }
   });
 });

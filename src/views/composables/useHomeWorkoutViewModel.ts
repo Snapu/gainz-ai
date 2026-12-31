@@ -5,8 +5,6 @@ import {
   type DisplayExercise,
   type DisplayWorkoutGroup,
   groupWorkout,
-  parseFirstRep,
-  parseWeight,
   resolveTodaysCoachWorkoutWithMeta,
   resolveTrainingPhaseSnapshot,
   type SessionSwitcherCompletedRow,
@@ -57,13 +55,20 @@ function findNextExerciseIndexInGroup(
 }
 
 function resolveTargetRepsAndDuration(exercise: DisplayExercise) {
-  const durationSec = exercise.targetDurationSeconds;
+  const isDurationMetric =
+    exercise.targetMetric === "duration" ||
+    (exercise.targetMetric == null && exercise.targetDurationSeconds != null);
+  const isDistanceMetric =
+    exercise.targetMetric === "distance" ||
+    (exercise.targetMetric == null && exercise.targetDistanceMeters != null);
+  const durationSec = isDurationMetric ? exercise.targetDurationSeconds : undefined;
   return {
     targetReps:
-      durationSec != null || exercise.targetDistanceMeters != null
+      isDurationMetric || isDistanceMetric
         ? undefined
-        : parseFirstRep(exercise.targetReps),
+        : (exercise.targetRepsMin ?? exercise.targetRepsMax),
     targetDuration: durationSec != null ? Math.round((durationSec / 60) * 100) / 100 : undefined,
+    targetDistance: isDistanceMetric ? exercise.targetDistanceMeters : undefined,
   };
 }
 
@@ -77,14 +82,19 @@ function resolvePrefillMetrics(
   weight?: number;
   rpe?: number;
 } {
-  const { targetReps, targetDuration } = resolveTargetRepsAndDuration(exercise);
+  const { targetReps, targetDuration, targetDistance } = resolveTargetRepsAndDuration(exercise);
+
+  const plannedWeightKg =
+    exercise.loadType === "bodyweight" || exercise.loadType === "none"
+      ? undefined
+      : exercise.targetWeightKg;
 
   if (!lastLog) {
     return {
       reps: targetReps,
       duration: targetDuration,
-      distance: exercise.targetDistanceMeters,
-      weight: parseWeight(exercise.targetWeight),
+      distance: targetDistance,
+      weight: plannedWeightKg,
       rpe: exercise.targetRpe,
     };
   }
@@ -92,8 +102,8 @@ function resolvePrefillMetrics(
   return {
     reps: lastLog.reps ?? targetReps,
     duration: lastLog.duration ?? targetDuration,
-    distance: lastLog.distance ?? exercise.targetDistanceMeters,
-    weight: lastLog.weight ?? parseWeight(exercise.targetWeight),
+    distance: lastLog.distance ?? targetDistance,
+    weight: lastLog.weight ?? plannedWeightKg,
     rpe: lastLog.rpe,
   };
 }
@@ -625,6 +635,13 @@ export function useHomeWorkoutViewModel() {
       {
         exerciseName: exercise.exerciseName,
         ...metrics,
+        ...(exercise.loadType ? { loadType: exercise.loadType } : {}),
+        ...(exercise.isUnilateral ? { isUnilateral: true } : {}),
+        ...(exercise.isPairedDumbbell !== undefined
+          ? { isPairedDumbbell: exercise.isPairedDumbbell }
+          : exercise.equipmentType !== undefined
+            ? { isPairedDumbbell: false }
+            : {}),
       },
       restSeconds,
     );

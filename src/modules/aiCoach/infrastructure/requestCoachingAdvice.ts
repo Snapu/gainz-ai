@@ -19,6 +19,7 @@ import {
   classifyExercise,
   computeNonE1rmExerciseProgression,
   computeProgressionPrescription,
+  type ExerciseStepMetadata,
   getMuscleActivation,
   isWeightedExerciseLog,
   type MuscleActivation,
@@ -42,6 +43,11 @@ import {
   extractPriorPrescriptions,
   extractUserQuestion,
   findLatestPendingPlanProposal,
+  hasValidTargetMetricValue,
+  LOAD_TYPES,
+  type LoadType,
+  normalizeStructuredExerciseFields,
+  type PlannedExercise,
   type PlannedSession,
   type RecoverCoachingAdviceError,
   type RecoverCoachingAdviceResult,
@@ -50,6 +56,8 @@ import {
   type SessionFocusType,
   type SessionSelectionMode,
   sanitizeSuggestedFollowUps,
+  TARGET_METRICS,
+  type TargetMetric,
   type TrainingPlan,
 } from "../domain";
 import { AiEdgeHttpError, postAiCoachStream, postAiEdgeFunction } from "./aiEdgeClient";
@@ -58,10 +66,13 @@ import { LocalStorageMessageRepository } from "./LocalStorageMessageRepository";
 const plannedExerciseResponseSchema = z.object({
   exerciseName: z.string().min(1),
   targetSets: z.number().int().min(1),
-  targetReps: z.string().optional(),
-  targetDurationSeconds: z.number().int().positive().optional(),
-  targetDistanceMeters: z.number().int().positive().optional(),
-  targetWeight: z.string().optional(),
+  targetMetric: z.enum(TARGET_METRICS),
+  targetRepsMin: z.number().finite().nullish(),
+  targetRepsMax: z.number().finite().nullish(),
+  targetDurationSeconds: z.number().finite().nullish(),
+  targetDistanceMeters: z.number().finite().nullish(),
+  loadType: z.enum(LOAD_TYPES),
+  targetWeightKg: z.number().finite().nullish(),
   targetRpe: z.number().optional(),
   restSeconds: z.number().int().nonnegative().optional(),
   isMetabolicProtocol: z.boolean().optional(),
@@ -78,23 +89,32 @@ const plannedExerciseResponseSchema = z.object({
     )
     .optional(),
   movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS).optional(),
-  equipmentType: z.enum(EQUIPMENT_STATIONS).optional(),
+  equipmentType: z.enum(EQUIPMENT_STATIONS),
+  isPairedDumbbell: z.boolean().nullish(),
   isUnilateral: z.boolean().optional(),
 });
 
-const plannedPlanExerciseResponseSchema = plannedExerciseResponseSchema.extend({
-  primaryMuscle: z.string().trim().min(1),
-  movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS),
-  equipmentType: z.enum(EQUIPMENT_STATIONS),
-});
+const recommendedExerciseResponseSchema = plannedExerciseResponseSchema
+  .transform(normalizeStructuredExerciseFields)
+  .refine(hasValidTargetMetricValue, {
+    message: "Recommended exercise must provide a valid target metric value",
+  });
+
+const plannedPlanExerciseResponseSchema = plannedExerciseResponseSchema
+  .extend({
+    primaryMuscle: z.string().trim().min(1),
+    movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS),
+    equipmentType: z.enum(EQUIPMENT_STATIONS),
+  })
+  .transform(normalizeStructuredExerciseFields);
 
 const coachAdviceSchema = z.object({
   coachMessage: z.string().min(1),
   scratchpad: z.string().optional(),
-  startDeload: z.boolean().optional(),
+  deloadProposal: z.object({ reason: z.string().trim().min(1) }).optional(),
   deloadAdjusted: z.boolean().optional(),
   suggestedFollowUps: z.unknown().optional(),
-  recommendedWorkout: z.array(plannedExerciseResponseSchema).optional(),
+  recommendedWorkout: z.array(recommendedExerciseResponseSchema).optional(),
   trainingPlan: z
     .object({
       cycleWeeks: z.number().int().min(1),
@@ -146,10 +166,13 @@ type TrainingPlanDto = {
     exercises: Array<{
       exerciseName: string;
       targetSets: number;
-      targetReps?: string;
+      targetMetric?: TargetMetric;
+      targetRepsMin?: number;
+      targetRepsMax?: number;
       targetDurationSeconds?: number;
       targetDistanceMeters?: number;
-      targetWeight?: string;
+      loadType?: LoadType;
+      targetWeightKg?: number;
       targetRpe?: number;
       restSeconds?: number;
       notes?: string;
@@ -159,6 +182,7 @@ type TrainingPlanDto = {
       secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
       movementPattern?: ExerciseMovementPattern;
       equipmentType?: EquipmentStation;
+      isPairedDumbbell?: boolean;
       isUnilateral?: boolean;
     }>;
   }>;
@@ -459,9 +483,8 @@ function mapProgressionDto(p: ProgressionPrescription): ProgressionPrescription 
         Number.isFinite(p.adherence.prescribedWeightKg)
           ? clampNumber(p.adherence.prescribedWeightKg, 0, 1000)
           : undefined,
-      prescribedReps: p.adherence.prescribedReps
-        ? p.adherence.prescribedReps.slice(0, 40)
-        : undefined,
+      prescribedRepsMin: clampOptionalInt(p.adherence.prescribedRepsMin, 1, 100),
+      prescribedRepsMax: clampOptionalInt(p.adherence.prescribedRepsMax, 1, 100),
     }),
   });
 }
@@ -484,6 +507,38 @@ function collectLatestLogTimestampMsByExercise(
   return latest;
 }
 
+function collectActiveInstanceMetadata(
+  activeWorkout: readonly PlannedExercise[] | null | undefined,
+  activePlan: TrainingPlan | null | undefined,
+): Record<string, ExerciseStepMetadata> {
+  const map: Record<string, ExerciseStepMetadata> = {};
+  const record = (ex: PlannedExercise) => {
+    const key = normalizeExerciseName(ex.exerciseName);
+    if (!key || map[key]) return;
+    if (
+      ex.equipmentType === undefined &&
+      ex.movementPattern === undefined &&
+      ex.isPairedDumbbell === undefined &&
+      ex.isUnilateral === undefined &&
+      ex.loadType === undefined
+    ) {
+      return;
+    }
+    map[key] = {
+      equipmentType: ex.equipmentType,
+      movementPattern: ex.movementPattern,
+      isPairedDumbbell: ex.isPairedDumbbell,
+      isUnilateral: ex.isUnilateral,
+      loadType: ex.loadType,
+    };
+  };
+  for (const ex of activeWorkout ?? []) record(ex);
+  for (const session of activePlan?.sessions ?? []) {
+    for (const ex of session.exercises) record(ex);
+  }
+  return map;
+}
+
 function buildNonE1rmProgressionEntry(
   cleanName: string,
   canonical: string,
@@ -494,8 +549,10 @@ function buildNonE1rmProgressionEntry(
   primaryGoal: string | undefined,
   priorPrescriptions: Record<string, PriorPrescriptionTarget>,
   now: Date,
+  activeMetadataMap: Record<string, ExerciseStepMetadata>,
 ): CoachActionRequestDto["insights"]["e1rm"][string] | undefined {
-  const category = classifyExercise(cleanName, muscleMap);
+  const explicitMetadata = activeMetadataMap[canonical];
+  const category = classifyExercise(cleanName, muscleMap, explicitMetadata);
   const progression = computeNonE1rmExerciseProgression({
     exerciseName: cleanName,
     category,
@@ -506,6 +563,8 @@ function buildNonE1rmProgressionEntry(
     isInPostDeloadReentry: insights.isInPostDeloadReentry,
     now,
     priorPrescription: priorPrescriptions[canonical],
+    overrideMap: muscleMap,
+    explicitMetadata,
   });
   if (!progression) return undefined;
 
@@ -534,6 +593,7 @@ function appendNonE1rmProgressionEntries(
   primaryGoal: string | undefined,
   priorPrescriptions: Record<string, PriorPrescriptionTarget>,
   now: Date,
+  activeMetadataMap: Record<string, ExerciseStepMetadata>,
 ): void {
   for (const log of exerciseLogs) {
     if (Object.keys(e1rm).length >= 200) break;
@@ -554,6 +614,7 @@ function appendNonE1rmProgressionEntries(
       primaryGoal,
       priorPrescriptions,
       now,
+      activeMetadataMap,
     );
     if (entry) e1rm[cleanName] = entry;
   }
@@ -567,6 +628,7 @@ function mapInsightsDto(
   primaryGoal: string | undefined,
   priorPrescriptions: Record<string, PriorPrescriptionTarget>,
   now: Date,
+  activeMetadataMap: Record<string, ExerciseStepMetadata>,
 ): CoachActionRequestDto["insights"] {
   const muscleGroups: CoachActionRequestDto["insights"]["muscleGroups"] = {};
   for (const [muscle, data] of Object.entries(insights.muscleGroups).slice(0, 25)) {
@@ -593,7 +655,8 @@ function mapInsightsDto(
     if (!cleanName) continue;
     const canonical = normalizeExerciseName(name);
     if (canonical) seenCanonicals.add(canonical);
-    const category = classifyExercise(name, muscleMap);
+    const explicitMetadata = activeMetadataMap[canonical];
+    const category = classifyExercise(name, muscleMap, explicitMetadata);
     const progression = computeProgressionPrescription({
       exerciseName: name,
       category,
@@ -605,10 +668,20 @@ function mapInsightsDto(
       now,
       swapRecommended: data.swapRecommended,
       priorPrescription: priorPrescriptions[canonical],
+      overrideMap: muscleMap,
+      explicitMetadata,
     });
     const stepKg =
       progression?.stepKg ??
-      resolveLatestWorkingLoadFromLogs(name, category, exerciseLogs, effectiveBoundaryMs).stepKg;
+      resolveLatestWorkingLoadFromLogs(
+        name,
+        category,
+        exerciseLogs,
+        effectiveBoundaryMs,
+        undefined,
+        muscleMap,
+        explicitMetadata,
+      ).stepKg;
 
     e1rm[cleanName] = compactObject({
       e1rm: data.e1rm,
@@ -638,6 +711,7 @@ function mapInsightsDto(
     primaryGoal,
     priorPrescriptions,
     now,
+    activeMetadataMap,
   );
 
   return compactObject({
@@ -724,10 +798,18 @@ function mapPlannedExerciseDto(
   return compactObject({
     exerciseName,
     targetSets: clampOptionalInt(ex.targetSets, 1, 20) ?? 3,
-    targetReps: ex.targetReps?.slice(0, 40),
+    targetMetric: ex.targetMetric,
+    targetRepsMin: clampOptionalInt(ex.targetRepsMin, 1, 100),
+    targetRepsMax: clampOptionalInt(ex.targetRepsMax, 1, 100),
     targetDurationSeconds: clampOptionalInt(ex.targetDurationSeconds, 1, 14400),
     targetDistanceMeters: clampOptionalInt(ex.targetDistanceMeters, 1, 100000),
-    targetWeight: ex.targetWeight?.slice(0, 40),
+    loadType: ex.loadType,
+    targetWeightKg:
+      typeof ex.targetWeightKg === "number" &&
+      Number.isFinite(ex.targetWeightKg) &&
+      ex.targetWeightKg > 0
+        ? clampNumber(ex.targetWeightKg, 0, 2000)
+        : undefined,
     targetRpe,
     restSeconds: clampOptionalInt(ex.restSeconds, 0, 600),
     notes: ex.notes?.slice(0, 300),
@@ -737,6 +819,7 @@ function mapPlannedExerciseDto(
     secondaryMuscles: secondaryMuscles?.length ? secondaryMuscles : undefined,
     movementPattern: ex.movementPattern,
     equipmentType: ex.equipmentType,
+    isPairedDumbbell: ex.equipmentType === "dumbbell" && ex.isPairedDumbbell ? true : undefined,
     isUnilateral: ex.isUnilateral,
   });
 }
@@ -866,6 +949,11 @@ export function buildCoachActionRequestDto(
         findLatestPendingPlanProposal(options.previousMessages, options.activePlan?.createdAt))
       : null;
 
+  const activeMetadataMap = collectActiveInstanceMetadata(
+    phaseSnapshot.activeWorkout,
+    options.activePlan,
+  );
+
   return compactObject({
     action: "coach" as const,
     clientRequestId: options.clientRequestId,
@@ -892,6 +980,7 @@ export function buildCoachActionRequestDto(
       options.userProfile.fitnessGoal?.[0],
       priorPrescriptions,
       now,
+      activeMetadataMap,
     ),
     recentLogs: mapRecentLogsDto(options.exerciseLogs, now),
     trainingSummaries: mapTrainingSummariesDto(options.trainingSummaries),

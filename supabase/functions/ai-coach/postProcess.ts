@@ -3,11 +3,12 @@ import {
   computeDeloadLoadKg,
   computeDeloadTargetSets,
   computeFallbackDeloadLoadKg,
-  formatClampedTargetWeight,
+  type DeloadLoadType,
+  type DeloadStepMetadata,
+  type DeloadTargetMetric,
   hasExternalTargetWeight,
-  isPureCardioOrTimedExercise,
+  isCardioOrMobilityExercise,
   normalizeExerciseLookupKey,
-  parseNumericTargetWeightKg,
   resolveFallbackDeloadStepKg,
 } from "../_shared/deloadMath.ts";
 import {
@@ -30,66 +31,6 @@ import {
   withSessionOrdinals,
 } from "./schemas.ts";
 
-export function isDuration(reps?: string): boolean {
-  if (!reps) return false;
-  const lower = reps.toLowerCase();
-  return (
-    lower.includes("sec") ||
-    lower.includes("min") ||
-    lower.includes("hr") ||
-    lower.includes("time") ||
-    lower.includes("hold") ||
-    /^[\d\s.,-]+s$/.test(lower)
-  );
-}
-
-export function parseFirstRep(targetReps?: string): number | undefined {
-  if (!targetReps) return undefined;
-  const rangeMatch = targetReps.match(/(\d+)\s*-\s*(\d+)/);
-  if (rangeMatch?.[2]) return Number.parseInt(rangeMatch[2], 10);
-  const singleMatch = targetReps.match(/(\d+)/);
-  return singleMatch?.[1] ? Number.parseInt(singleMatch[1], 10) : undefined;
-}
-
-export function splitReps(reps?: string): { value: string; unit: string } {
-  if (!reps) return { value: "", unit: "" };
-  const match = reps.match(/^([\d\s.,-]+)(.*)$/);
-  if (match?.[1] && match[1].trim() !== "") {
-    return { value: match[1].trim(), unit: (match[2] ?? "").trim() };
-  }
-  return { value: reps, unit: "" };
-}
-
-export function upcastLegacyExercise<
-  T extends { targetReps?: string; targetDurationSeconds?: number; targetDistanceMeters?: number },
->(ex: T): T {
-  if (!ex.targetReps) return ex;
-  if (ex.targetDurationSeconds != null || ex.targetDistanceMeters != null) return ex;
-
-  const lower = ex.targetReps.toLowerCase().trim();
-  if (/m$/.test(lower) && !lower.includes("min") && !lower.includes("time")) {
-    const distance = parseFirstRep(ex.targetReps);
-    if (distance !== undefined && distance > 0) {
-      return { ...ex, targetDistanceMeters: distance, targetReps: undefined };
-    }
-  }
-
-  if (isDuration(ex.targetReps)) {
-    const parsed = parseFirstRep(ex.targetReps);
-    if (parsed !== undefined && parsed > 0) {
-      const unit = splitReps(ex.targetReps).unit.toLowerCase();
-      const durationSeconds = Math.round(
-        unit.includes("hr") ? parsed * 3600 : unit.includes("min") ? parsed * 60 : parsed,
-      );
-      if (durationSeconds > 0) {
-        return { ...ex, targetDurationSeconds: durationSeconds, targetReps: undefined };
-      }
-    }
-  }
-
-  return ex;
-}
-
 export type GuardrailOverride = BetaEvalGuardrailOverride;
 
 export interface PostProcessContext {
@@ -105,11 +46,6 @@ type ExerciseProgressionDto = NonNullable<
   CoachActionRequestDto["insights"]["e1rm"][string]["progression"]
 >;
 
-const SKEPTICAL_QUESTION_RE =
-  /\b(?:why|warum|wieso|weshalb|should i|sollte ich|isn'?t|ist das nicht|bist du sicher|are you sure)\b/i;
-const NEGATION_REJECT_RE = /\b(?:not|don't|dont|never|no|nicht|kein\w*)\b/i;
-const DELOAD_TERM_RE = /\bdeload\w*\b/i;
-const STANDALONE_NEGATION_RE = /^(?:no|nope|nah|nein|nö)\b/i;
 const AUTOMATED_PLAN_QUESTION = "Please generate a new 2-week mesocycle plan.";
 
 /** Extracts the human-written prompt text from raw or assembled prompt strings, or null for automated turns. */
@@ -144,16 +80,6 @@ export function hasExplicitUserQuestion(question?: string | null): boolean {
   return extractHumanUserQuestion(question) !== null;
 }
 
-/** Safety guard preventing accidental auto-activation of `startDeload: true` on negated or skeptical questions. */
-export function isNegatedOrSkepticalDeloadQuestion(question?: string | null): boolean {
-  const extracted = extractHumanUserQuestion(question);
-  if (!extracted) return false;
-  if (SKEPTICAL_QUESTION_RE.test(extracted) || STANDALONE_NEGATION_RE.test(extracted)) return true;
-  return extracted
-    .split(/[.!?;,\n]+/)
-    .some((clause) => DELOAD_TERM_RE.test(clause) && NEGATION_REJECT_RE.test(clause));
-}
-
 function isLikelyIsolationExercise(
   ex: { movementPattern?: ExerciseMovementPattern },
   progression?: ExerciseProgressionDto,
@@ -178,22 +104,18 @@ function resolveRestBounds(
   if (maxRep <= 5) return { minRest: 180, maxRest: 300 };
   if (maxRep <= 15)
     return isIsolation ? { minRest: 60, maxRest: 120 } : { minRest: 120, maxRest: 180 };
-  if (maxRep <= 20) return { minRest: 45, maxRest: 90 };
-  return { minRest: 15, maxRest: 45 };
+  if (maxRep <= 20)
+    return isIsolation ? { minRest: 60, maxRest: 120 } : { minRest: 90, maxRest: 150 };
+  return { minRest: 60, maxRest: 120 };
 }
 
 function clampRestSeconds(
-  targetReps: string | number | undefined,
+  maxRep: number | undefined,
   currentRestSeconds?: number | null,
   isIsolation = false,
   isInValidSuperset = false,
 ): number {
-  if (targetReps === undefined || targetReps === null) {
-    return currentRestSeconds ?? (isInValidSuperset ? 60 : 120);
-  }
-
-  const maxRep = Math.max(...(String(targetReps).match(/\d+/g) || []).map(Number), 0);
-  if (maxRep <= 0) {
+  if (maxRep === undefined || !Number.isFinite(maxRep) || maxRep <= 0) {
     return currentRestSeconds ?? (isInValidSuperset ? 60 : 120);
   }
 
@@ -204,11 +126,10 @@ function clampRestSeconds(
 
 interface PlannedWeightEntry {
   kg: number;
-  rawWeight?: string;
+  loadType?: DeloadLoadType;
 }
 
 interface NormalizeExerciseContext {
-  startingDeload: boolean;
   isDeloadTurn: boolean;
   isInPostDeloadReentry: boolean;
   progressionLookup: ReadonlyMap<string, ExerciseProgressionDto>;
@@ -221,59 +142,55 @@ interface NormalizeExerciseContext {
 }
 
 function isResistanceTargetExercise(ex: {
-  targetReps?: string;
-  targetDurationSeconds?: number;
-  targetDistanceMeters?: number;
-  targetWeight?: string;
+  movementPattern?: ExerciseMovementPattern;
+  loadType?: DeloadLoadType;
+  targetWeightKg?: number;
 }): boolean {
-  return (
-    !isPureCardioOrTimedExercise(ex) &&
-    (Boolean(ex.targetReps) || hasExternalTargetWeight(ex.targetWeight))
-  );
+  return !isCardioOrMobilityExercise(ex);
 }
 
 function resolveProgressionDeloadKg(
-  exerciseName: string,
+  metadata: DeloadStepMetadata,
   progression: ExerciseProgressionDto,
+  isWeightedBodyweight: boolean,
 ): number {
-  if (progression.action === "deload") return progression.prescribedWeightKg;
+  const opts = isWeightedBodyweight ? { bypassLightHold: true, allowZeroFloor: true } : undefined;
+  if (progression.action === "deload" && !isWeightedBodyweight) {
+    return progression.prescribedWeightKg;
+  }
   const stepKg =
-    progression.stepKg || resolveFallbackDeloadStepKg(exerciseName, progression.lastWeightKg);
-  return computeDeloadLoadKg(progression.lastWeightKg, stepKg);
+    progression.stepKg || resolveFallbackDeloadStepKg(metadata, progression.lastWeightKg);
+  return computeDeloadLoadKg(progression.lastWeightKg, stepKg, opts);
 }
 
 function resolveDeloadWeightTargets(
-  exerciseName: string,
+  metadata: DeloadStepMetadata,
   progression: ExerciseProgressionDto | undefined,
   plannedKg: number | undefined,
-  startingDeload: boolean,
-): { deloadTargetKg: number; baseWorkingKg: number } {
-  if (
-    progression &&
-    progression.lastWeightKg > 0 &&
-    (progression.action === "deload" || startingDeload)
-  ) {
+  isWeightedBodyweight = false,
+): { deloadTargetKg: number | null; baseWorkingKg: number } {
+  const opts = isWeightedBodyweight ? { bypassLightHold: true, allowZeroFloor: true } : undefined;
+  if (progression && progression.lastWeightKg > 0 && progression.action === "deload") {
     return {
-      deloadTargetKg: resolveProgressionDeloadKg(exerciseName, progression),
+      deloadTargetKg: resolveProgressionDeloadKg(metadata, progression, isWeightedBodyweight),
       baseWorkingKg: progression.lastWeightKg,
     };
   }
   if (!progression && plannedKg && plannedKg > 0) {
     return {
-      deloadTargetKg: computeFallbackDeloadLoadKg(exerciseName, plannedKg),
+      deloadTargetKg: computeFallbackDeloadLoadKg(metadata, plannedKg, opts),
       baseWorkingKg: plannedKg,
     };
   }
-  return { deloadTargetKg: 0, baseWorkingKg: 0 };
+  return { deloadTargetKg: null, baseWorkingKg: 0 };
 }
 
 function recordDeloadWeightAdjustment(
   exerciseName: string,
   originalKg: number,
   clampedKg: number,
-  rawWeight: string | undefined,
   ctx: NormalizeExerciseContext,
-): string {
+): number {
   ctx.overridesOut?.push({
     exerciseName,
     originalWeightKg: originalKg,
@@ -282,106 +199,113 @@ function recordDeloadWeightAdjustment(
     reasonCode: "active_deload",
   });
   if (ctx.deloadAdjustedRef) ctx.deloadAdjustedRef.adjusted = true;
-  return formatClampedTargetWeight(rawWeight, clampedKg);
+  return clampedKg;
 }
 
 function applyDeloadWeightPolicy(
   exerciseName: string,
-  targetWeight: string | undefined,
   parsedKg: number,
-  deloadTargetKg: number,
+  deloadTargetKg: number | null,
   baseWorkingKg: number,
   mode: PrescriptionMode,
   ctx: NormalizeExerciseContext,
-): string | undefined {
-  if (deloadTargetKg <= 0) return targetWeight;
+): number {
+  if (deloadTargetKg === null) return parsedKg;
 
   if (mode === "standard") {
     if (Math.abs(parsedKg - deloadTargetKg) > 0.01) {
-      return recordDeloadWeightAdjustment(
-        exerciseName,
-        parsedKg,
-        deloadTargetKg,
-        targetWeight,
-        ctx,
-      );
+      return recordDeloadWeightAdjustment(exerciseName, parsedKg, deloadTargetKg, ctx);
     }
-    return targetWeight;
+    return parsedKg;
   }
 
   if (mode === "pain_modified") {
     if (parsedKg > deloadTargetKg + 0.01) {
-      return recordDeloadWeightAdjustment(
-        exerciseName,
-        parsedKg,
-        deloadTargetKg,
-        targetWeight,
-        ctx,
-      );
+      return recordDeloadWeightAdjustment(exerciseName, parsedKg, deloadTargetKg, ctx);
     }
-    return targetWeight;
+    return parsedKg;
   }
 
   // user_override: allow custom sets/weight up to regular pre-deload / base-plan working load.
   if (baseWorkingKg > 0 && parsedKg > baseWorkingKg + 0.01) {
-    return recordDeloadWeightAdjustment(exerciseName, parsedKg, baseWorkingKg, targetWeight, ctx);
+    return recordDeloadWeightAdjustment(exerciseName, parsedKg, baseWorkingKg, ctx);
   }
-  return targetWeight;
+  return parsedKg;
 }
 
-function resolveClampedTargetWeight(
+function resolveClampedLoad(
   exerciseName: string,
-  targetWeight: string | undefined,
+  loadType: DeloadLoadType | undefined,
+  targetWeightKg: number | undefined,
+  metadata: DeloadStepMetadata,
   progression: ExerciseProgressionDto | undefined,
   mode: PrescriptionMode,
   ctx: NormalizeExerciseContext,
-): string | undefined {
-  if (!ctx.applyPrescriptionClamps) return targetWeight;
+): { loadType?: DeloadLoadType; targetWeightKg?: number } {
+  if (loadType === "bodyweight" || loadType === "none") {
+    return { loadType, targetWeightKg: undefined };
+  }
+  if (!ctx.applyPrescriptionClamps) {
+    return { loadType, targetWeightKg };
+  }
 
   const plannedEntry = ctx.plannedWeightLookup?.get(normalizeExerciseLookupKey(exerciseName));
+  const effectiveLoadType = loadType ?? plannedEntry?.loadType;
+  const isWeightedBw = effectiveLoadType === "weighted_bodyweight";
 
   if (ctx.isDeloadTurn) {
     const { deloadTargetKg, baseWorkingKg } = resolveDeloadWeightTargets(
-      exerciseName,
+      metadata,
       progression,
       plannedEntry?.kg,
-      ctx.startingDeload,
+      isWeightedBw,
     );
-    if (!targetWeight?.trim()) {
-      if (mode !== "standard" || deloadTargetKg <= 0) return targetWeight;
+    if (targetWeightKg == null || targetWeightKg <= 0) {
+      if (mode !== "standard" || deloadTargetKg === null) {
+        return { loadType: effectiveLoadType, targetWeightKg };
+      }
       if (ctx.deloadAdjustedRef) ctx.deloadAdjustedRef.adjusted = true;
-      return formatClampedTargetWeight(plannedEntry?.rawWeight, deloadTargetKg);
+      if (isWeightedBw && deloadTargetKg <= 0) {
+        return { loadType: "bodyweight", targetWeightKg: undefined };
+      }
+      return {
+        loadType: effectiveLoadType,
+        ...(deloadTargetKg > 0 ? { targetWeightKg: deloadTargetKg } : {}),
+      };
     }
-    const parsedKg = parseNumericTargetWeightKg(targetWeight);
-    if (parsedKg === null) return targetWeight;
-    return applyDeloadWeightPolicy(
+
+    const nextKg = applyDeloadWeightPolicy(
       exerciseName,
-      targetWeight,
-      parsedKg,
+      targetWeightKg,
       deloadTargetKg,
       baseWorkingKg,
       mode,
       ctx,
     );
+    if (isWeightedBw && nextKg <= 0) {
+      return { loadType: "bodyweight", targetWeightKg: undefined };
+    }
+    return { loadType: effectiveLoadType, targetWeightKg: nextKg };
   }
 
-  const parsedKg = parseNumericTargetWeightKg(targetWeight);
-  if (parsedKg === null || !progression) return targetWeight;
+  if (targetWeightKg == null || targetWeightKg <= 0 || !progression) {
+    return { loadType: effectiveLoadType, targetWeightKg };
+  }
 
   const allowIncreaseBeyondPrescribed =
     mode === "user_override" || (mode === "standard" && progression.allowWeightIncrease);
-  if (allowIncreaseBeyondPrescribed || parsedKg <= progression.prescribedWeightKg + 0.01) {
-    return targetWeight;
+  if (allowIncreaseBeyondPrescribed || targetWeightKg <= progression.prescribedWeightKg + 0.01) {
+    return { loadType: effectiveLoadType, targetWeightKg };
   }
 
   ctx.overridesOut?.push({
     exerciseName,
-    originalWeightKg: parsedKg,
+    originalWeightKg: targetWeightKg,
     clampedWeightKg: progression.prescribedWeightKg,
     action: progression.action,
     reasonCode: progression.reasonCode,
   });
-  return formatClampedTargetWeight(targetWeight, progression.prescribedWeightKg);
+  return { loadType: effectiveLoadType, targetWeightKg: progression.prescribedWeightKg };
 }
 
 function resolveClampedTargetSets(
@@ -451,10 +375,13 @@ function normalizeExerciseParameters<
   T extends {
     exerciseName: string;
     targetSets: number;
-    targetReps?: string;
+    targetMetric?: DeloadTargetMetric;
+    targetRepsMin?: number;
+    targetRepsMax?: number;
     targetDurationSeconds?: number;
     targetDistanceMeters?: number;
-    targetWeight?: string;
+    loadType?: DeloadLoadType;
+    targetWeightKg?: number;
     targetRpe?: number;
     restSeconds?: number;
     supersetId?: string;
@@ -463,9 +390,12 @@ function normalizeExerciseParameters<
     primaryMuscle?: string;
     secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
     movementPattern?: ExerciseMovementPattern;
+    equipmentType?: DeloadStepMetadata["equipmentType"];
+    isPairedDumbbell?: boolean;
+    isUnilateral?: boolean;
   },
 >(rawEx: T, ctx: NormalizeExerciseContext): T {
-  const ex = upcastLegacyExercise({ ...rawEx });
+  const ex = { ...rawEx };
   const lookupKey = normalizeExerciseLookupKey(ex.exerciseName);
   const progression = ctx.progressionLookup.get(lookupKey);
   const mode: PrescriptionMode = ex.prescriptionMode ?? "standard";
@@ -476,27 +406,33 @@ function normalizeExerciseParameters<
     delete ex.supersetId;
   }
 
-  const targetWeight = resolveClampedTargetWeight(
+  const nextLoad = resolveClampedLoad(
     ex.exerciseName,
-    ex.targetWeight,
+    ex.loadType,
+    ex.targetWeightKg,
+    {
+      equipmentType: ex.equipmentType,
+      movementPattern: ex.movementPattern,
+      isPairedDumbbell: ex.isPairedDumbbell,
+      isUnilateral: ex.isUnilateral,
+    },
     progression,
     mode,
     ctx,
   );
 
-  const isPureCardioOrTimed = isPureCardioOrTimedExercise({
+  const exWithLoad = {
     ...ex,
-    targetWeight,
-  });
-  const isResistanceExercise = isResistanceTargetExercise({
-    ...ex,
-    targetWeight,
-  });
+    ...(nextLoad.loadType !== undefined ? { loadType: nextLoad.loadType } : {}),
+    targetWeightKg: nextLoad.targetWeightKg,
+  };
+  const isCardioOrMobility = isCardioOrMobilityExercise(exWithLoad);
+  const isResistanceExercise = isResistanceTargetExercise(exWithLoad);
 
   const targetSets = resolveClampedTargetSets(
     ex.targetSets,
     lookupKey,
-    isPureCardioOrTimed,
+    isCardioOrMobility,
     mode,
     ctx,
   );
@@ -504,22 +440,46 @@ function normalizeExerciseParameters<
   const targetRpe = resolveTargetRpe(ex.targetRpe, isResistanceExercise, mode, ctx);
 
   let restSeconds = ex.restSeconds;
-  if (ex.targetReps && !ex.isMetabolicProtocol) {
-    restSeconds = clampRestSeconds(
-      ex.targetReps,
-      restSeconds,
-      isLikelyIsolationExercise(ex, progression),
-      isInValidSuperset,
-    );
+  if (!ex.isMetabolicProtocol) {
+    const repCeiling = ex.targetRepsMax ?? ex.targetRepsMin;
+    const isLoadedNonRep =
+      exWithLoad.loadType === "external" ||
+      exWithLoad.loadType === "weighted_bodyweight" ||
+      hasExternalTargetWeight(exWithLoad);
+    if (repCeiling != null && repCeiling > 0) {
+      restSeconds = clampRestSeconds(
+        repCeiling,
+        restSeconds,
+        isLikelyIsolationExercise(ex, progression),
+        isInValidSuperset,
+      );
+    } else if (isLoadedNonRep && !isCardioOrMobility) {
+      // Loaded carries and weighted isometric holds still require structured hypertrophy rest bounds.
+      restSeconds = clampRestSeconds(
+        10,
+        restSeconds,
+        isLikelyIsolationExercise(ex, progression),
+        isInValidSuperset,
+      );
+    } else if (
+      !isCardioOrMobility &&
+      (ex.targetMetric === "duration" ||
+        (ex.targetDurationSeconds != null && ex.targetDurationSeconds > 0))
+    ) {
+      // Unweighted isometric resistance holds (Plank, Side Plank, Wall Sit, Dead Hang) use isolation hypertrophy rest bounds.
+      restSeconds = clampRestSeconds(10, restSeconds, true, isInValidSuperset);
+    }
   }
 
+  const { targetWeightKg: _oldWeight, ...restEx } = ex;
   return {
-    ...ex,
+    ...restEx,
     targetSets,
-    ...(targetWeight !== undefined ? { targetWeight } : {}),
+    ...(nextLoad.loadType !== undefined ? { loadType: nextLoad.loadType } : {}),
+    ...(nextLoad.targetWeightKg !== undefined ? { targetWeightKg: nextLoad.targetWeightKg } : {}),
     targetRpe,
     restSeconds,
-  };
+  } as T;
 }
 
 export function normalizePlanSessions(sessions: PlannedSession[]): PlannedSession[] {
@@ -588,33 +548,37 @@ export function isStructuralReplacement(
 function restoreLeakedBaseWeight(
   ex: PlannedExercise,
   progression: ExerciseProgressionDto | undefined,
-  startingDeload: boolean,
   activePlannedKg: number | undefined,
-): string | undefined {
-  const parsedKg = parseNumericTargetWeightKg(ex.targetWeight);
-  if (parsedKg === null) return ex.targetWeight;
+): number | undefined {
+  if (ex.loadType === "bodyweight" || ex.loadType === "none") return undefined;
+  const parsedKg = ex.targetWeightKg;
+  if (parsedKg == null || parsedKg <= 0) return parsedKg;
 
   const { deloadTargetKg, baseWorkingKg } = resolveDeloadWeightTargets(
-    ex.exerciseName,
+    {
+      equipmentType: ex.equipmentType,
+      movementPattern: ex.movementPattern,
+      isPairedDumbbell: ex.isPairedDumbbell,
+      isUnilateral: ex.isUnilateral,
+    },
     progression,
     activePlannedKg,
-    startingDeload,
+    ex.loadType === "weighted_bodyweight",
   );
   if (
-    deloadTargetKg > 0 &&
+    deloadTargetKg !== null &&
     deloadTargetKg < baseWorkingKg - 0.01 &&
     Math.abs(parsedKg - deloadTargetKg) <= 0.51
   ) {
-    return formatClampedTargetWeight(ex.targetWeight, baseWorkingKg);
+    return baseWorkingKg;
   }
 
-  return ex.targetWeight;
+  return parsedKg;
 }
 
 function restoreBasePlanDeloadLeaks(
   ex: PlannedExercise,
   progression: ExerciseProgressionDto | undefined,
-  startingDeload: boolean,
   activePlanSetsLookup: ReadonlyMap<string, number>,
   activePlanWeightLookup: ReadonlyMap<string, PlannedWeightEntry>,
 ): PlannedExercise {
@@ -637,14 +601,13 @@ function restoreBasePlanDeloadLeaks(
     nextEx = { ...nextEx, targetSets: activePlannedSets };
   }
 
-  const restoredWeight = restoreLeakedBaseWeight(
+  const restoredWeightKg = restoreLeakedBaseWeight(
     nextEx,
     progression,
-    startingDeload,
     activePlanWeightLookup.get(key)?.kg,
   );
-  if (restoredWeight !== nextEx.targetWeight) {
-    nextEx = { ...nextEx, targetWeight: restoredWeight };
+  if (restoredWeightKg !== nextEx.targetWeightKg) {
+    nextEx = { ...nextEx, targetWeightKg: restoredWeightKg };
   }
 
   return nextEx;
@@ -689,9 +652,13 @@ function recordPlanLookups(
     for (const ex of session.exercises) {
       const key = normalizeExerciseLookupKey(ex.exerciseName);
       plannedSetsLookup.set(key, ex.targetSets);
-      const parsedKg = parseNumericTargetWeightKg(ex.targetWeight);
-      if (parsedKg != null && parsedKg > 0) {
-        plannedWeightLookup.set(key, { kg: parsedKg, rawWeight: ex.targetWeight });
+      if (
+        (ex.loadType === "external" || ex.loadType === "weighted_bodyweight" || !ex.loadType) &&
+        typeof ex.targetWeightKg === "number" &&
+        Number.isFinite(ex.targetWeightKg) &&
+        ex.targetWeightKg > 0
+      ) {
+        plannedWeightLookup.set(key, { kg: ex.targetWeightKg, loadType: ex.loadType });
       }
     }
   };
@@ -772,32 +739,23 @@ export function postProcessCoachingAdvice(
     delete cleaned.recommendedWorkout;
   }
 
-  let deloadStripReason:
-    | "active_deload"
-    | "unsolicited_start_deload"
-    | "negated_or_skeptical_deload"
-    | null = null;
+  const isInPostDeloadReentry = context?.isInPostDeloadReentry === true;
   if (deloadStatus === "active") {
-    deloadStripReason = "active_deload";
-  } else if (!hasExplicitUserQuestion(context?.question)) {
-    deloadStripReason = "unsolicited_start_deload";
-  } else if (isNegatedOrSkepticalDeloadQuestion(context?.question)) {
-    deloadStripReason = "negated_or_skeptical_deload";
-  }
-
-  if (deloadStripReason) {
-    if (cleaned.startDeload === true) {
+    if (cleaned.deloadProposal) {
       context?.overridesOut?.push({
         kind: "deload_strip",
-        reasonCode: deloadStripReason,
+        reasonCode: "active_deload",
       });
     }
-    delete cleaned.startDeload;
+    delete cleaned.deloadProposal;
+  } else if (
+    context?.mode === "planning" ||
+    (isInPostDeloadReentry && !hasExplicitUserQuestion(context?.question))
+  ) {
+    delete cleaned.deloadProposal;
   }
 
-  const startingDeload = cleaned.startDeload === true;
-  const isDeloadTurn = deloadStatus === "active" || startingDeload;
-  const isInPostDeloadReentry = context?.isInPostDeloadReentry === true;
+  const isDeloadTurn = deloadStatus === "active";
   let wasBackfilledFromPlan = false;
 
   if (cleaned.trainingPlan?.sessions) {
@@ -812,7 +770,6 @@ export function postProcessCoachingAdvice(
           ...session,
           exercises: session.exercises.map((ex) => {
             const normalized = normalizeExerciseParameters(ex, {
-              startingDeload: false,
               isDeloadTurn: false,
               isInPostDeloadReentry: false,
               progressionLookup,
@@ -826,7 +783,6 @@ export function postProcessCoachingAdvice(
             return restoreBasePlanDeloadLeaks(
               normalized,
               progression,
-              startingDeload,
               activePlanSetsLookup,
               activePlanWeightLookup,
             );
@@ -867,7 +823,6 @@ export function postProcessCoachingAdvice(
 
     cleaned.recommendedWorkout = workoutExercises.map((ex) =>
       normalizeExerciseParameters(ex, {
-        startingDeload,
         isDeloadTurn,
         isInPostDeloadReentry,
         progressionLookup,

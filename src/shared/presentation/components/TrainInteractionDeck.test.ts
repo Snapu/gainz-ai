@@ -6,8 +6,6 @@ describe("TrainInteractionDeck", () => {
   const defaultExercise = {
     exerciseName: "Bench Press",
     targetSets: 3,
-    targetReps: "8",
-    targetWeight: "80 kg",
     targetRpe: 8,
   };
 
@@ -311,7 +309,6 @@ describe("TrainInteractionDeck", () => {
     const timedExercise = {
       exerciseName: "Plank",
       targetSets: 3,
-      targetReps: "60s",
       targetDurationSeconds: 60,
     };
 
@@ -392,7 +389,6 @@ describe("TrainInteractionDeck", () => {
               currentExercise: {
                 exerciseName: "Plank",
                 targetSets: 3,
-                targetReps: "5s",
                 targetDurationSeconds: 5,
               },
               currentProgress: { done: 0, isCompleted: false },
@@ -789,7 +785,6 @@ describe("TrainInteractionDeck", () => {
               currentExercise: {
                 exerciseName: "Plank",
                 targetSets: 3,
-                targetReps: "60s",
                 targetDurationSeconds: 60,
               },
               currentProgress: { done: 0, isCompleted: false },

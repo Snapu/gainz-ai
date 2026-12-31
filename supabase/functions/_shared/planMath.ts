@@ -54,6 +54,196 @@ export const EQUIPMENT_STATIONS = [
 
 export type EquipmentStation = (typeof EQUIPMENT_STATIONS)[number];
 
+export const LOAD_TYPES = ["external", "bodyweight", "weighted_bodyweight", "none"] as const;
+
+export type LoadType = (typeof LOAD_TYPES)[number];
+
+export const TARGET_METRICS = ["reps", "duration", "distance"] as const;
+
+export type TargetMetric = (typeof TARGET_METRICS)[number];
+
+function cleanPositiveTargetInt(value: number | null | undefined, max: number): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const rounded = Math.round(value);
+  return rounded >= 1 && rounded <= max ? rounded : undefined;
+}
+
+/** True when an exercise holds a valid positive numeric value for its declared `targetMetric`. */
+export function hasValidTargetMetricValue(ex: {
+  targetMetric?: TargetMetric;
+  targetRepsMin?: number;
+  targetRepsMax?: number;
+  targetDurationSeconds?: number;
+  targetDistanceMeters?: number;
+}): boolean {
+  if (ex.targetMetric === "reps") {
+    return (
+      typeof ex.targetRepsMin === "number" &&
+      ex.targetRepsMin >= 1 &&
+      typeof ex.targetRepsMax === "number" &&
+      ex.targetRepsMax >= ex.targetRepsMin
+    );
+  }
+  if (ex.targetMetric === "duration") {
+    return typeof ex.targetDurationSeconds === "number" && ex.targetDurationSeconds >= 1;
+  }
+  if (ex.targetMetric === "distance") {
+    return typeof ex.targetDistanceMeters === "number" && ex.targetDistanceMeters >= 1;
+  }
+  return false;
+}
+
+/**
+ * Normalizes mutually exclusive target-metric fields:
+ * strips non-matching metric fields, backfills single-sided rep bounds and sorts ascending,
+ * and deterministically recovers `targetMetric` when the declared metric is unpopulated
+ * but exactly one other valid metric value exists.
+ */
+export function normalizeTargetMetricFields(input: {
+  targetMetric: TargetMetric;
+  targetRepsMin?: number | null;
+  targetRepsMax?: number | null;
+  targetDurationSeconds?: number | null;
+  targetDistanceMeters?: number | null;
+}): {
+  targetMetric: TargetMetric;
+  targetRepsMin?: number;
+  targetRepsMax?: number;
+  targetDurationSeconds?: number;
+  targetDistanceMeters?: number;
+} {
+  const rawMin = cleanPositiveTargetInt(input.targetRepsMin, 100);
+  const rawMax = cleanPositiveTargetInt(input.targetRepsMax, 100);
+  const hasReps = rawMin !== undefined || rawMax !== undefined;
+  const repsA = rawMin ?? rawMax;
+  const repsB = rawMax ?? rawMin;
+  const repsMin = repsA !== undefined && repsB !== undefined ? Math.min(repsA, repsB) : undefined;
+  const repsMax = repsA !== undefined && repsB !== undefined ? Math.max(repsA, repsB) : undefined;
+  const durationSec = cleanPositiveTargetInt(input.targetDurationSeconds, 14400);
+  const distanceM = cleanPositiveTargetInt(input.targetDistanceMeters, 100000);
+
+  const declared = input.targetMetric;
+  if (declared === "reps" && hasReps && repsMin !== undefined && repsMax !== undefined) {
+    return { targetMetric: "reps", targetRepsMin: repsMin, targetRepsMax: repsMax };
+  }
+  if (declared === "duration" && durationSec !== undefined) {
+    return { targetMetric: "duration", targetDurationSeconds: durationSec };
+  }
+  if (declared === "distance" && distanceM !== undefined) {
+    return { targetMetric: "distance", targetDistanceMeters: distanceM };
+  }
+
+  const populated: TargetMetric[] = [];
+  if (hasReps && repsMin !== undefined && repsMax !== undefined) populated.push("reps");
+  if (durationSec !== undefined) populated.push("duration");
+  if (distanceM !== undefined) populated.push("distance");
+
+  if (populated.length === 1) {
+    const recovered = populated[0];
+    if (recovered === "reps") {
+      return { targetMetric: "reps", targetRepsMin: repsMin, targetRepsMax: repsMax };
+    }
+    if (recovered === "duration") {
+      return { targetMetric: "duration", targetDurationSeconds: durationSec };
+    }
+    if (recovered === "distance") {
+      return { targetMetric: "distance", targetDistanceMeters: distanceM };
+    }
+  }
+
+  return { targetMetric: declared };
+}
+
+/**
+ * Shared loose-parse-then-normalize helper for structured exercise fields across Edge and client ACLs:
+ * normalizes `targetMetric` + mutually exclusive metric bounds, `loadType` + `targetWeightKg`
+ * (stripping weight on `bodyweight`/`none`, demoting `weighted_bodyweight` <= 0 kg to `bodyweight`),
+ * and `isPairedDumbbell` (retained strictly on `dumbbell` station when `true`).
+ */
+export function normalizeStructuredExerciseFields<
+  T extends {
+    equipmentType?: EquipmentStation;
+    isPairedDumbbell?: boolean | null;
+    loadType: LoadType;
+    targetWeightKg?: number | null;
+    targetMetric: TargetMetric;
+    targetRepsMin?: number | null;
+    targetRepsMax?: number | null;
+    targetDurationSeconds?: number | null;
+    targetDistanceMeters?: number | null;
+  },
+>(
+  ex: T,
+): Omit<
+  T,
+  | "isPairedDumbbell"
+  | "targetWeightKg"
+  | "loadType"
+  | "targetMetric"
+  | "targetRepsMin"
+  | "targetRepsMax"
+  | "targetDurationSeconds"
+  | "targetDistanceMeters"
+> & {
+  targetMetric: TargetMetric;
+  targetRepsMin?: number;
+  targetRepsMax?: number;
+  targetDurationSeconds?: number;
+  targetDistanceMeters?: number;
+  loadType: LoadType;
+  targetWeightKg?: number;
+  isPairedDumbbell?: boolean;
+} {
+  const {
+    isPairedDumbbell,
+    targetWeightKg,
+    loadType,
+    targetMetric,
+    targetRepsMin,
+    targetRepsMax,
+    targetDurationSeconds,
+    targetDistanceMeters,
+    ...rest
+  } = ex;
+  const normalizedTarget = normalizeTargetMetricFields({
+    targetMetric,
+    targetRepsMin,
+    targetRepsMax,
+    targetDurationSeconds,
+    targetDistanceMeters,
+  });
+
+  const cleanKg =
+    typeof targetWeightKg === "number" && Number.isFinite(targetWeightKg) && targetWeightKg > 0
+      ? Math.round(targetWeightKg * 100) / 100
+      : undefined;
+
+  let normalizedLoadType: LoadType = loadType;
+  let normalizedWeightKg: number | undefined;
+  if (loadType === "bodyweight" || loadType === "none") {
+    normalizedWeightKg = undefined;
+  } else if (loadType === "weighted_bodyweight") {
+    if (cleanKg === undefined) {
+      normalizedLoadType = "bodyweight";
+      normalizedWeightKg = undefined;
+    } else {
+      normalizedWeightKg = cleanKg;
+    }
+  } else {
+    normalizedWeightKg = cleanKg;
+  }
+
+  return {
+    ...rest,
+    ...normalizedTarget,
+    loadType: normalizedLoadType,
+    ...(normalizedWeightKg !== undefined ? { targetWeightKg: normalizedWeightKg } : {}),
+    ...(ex.equipmentType === "dumbbell" && isPairedDumbbell === true
+      ? { isPairedDumbbell: true }
+      : {}),
+  };
+}
+
 export const SESSION_FOCUS_TYPES = ["upper", "lower", "full_body", "cardio_mobility"] as const;
 
 export type SessionFocusType = (typeof SESSION_FOCUS_TYPES)[number];
@@ -89,10 +279,13 @@ export const PLAN_VOLUME_BASELINES: Record<PlanMathMuscleGroup, PlanVolumeBaseli
 export interface PlanMathExercise {
   exerciseName: string;
   targetSets: number;
-  targetReps?: string;
+  targetMetric?: TargetMetric;
+  targetRepsMin?: number;
+  targetRepsMax?: number;
   targetDurationSeconds?: number;
   targetDistanceMeters?: number;
-  targetWeight?: string;
+  loadType?: LoadType;
+  targetWeightKg?: number;
   restSeconds?: number;
   supersetId?: string;
   isMetabolicProtocol?: boolean;
@@ -100,6 +293,7 @@ export interface PlanMathExercise {
   secondaryMuscles?: Array<{ muscleGroup: string; contribution?: number }>;
   movementPattern?: ExerciseMovementPattern;
   equipmentType?: EquipmentStation;
+  isPairedDumbbell?: boolean;
   isUnilateral?: boolean;
 }
 
@@ -165,13 +359,16 @@ export function splitCanonicalMusclePriorities(priorities?: PlanMathMusclePriori
   return { focus, maintain };
 }
 
-/** Language-independent check for a positive numeric external load (e.g. "60kg", "22.5 lb"). */
-export function hasNumericExternalWeight(targetWeight?: string): boolean {
-  if (!targetWeight) return false;
-  const match = targetWeight.match(/(\d+(?:[.,]\d+)?)/);
-  if (!match?.[1]) return false;
-  const value = Number.parseFloat(match[1].replace(",", "."));
-  return Number.isFinite(value) && value > 0;
+/** Language-independent check for a positive numeric external or added bodyweight load. */
+export function hasNumericExternalWeight(
+  ex: Pick<PlanMathExercise, "loadType" | "targetWeightKg">,
+): boolean {
+  return (
+    (ex.loadType === "external" || ex.loadType === "weighted_bodyweight") &&
+    typeof ex.targetWeightKg === "number" &&
+    Number.isFinite(ex.targetWeightKg) &&
+    ex.targetWeightKg > 0
+  );
 }
 
 export function isIsolationExercise(ex: Pick<PlanMathExercise, "movementPattern">): boolean {
@@ -189,6 +386,9 @@ export function isCompoundExercise(ex: Pick<PlanMathExercise, "movementPattern">
 export function isHeavyAxialCompound(
   ex: Pick<PlanMathExercise, "movementPattern" | "equipmentType">,
 ): boolean {
+  if (ex.equipmentType === "machine" || ex.equipmentType === "bodyweight") {
+    return false;
+  }
   if (ex.movementPattern === "compound_squat" || ex.movementPattern === "compound_hinge") {
     return true;
   }
@@ -199,62 +399,40 @@ export function isUnilateralExercise(ex: Pick<PlanMathExercise, "isUnilateral">)
   return ex.isUnilateral === true;
 }
 
-/** Language-independent SI/clock duration syntax parser ("45s", "1 min", "30 sec", "1 hr"). */
-function parseDurationFromRepsString(targetReps?: string): number | null {
-  if (!targetReps) return null;
-  const lower = targetReps.toLowerCase().trim();
-  if (
-    !lower.includes("sec") &&
-    !lower.includes("min") &&
-    !lower.includes("hr") &&
-    !/^[\d\s.,-]+s$/.test(lower)
-  ) {
-    return null;
+export function isStaticStretchExercise(ex: Pick<PlanMathExercise, "movementPattern">): boolean {
+  return ex.movementPattern === "mobility_stretch";
+}
+
+/**
+ * True strictly for unloaded conditioning (`cardio`) or mobility (`mobility_stretch`) work.
+ * Decouples modality (`movementPattern`) from measurement unit (`targetMetric`), so unweighted
+ * isometric holds (`core`/`isolation` with `targetMetric: "duration"`) count as resistance work.
+ */
+export function isCardioOrMobilityExercise(
+  ex: Pick<PlanMathExercise, "movementPattern" | "loadType" | "targetWeightKg">,
+): boolean {
+  if (ex.movementPattern !== "cardio" && ex.movementPattern !== "mobility_stretch") {
+    return false;
   }
-  const match = lower.match(/(\d+(?:[.,]\d+)?)/);
-  if (!match?.[1]) return null;
-  const value = Number.parseFloat(match[1].replace(",", "."));
-  if (!Number.isFinite(value) || value <= 0) return null;
-  if (lower.includes("hr")) return Math.round(value * 3600);
-  if (lower.includes("min")) return Math.round(value * 60);
-  return Math.round(value);
-}
-
-export function isStaticStretchExercise(ex: PlanMathExercise): boolean {
-  if (ex.movementPattern === "mobility_stretch") return true;
-  if (ex.movementPattern === "core" || ex.movementPattern === "cardio") return false;
-  const duration = ex.targetDurationSeconds ?? parseDurationFromRepsString(ex.targetReps);
-  return duration != null && duration >= 30 && !hasNumericExternalWeight(ex.targetWeight);
-}
-
-export function isPureTimedOrDistanceExercise(ex: PlanMathExercise): boolean {
-  if (ex.movementPattern === "cardio" || ex.movementPattern === "mobility_stretch") {
-    return true;
+  if (ex.loadType === "external" || ex.loadType === "weighted_bodyweight") {
+    return false;
   }
-  const parsedDuration = ex.targetDurationSeconds ?? parseDurationFromRepsString(ex.targetReps);
-  const hasCountableReps = Boolean(ex.targetReps && parsedDuration === null);
-  return (
-    (parsedDuration !== null || ex.targetDistanceMeters != null) &&
-    !hasCountableReps &&
-    !hasNumericExternalWeight(ex.targetWeight)
-  );
-}
-
-function parseMaxRepFromTarget(targetReps?: string): number {
-  if (!targetReps) return 10;
-  const nums = (targetReps.match(/\d+/g) ?? []).map(Number).filter(Number.isFinite);
-  return nums.length > 0 ? Math.max(...nums) : 10;
+  return true;
 }
 
 function estimateSingleSetExecSeconds(ex: PlanMathExercise): number {
-  const duration = ex.targetDurationSeconds ?? parseDurationFromRepsString(ex.targetReps);
-  if (duration !== null && duration > 0) {
-    return isUnilateralExercise(ex) ? Math.round(duration * 2 + 10) : duration;
+  if (ex.targetDurationSeconds != null && ex.targetDurationSeconds > 0) {
+    return isUnilateralExercise(ex)
+      ? Math.round(ex.targetDurationSeconds * 2 + 10)
+      : ex.targetDurationSeconds;
   }
   if (ex.targetDistanceMeters != null && ex.targetDistanceMeters > 0) {
+    if (hasNumericExternalWeight(ex)) {
+      return Math.max(15, Math.min(120, Math.round(ex.targetDistanceMeters * 0.8)));
+    }
     return Math.max(30, Math.round(ex.targetDistanceMeters * 0.33));
   }
-  const maxRep = parseMaxRepFromTarget(ex.targetReps);
+  const maxRep = ex.targetRepsMax ?? ex.targetRepsMin ?? 10;
   const baseExec = maxRep <= 5 ? 35 : maxRep <= 12 ? 40 : 45;
   // Unilateral multiplier (~1.9x) applies strictly to execution time + side-switch, never restSeconds.
   return isUnilateralExercise(ex) ? Math.round(baseExec * 1.9) : baseExec;
@@ -264,9 +442,9 @@ function resolveDefaultRestSeconds(ex: PlanMathExercise, inSuperset: boolean): n
   if (typeof ex.restSeconds === "number" && Number.isFinite(ex.restSeconds)) {
     return Math.max(0, ex.restSeconds);
   }
-  if (isPureTimedOrDistanceExercise(ex)) return 45;
+  if (isCardioOrMobilityExercise(ex)) return 45;
   const isShortRest = usesShortHypertrophyRest(ex);
-  const maxRep = parseMaxRepFromTarget(ex.targetReps);
+  const maxRep = ex.targetRepsMax ?? ex.targetRepsMin ?? 10;
   if (inSuperset) {
     if (isShortRest) return 45;
     return maxRep <= 5 ? 75 : 60;
@@ -304,7 +482,7 @@ export function estimateSessionDurationMinutes(
   const exercises = session.exercises;
   if (exercises.length === 0) return 0;
 
-  const hasResistance = exercises.some((ex) => !isPureTimedOrDistanceExercise(ex));
+  const hasResistance = exercises.some((ex) => !isCardioOrMobilityExercise(ex));
   const hasHeavyAxialLower = exercises.some((ex) => isHeavyAxialCompound(ex));
 
   let warmupMinutes = 2;
@@ -406,7 +584,7 @@ export function computePlannedWeeklyMuscleSets(
 
   for (const session of targetSessions) {
     for (const ex of session.exercises) {
-      if (isPureTimedOrDistanceExercise(ex) || isStaticStretchExercise(ex)) continue;
+      if (isCardioOrMobilityExercise(ex) || isStaticStretchExercise(ex)) continue;
       const sets = Math.max(0, ex.targetSets);
       if (sets <= 0) continue;
 

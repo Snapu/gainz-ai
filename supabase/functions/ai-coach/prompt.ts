@@ -1,11 +1,10 @@
 import {
+  computeDeloadLoadKg,
   computeDeloadTargetSets,
   computeFallbackDeloadLoadKg,
-  EXACT_BODYWEIGHT_TARGET_RE,
-  formatClampedTargetWeight,
-  isPureCardioOrTimedExercise,
+  isCardioOrMobilityExercise,
   normalizeExerciseLookupKey,
-  parseNumericTargetWeightKg,
+  resolveFallbackDeloadStepKg,
 } from "../_shared/deloadMath.ts";
 import {
   computePlannedWeeklyMuscleSets,
@@ -24,7 +23,7 @@ import {
   withSessionOrdinals,
 } from "./schemas.ts";
 
-export const COACH_PROMPT_VERSION = "2026-12-plan-first-v7";
+export const COACH_PROMPT_VERSION = "2026-12-structured-v8";
 
 const INITIAL_LOG_WINDOW_DAYS = 14;
 const EXTENDED_LOG_WINDOW_DAYS = 28;
@@ -66,7 +65,7 @@ When constraints clash, strictly follow this priority order:
 
 - '# workload' section:
   acwr: If >1.5 AND fatigue.risk >= 3, consider reducing volume. Otherwise, >1.3 is healthy during progressive overload.
-  fatigue: 'deload: true' (reactive fatigue) or 'proactiveDue: true' (prolonged training block via 'activeWeeks'). When either is true and 'deload.status !== active', advise taking a deload in 'coachMessage' and include a first-person 'suggestedFollowUps' chip to start a deload week (in the user's locale). NEVER set 'startDeload=true' unless the athlete explicitly requests or confirms starting a deload in '# question'.
+  fatigue: 'deload: true' (reactive fatigue) or 'proactiveDue: true' (prolonged training block via 'activeWeeks'). When either is true and 'deload.status !== active' (and not in 'deload.reentry=true'), advise taking a deload in 'coachMessage' and emit 'deloadProposal' with a concise 1-sentence localized 'reason' so the athlete can confirm with 1 tap. Also emit 'deloadProposal' (and OMIT 'recommendedWorkout') whenever the athlete explicitly asks to start a deload week in '# question' while 'deload.status !== active'. Restrict 'deloadProposal' to systemic fatigue, overreaching, prolonged blocks, or explicit recovery requests — NEVER use 'deloadProposal' for acute systemic illness (recommend complete rest with 'recommendedWorkout: []') or localized joint injuries (use 'prescriptionMode: "pain_modified"' substitutions instead). On automated daily turns under fatigue, you may emit BOTH a normal 'recommendedWorkout' and 'deloadProposal'. Avoid emitting 'deloadProposal' during 'deload.reentry=true' unless explicitly requested by the athlete.
   deload.status='active': Apply standard deload protocol: reduce working sets deterministically from '# program' (1–2 planned → 1 set, 3–4 planned → 2 sets, 5+ planned → ~55% rounded, min 2; keep pure timed/distance mobility or cardio without external load unchanged). When '[NEXT_SESSION]' includes 'DELOAD_TARGET:', copy those exact system-computed sets, load, and @RPE6.5 into 'recommendedWorkout' with prescriptionMode='standard'. OBEY 'NEXT:DELOAD@Xkg' in '# exercises' verbatim — it ALREADY includes the ~10% load reduction from pre-deload working weights (NEVER reduce another 10% on top of 'NEXT:DELOAD' or '[deload]' logs). For exercises without 'NEXT:DELOAD', reduce load by ~10% quantized (or hold load steady on light isolations where minimum step >15%). Stop 1–2 reps shy of normal targets to hit RPE 6.0–6.5. Set prescriptionMode='pain_modified' ONLY when the athlete reports acute joint/tendon pain or asks to go lighter/fewer sets for comfort; set prescriptionMode='user_override' ONLY when the athlete explicitly requests custom sets or weight. Even when deload.status='active', any generated or updated 'trainingPlan' MUST store normal non-deloaded base working targets (full sets, normal loads, RPE 8.0–9.0) — apply deload reductions ONLY to 'recommendedWorkout'. If 'targetReached: true' (Day 7+ awaiting athlete confirmation), keep prescribing deload targets and remind the athlete they can tap Complete Deload whenever ready.
   deload.reentry=true (Week 1 post-deload, daysSinceEnd <= 7): Ramp effort smoothly at RPE 7.0–7.5 (allowWeightIncrease: false), using ~95–100% of pre-deload loads on familiar exercises (90–95% on newly swapped variants), and optionally mention starting a fresh mesocycle if readiness/goals fit.
   Detraining Re-acclimation (restDays >= 14 in '# session' AND deload.status !== 'active'): THIS DIRECTIVE OVERRIDES 'NEXT:' — ignore 'NEXT:INCREASE_LOAD', step working loads back by -5% for 14–27 rest days or -10% for >= 28 rest days, cap target effort at RPE 7.0–7.5, reduce initial working volume by ~30–40% to safely re-establish the Repeated Bout Effect, and briefly mention the option to restart Week 1.
@@ -106,14 +105,19 @@ When constraints clash, strictly follow this priority order:
 
 4. STRICT OUTPUT RULES:
 - Match the user's locale ('locale' in '# session') for ALL user-facing text fields: 'coachMessage' (2-3 short, punchy paragraphs), 'scratchpad', 'suggestedFollowUps' ('label' & 'prompt'), 'sessionLabel', 'focusDescription', and exercise 'notes'.
-- NEVER leak internal schema or JSON identifiers ('supersetId', 'targetSets', 'JSON', 'recommendedWorkout', 'trainingPlan', 'prescriptionMode', 'isMetabolicProtocol') in 'coachMessage' or 'scratchpad'. Use natural athletic coaching terms (e.g., "Superset A", "working sets", "2-week plan").
+- Session Labels: Keep 'sessionLabel' clean and WITHOUT any week prefix (e.g., 'Unit A — Push Focus', NEVER 'Week 1 — Unit A' or 'Woche 1 — Einheit 1'); the UI renders 'weekNumber' separately.
+- NEVER leak internal schema or JSON identifiers ('supersetId', 'targetSets', 'targetMetric', 'loadType', 'JSON', 'recommendedWorkout', 'trainingPlan', 'prescriptionMode', 'isMetabolicProtocol') in 'coachMessage' or 'scratchpad'. Use natural athletic coaching terms (e.g., "Superset A", "working sets", "2-week plan").
 - MANDATORY CONSTRAINTS: Follow '# goals' explicitly.
 - Two-Tier Exercise Naming & Selection:
   1. Logged exercises: For any exercise already present in '# exercises' or '# logs', reuse its EXACT 'exerciseName' (never rename or invent redundant variants of logged movements).
   2. Cold-start, missing muscle groups, 'SWAP', or cardio/mobility: When '# exercises' is absent, lacks exercises for a muscle group or movement pattern required by the split, an exercise is flagged 'SWAP', or cardio/mobility is needed, introduce standard, canonical, unembellished gym exercises (e.g., Barbell Squat, Romanian Deadlift, Cable Lateral Raise, Standing Calf Raise) that are strictly performable with the athlete's listed 'equipment' (plus bodyweight) and appropriate for 'fitnessLevel'. NEVER prescribe equipment the athlete does not have.
-- Target Weights: Do NOT give ranges for targetWeight; output a single exact number (e.g. '82.5kg') or 'Bodyweight'. For dumbbell exercises, ALWAYS output the TOTAL combined weight (e.g., for two 20kg dumbbells, output '40kg'). For exercises with NO prior load history in '# exercises' or '# logs', do NOT invent arbitrary numeric weights — omit 'targetWeight' (or output 'Bodyweight' for bodyweight movements) and add a brief load-selection cue in 'notes' (e.g. picking a weight matching the target reps at the prescribed RPE).
-- Explicit Types: For time-based holds (e.g., Planks), output 'targetDurationSeconds' and OMIT 'targetReps'. For distance cardio (e.g., Running), output 'targetDistanceMeters' and OMIT 'targetReps'. Use 'targetReps' strictly for countable movements (e.g., '8-12').
-- Prescribe 'targetRpe' (number between 6.0 and 10.0, e.g. 8.0, 8.5, 9.0) for every lifting/resistance exercise in 'recommendedWorkout' and 'trainingPlan'. Standard working sets are 8.0–9.0 (1–2 RIR), heavy strength is 8.5–9.5, deload is 6.0–6.5. Omit only for pure cardio or mobility.
+- Structured Loads ('loadType' + 'targetWeightKg'): Output a single numeric 'targetWeightKg' (never ranges). For paired dumbbell exercises ('isPairedDumbbell: true'), ALWAYS output the TOTAL combined weight of both dumbbells (e.g., 40 for two 20kg dumbbells). Classify unweighted isometric resistance holds (Plank, Side Plank, Wall Sit, L-Sit, Dead Hang) as 'loadType: "bodyweight"' (omit 'targetWeightKg'). Classify unloaded stretches, mobility drills, and unweighted ergometer cardio (Rowing, Running) as 'loadType: "none"' (omit 'targetWeightKg'). NEVER prescribe counterweight-assisted machines (e.g., Assisted Pull-Up/Dip) as 'loadType: "external"' with positive counterweight kg — use 'loadType: "bodyweight"' and note the assistance cue in 'notes'. For brand-new external exercises with NO prior load history in '# exercises' or '# logs', do NOT invent arbitrary weights — set 'loadType: "external"', omit 'targetWeightKg', and add a brief load-selection cue in 'notes'.
+- Explicit Target Metrics ('targetMetric'): ALWAYS set 'targetMetric' to 'reps', 'duration', or 'distance' and populate ONLY its matching integer field(s):
+  - 'reps': populate BOTH 'targetRepsMin' and 'targetRepsMax' (equal integers for fixed targets, e.g. 5 & 5; ascending bounds for ranges, e.g. 8 & 12). Omit duration/distance.
+  - 'duration': populate 'targetDurationSeconds' (e.g. 45, 60) for isometric holds (Planks, Wall Sits, L-Sits, Dead Hangs), stretches, and timed conditioning. Omit reps/distance.
+  - 'distance': populate 'targetDistanceMeters' (e.g. 40, 500, 1000) for carries, rowing, and running. Omit reps/duration.
+  - Unweighted isometric resistance holds (Plank, Side Plank, Wall Sit, L-Sit, Dead Hang) use 'movementPattern: "core"' (or '"isolation"'), 'loadType: "bodyweight"', 'targetMetric: "duration"', 'targetDurationSeconds', and 'targetRpe'.
+- Prescribe 'targetRpe' (number between 6.0 and 10.0, e.g. 8.0, 8.5, 9.0) for every lifting/resistance exercise (including unweighted isometric holds) in 'recommendedWorkout' and 'trainingPlan'. Standard working sets are 8.0–9.0 (1–2 RIR), heavy strength is 8.5–9.5, deload is 6.0–6.5. Omit only for unloaded cardio or mobility ('cardio' / 'mobility_stretch').
 - SUGGESTED FOLLOW-UP PROMPTS ('suggestedFollowUps'):
   - Output 2-4 context-aware follow-up questions tailored directly to the advice, prescribed exercises, weights, or fatigue metrics discussed.
   - Phrased strictly from the user's first-person perspective ('Can I...', 'Swap X for Y', 'I only have 30 mins...'). NEVER use coach-to-user phrasing ('Would you like to...').
@@ -488,9 +492,14 @@ function formatProgressionParts(prog: ExerciseProgressionDto): string[] {
   if (prog.adherence.status !== "no_prior_target") {
     const wasWeight =
       prog.adherence.prescribedWeightKg != null ? `@${prog.adherence.prescribedWeightKg}kg` : "";
-    const wasReps = prog.adherence.prescribedReps
-      ? sanitizePromptText(prog.adherence.prescribedReps)
-      : "";
+    const minReps = prog.adherence.prescribedRepsMin ?? prog.adherence.prescribedRepsMax;
+    const maxReps = prog.adherence.prescribedRepsMax ?? prog.adherence.prescribedRepsMin;
+    const wasReps =
+      minReps != null && maxReps != null
+        ? minReps === maxReps
+          ? `${minReps}`
+          : `${minReps}-${maxReps}`
+        : "";
     if (wasReps || wasWeight) {
       parts.push(`was:${wasReps}${wasWeight}`);
     }
@@ -500,7 +509,11 @@ function formatProgressionParts(prog: ExerciseProgressionDto): string[] {
     prog.lastReps.length > 0
       ? `(${prog.targetRepMin}-${prog.targetRepMax},RPE${prog.targetRpe})`
       : `(RPE${prog.targetRpe})`;
-  parts.push(`NEXT:${prog.action.toUpperCase()}@${prog.prescribedWeightKg}kg${targetDetail}`);
+  const nextLoadToken =
+    prog.action === "deload" && prog.prescribedWeightKg <= 0
+      ? "BW"
+      : `${prog.prescribedWeightKg}kg`;
+  parts.push(`NEXT:${prog.action.toUpperCase()}@${nextLoadToken}${targetDetail}`);
   return parts;
 }
 
@@ -576,31 +589,62 @@ function formatExercises(
 function formatExerciseRepsOrDuration(ex: PlannedExercise): string {
   if (ex.targetDistanceMeters != null) return `${ex.targetDistanceMeters}m`;
   if (ex.targetDurationSeconds != null) return `${ex.targetDurationSeconds}s`;
-  return ex.targetReps ? sanitizePromptText(ex.targetReps) : "";
+  const minReps = ex.targetRepsMin ?? ex.targetRepsMax;
+  const maxReps = ex.targetRepsMax ?? ex.targetRepsMin;
+  if (minReps != null && maxReps != null) {
+    return minReps === maxReps ? `${minReps}` : `${minReps}-${maxReps}`;
+  }
+  return "";
+}
+
+function formatPromptExerciseLoad(
+  ex: Pick<PlannedExercise, "loadType" | "targetWeightKg">,
+): string {
+  if (ex.loadType === "none") return "";
+  if (ex.loadType === "bodyweight") return "@BW";
+  if (ex.loadType === "weighted_bodyweight") {
+    return ex.targetWeightKg && ex.targetWeightKg > 0 ? `@BW+${ex.targetWeightKg}kg` : "@BW";
+  }
+  return ex.targetWeightKg && ex.targetWeightKg > 0 ? `@${ex.targetWeightKg}kg` : "";
 }
 
 function formatPlanDeloadTargetSuffix(
   ex: PlannedExercise,
   progressionLookup: ReadonlyMap<string, ExerciseProgressionDto>,
 ): string {
-  if (isPureCardioOrTimedExercise(ex)) return "";
+  if (isCardioOrMobilityExercise(ex)) return "";
 
-  const safeWeight = ex.targetWeight ? sanitizePromptText(ex.targetWeight).trim() : "";
-  const isExactBw = EXACT_BODYWEIGHT_TARGET_RE.test(safeWeight);
   const deloadSets = computeDeloadTargetSets(ex.targetSets);
   const repsStr = formatExerciseRepsOrDuration(ex);
-
   const prog = progressionLookup.get(normalizeExerciseLookupKey(ex.exerciseName));
+
   let weightPart = "";
-  if (prog?.action === "deload" && prog.prescribedWeightKg > 0 && !isExactBw) {
-    weightPart = ` @${formatClampedTargetWeight(safeWeight, prog.prescribedWeightKg)}`;
-  } else if (isExactBw) {
-    weightPart = ` @${safeWeight}`;
-  } else {
-    const parsedPlanKg = parseNumericTargetWeightKg(safeWeight);
-    if (parsedPlanKg != null && parsedPlanKg > 0) {
-      const fallbackDeloadKg = computeFallbackDeloadLoadKg(ex.exerciseName, parsedPlanKg);
-      weightPart = ` @${formatClampedTargetWeight(safeWeight, fallbackDeloadKg)}`;
+  if (ex.loadType === "bodyweight") {
+    weightPart = " @BW";
+  } else if (ex.loadType !== "none") {
+    const isWeightedBw = ex.loadType === "weighted_bodyweight";
+    const opts = isWeightedBw ? { bypassLightHold: true, allowZeroFloor: true } : undefined;
+    const stepMeta = {
+      equipmentType: ex.equipmentType,
+      movementPattern: ex.movementPattern,
+      isPairedDumbbell: ex.isPairedDumbbell,
+      isUnilateral: ex.isUnilateral,
+    };
+    if (prog?.action === "deload" && prog.lastWeightKg > 0) {
+      if (isWeightedBw) {
+        const stepKg = prog.stepKg || resolveFallbackDeloadStepKg(stepMeta, prog.lastWeightKg);
+        const deloadKg = computeDeloadLoadKg(prog.lastWeightKg, stepKg, opts);
+        weightPart = deloadKg > 0 ? ` @BW+${deloadKg}kg` : " @BW";
+      } else if (prog.prescribedWeightKg > 0) {
+        weightPart = ` @${prog.prescribedWeightKg}kg`;
+      }
+    } else if (ex.targetWeightKg && ex.targetWeightKg > 0) {
+      const fallbackDeloadKg = computeFallbackDeloadLoadKg(stepMeta, ex.targetWeightKg, opts);
+      if (isWeightedBw) {
+        weightPart = fallbackDeloadKg > 0 ? ` @BW+${fallbackDeloadKg}kg` : " @BW";
+      } else {
+        weightPart = ` @${fallbackDeloadKg}kg`;
+      }
     }
   }
 
@@ -614,7 +658,8 @@ function formatPlanExercise(
   const repsStr = formatExerciseRepsOrDuration(ex);
 
   const parts = [`${ex.targetSets}×${repsStr}`];
-  if (ex.targetWeight) parts.push(`@${sanitizePromptText(ex.targetWeight)}`);
+  const loadToken = formatPromptExerciseLoad(ex);
+  if (loadToken) parts.push(loadToken);
   if (ex.targetRpe) parts.push(`@RPE${ex.targetRpe}`);
   if (ex.restSeconds) parts.push(`${ex.restSeconds}s`);
   if (ex.supersetId) parts.push(`[SS:${sanitizePromptText(ex.supersetId)}]`);
@@ -706,17 +751,14 @@ function formatPendingProposalForPrompt(
   return lines.join("\n");
 }
 
-const PRIOR_PLAN_TEXT_FIELDS = [
-  "targetReps",
-  "targetWeight",
-  "notes",
-  "supersetId",
-  "primaryMuscle",
-] as const;
+const PRIOR_PLAN_TEXT_FIELDS = ["notes", "supersetId", "primaryMuscle"] as const;
 
 const PRIOR_PLAN_NUMBER_FIELDS = [
+  "targetRepsMin",
+  "targetRepsMax",
   "targetDurationSeconds",
   "targetDistanceMeters",
+  "targetWeightKg",
   "targetRpe",
   "restSeconds",
 ] as const;
@@ -760,6 +802,21 @@ function sanitizePriorPlanExercise(raw: unknown): PlannedExercise | null {
   for (const field of PRIOR_PLAN_NUMBER_FIELDS) {
     const val = raw[field];
     if (typeof val === "number" && Number.isFinite(val)) sanitized[field] = val;
+  }
+  if (
+    raw.targetMetric === "reps" ||
+    raw.targetMetric === "duration" ||
+    raw.targetMetric === "distance"
+  ) {
+    sanitized.targetMetric = raw.targetMetric;
+  }
+  if (
+    raw.loadType === "external" ||
+    raw.loadType === "bodyweight" ||
+    raw.loadType === "weighted_bodyweight" ||
+    raw.loadType === "none"
+  ) {
+    sanitized.loadType = raw.loadType;
   }
   if (typeof raw.isMetabolicProtocol === "boolean") {
     sanitized.isMetabolicProtocol = raw.isMetabolicProtocol;
@@ -820,10 +877,16 @@ function buildPriorPlanSummary(
     else status = "pending";
 
     const parts = [status];
-    if (ex.targetDistanceMeters != null) parts.push(`${ex.targetDistanceMeters}m`);
-    else if (ex.targetDurationSeconds != null) parts.push(`${ex.targetDurationSeconds}s`);
-    else if (ex.targetReps) parts.push(`${ex.targetReps}r`);
-    if (ex.targetWeight) parts.push(`@${ex.targetWeight}`);
+    const targetToken = formatExerciseRepsOrDuration(ex);
+    if (targetToken) {
+      parts.push(
+        ex.targetDistanceMeters != null || ex.targetDurationSeconds != null
+          ? targetToken
+          : `${targetToken}r`,
+      );
+    }
+    const loadToken = formatPromptExerciseLoad(ex);
+    if (loadToken) parts.push(loadToken);
     if (ex.restSeconds) parts.push(`${ex.restSeconds}s`);
     return `  ${safeName}: ${parts.join(" ")}`;
   });

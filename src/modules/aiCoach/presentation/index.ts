@@ -1,3 +1,5 @@
+export type { ChatDeloadProposal } from "./components/DeloadProposalCard.vue";
+export { default as DeloadProposalCard } from "./components/DeloadProposalCard.vue";
 export type { ChatPlanProposal } from "./components/PlanProposalCard.vue";
 export { default as PlanProposalCard } from "./components/PlanProposalCard.vue";
 export { default as PlanProposalSheet } from "./components/PlanProposalSheet.vue";

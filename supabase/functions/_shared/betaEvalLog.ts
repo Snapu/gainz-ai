@@ -19,7 +19,7 @@ export interface WeightClampGuardrailOverride {
 
 export interface DeloadStripGuardrailOverride {
   kind: "deload_strip";
-  reasonCode: "active_deload" | "unsolicited_start_deload" | "negated_or_skeptical_deload";
+  reasonCode: "active_deload";
 }
 
 export type BetaEvalGuardrailOverride = WeightClampGuardrailOverride | DeloadStripGuardrailOverride;

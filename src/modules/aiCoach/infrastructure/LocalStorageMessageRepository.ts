@@ -2,9 +2,11 @@ import { err, ok, Result, type Result as ResultType } from "neverthrow";
 import { isoDateString } from "@/modules/sharedKernel/domain";
 import type { CoachingMessage } from "../domain";
 
-const STORAGE_KEY = "ai-sessions-v1";
+const STORAGE_KEY = "ai-sessions-v2";
+const LEGACY_SESSIONS_KEY = "ai-sessions-v1";
 const LEGACY_STORAGE_KEY_PREFIX = "ai-messages-";
-const PENDING_REQUEST_STORAGE_KEY = "ai-coach:pending-request";
+const PENDING_REQUEST_STORAGE_KEY = "ai-coach:pending-request-v2";
+const LEGACY_PENDING_REQUEST_KEY = "ai-coach:pending-request";
 // Match plan cycle length so messages survive the full 2-week mesocycle.
 // Plan-scoped session IDs (plan-YYYY-MM-DD) need this to stay alive for 28 days.
 const MAX_SESSION_AGE_DAYS = 28;
@@ -17,7 +19,11 @@ type SessionsMap = Record<string, CoachingMessage[]>;
 
 function getSessionsMap(): ResultType<SessionsMap, "load-failed"> {
   return Result.fromThrowable(
-    () => localStorage.getItem(STORAGE_KEY),
+    () => {
+      localStorage.removeItem(LEGACY_SESSIONS_KEY);
+      localStorage.removeItem(LEGACY_PENDING_REQUEST_KEY);
+      return localStorage.getItem(STORAGE_KEY);
+    },
     () => "load-failed" as const,
   )().andThen((stored) => {
     if (!stored) return ok({});
@@ -75,7 +81,9 @@ export class LocalStorageMessageRepository {
 
   public clearAllSessions(): void {
     localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(LEGACY_SESSIONS_KEY);
     localStorage.removeItem(PENDING_REQUEST_STORAGE_KEY);
+    localStorage.removeItem(LEGACY_PENDING_REQUEST_KEY);
   }
 
   public cleanOldSessions(): void {

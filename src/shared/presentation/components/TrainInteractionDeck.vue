@@ -9,9 +9,7 @@ import { t } from "@/shared/presentation/i18n";
 interface DeckExercise {
   exerciseName: string;
   targetSets: number;
-  targetReps?: string;
   targetDurationSeconds?: number;
-  targetWeight?: string;
   targetRpe?: number;
   targetDistanceMeters?: number;
 }

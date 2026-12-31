@@ -6,13 +6,15 @@ import {
   type DeloadCompletionState,
   EQUIPMENT_STATIONS,
   EXERCISE_MOVEMENT_PATTERNS,
+  LOAD_TYPES,
   SESSION_FOCUS_TYPES,
   type SessionCompletion,
+  TARGET_METRICS,
   TrainingPlan,
 } from "../domain";
 
-const LEGACY_PLAN_STORAGE_KEY = "training-plan-v1";
-const PLAN_STORAGE_KEY = "training-plan-v2";
+const LEGACY_PLAN_STORAGE_KEYS = ["training-plan-v1", "training-plan-v2"] as const;
+const PLAN_STORAGE_KEY = "training-plan-v3";
 const COMPLETED_SESSIONS_STORAGE_KEY = "training-plan-completed-v1";
 const DELOAD_COMPLETED_STORAGE_KEY = "training-plan-deload-completed-v1";
 const DAILY_SELECTION_STORAGE_KEY = "training-plan-daily-selection-v1";
@@ -21,10 +23,13 @@ const plannedExerciseSchema = z
   .object({
     exerciseName: z.string(),
     targetSets: z.number(),
-    targetReps: z.string().optional(),
+    targetMetric: z.enum(TARGET_METRICS),
+    targetRepsMin: z.number().optional(),
+    targetRepsMax: z.number().optional(),
     targetDurationSeconds: z.number().optional(),
     targetDistanceMeters: z.number().optional(),
-    targetWeight: z.string().optional(),
+    loadType: z.enum(LOAD_TYPES),
+    targetWeightKg: z.number().optional(),
     targetRpe: z.number().optional(),
     restSeconds: z.number().optional(),
     notes: z.string().optional(),
@@ -41,6 +46,7 @@ const plannedExerciseSchema = z
       .optional(),
     movementPattern: z.enum(EXERCISE_MOVEMENT_PATTERNS),
     equipmentType: z.enum(EQUIPMENT_STATIONS),
+    isPairedDumbbell: z.boolean().optional(),
     isUnilateral: z.boolean().optional(),
     prescriptionMode: z.enum(["standard", "pain_modified", "user_override"]).optional(),
   })
@@ -136,31 +142,43 @@ function validateWithSchema<T>(schema: z.ZodType<T>, data: unknown): Result<T, "
 }
 
 export class LocalStoragePlanRepository {
-  loadPlan(): Result<TrainingPlan | null, "storage-error"> {
+  loadPlanWithMigrationInfo(): Result<
+    { plan: TrainingPlan | null; clearedLegacyPlan: boolean },
+    "storage-error"
+  > {
     return readStorageItem(PLAN_STORAGE_KEY).andThen((raw) => {
-      // Clean cutover from pre-v2 legacy plans lacking structured enums: discard v1 + stale completions
-      // so users generate a fresh audited v2 plan rather than running degraded fallbacks.
-      const legacyRaw = readStorageItem(LEGACY_PLAN_STORAGE_KEY).unwrapOr(null);
-      if (legacyRaw !== null) {
-        removeStorageItem(LEGACY_PLAN_STORAGE_KEY);
-        if (!raw) {
-          removeStorageItem(COMPLETED_SESSIONS_STORAGE_KEY);
-          removeStorageItem(DELOAD_COMPLETED_STORAGE_KEY);
-          removeStorageItem(DAILY_SELECTION_STORAGE_KEY);
+      // Clean cutover from pre-v3 legacy plans lacking structured LoadPrescription/TargetMetric:
+      // discard v1/v2 + stale completions so users generate a fresh audited v3 plan.
+      let removedLegacy = false;
+      for (const legacyKey of LEGACY_PLAN_STORAGE_KEYS) {
+        const legacyRaw = readStorageItem(legacyKey).unwrapOr(null);
+        if (legacyRaw !== null) {
+          removeStorageItem(legacyKey);
+          removedLegacy = true;
         }
       }
+      const clearedLegacyPlan = removedLegacy && !raw;
+      if (clearedLegacyPlan) {
+        removeStorageItem(COMPLETED_SESSIONS_STORAGE_KEY);
+        removeStorageItem(DELOAD_COMPLETED_STORAGE_KEY);
+        removeStorageItem(DAILY_SELECTION_STORAGE_KEY);
+      }
 
-      if (!raw) return ok(null);
+      if (!raw) return ok({ plan: null, clearedLegacyPlan });
       return parseJson(raw)
         .andThen((data) => validateWithSchema(storedPlanSchema, data))
         .map((validated) => {
           if (!validated.createdAt) {
             removeStorageItem(PLAN_STORAGE_KEY);
-            return null;
+            return { plan: null, clearedLegacyPlan };
           }
-          return TrainingPlan.reconstitute(validated);
+          return { plan: TrainingPlan.reconstitute(validated), clearedLegacyPlan };
         });
     });
+  }
+
+  loadPlan(): Result<TrainingPlan | null, "storage-error"> {
+    return this.loadPlanWithMigrationInfo().map((r) => r.plan);
   }
 
   savePlan(plan: TrainingPlan): Result<void, "storage-error"> {

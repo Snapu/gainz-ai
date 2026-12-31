@@ -132,8 +132,11 @@ describe("usePlanTabViewModel", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 3,
-              targetReps: "8-10",
-              targetWeight: "80kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 80,
               restSeconds: 120,
             },
           ],
@@ -149,7 +152,7 @@ describe("usePlanTabViewModel", () => {
     expect(copiedText).not.toContain("{");
     expect(copiedText).toContain("*Trainingsplan (2 Wochen)*");
     expect(copiedText).toContain("*Upper A · Woche 1*  ");
-    expect(copiedText).toContain("- Bench Press — 3 × 8-10 · 80kg · 120 s Pause");
+    expect(copiedText).toContain("- Bench Press — 3 × 8–10 · 80 kg · 120 s Pause");
     expect(mockToast).toHaveBeenCalledWith({
       title: "Kopiert!",
       description: "Trainingsplan in die Zwischenablage kopiert.",
@@ -179,7 +182,15 @@ describe("usePlanTabViewModel", () => {
           weekNumber: 1,
           sessionLabel: "Full Body",
           focusDescription: "",
-          exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+          exercises: [
+            {
+              exerciseName: "Squat",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 5,
+              targetRepsMax: 5,
+            },
+          ],
         },
       ]),
     );
@@ -244,8 +255,11 @@ describe("usePlanTabViewModel", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 4,
-              targetReps: "8",
-              targetWeight: "100 kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 100,
               targetRpe: 8,
             },
           ],
@@ -263,10 +277,10 @@ describe("usePlanTabViewModel", () => {
     const vm = usePlanTabViewModel();
     expect(vm.isDeloadActive.value).toBe(true);
     expect(vm.displayedSessions.value[0]?.session.exercises[0]?.targetSets).toBe(2);
-    expect(vm.displayedSessions.value[0]?.session.exercises[0]?.targetWeight).toBe("90kg");
+    expect(vm.displayedSessions.value[0]?.session.exercises[0]?.targetWeightKg).toBe(90);
     expect(vm.displayedSessions.value[0]?.session.exercises[0]?.targetRpe).toBe(6.5);
     expect(vm.activePlan.value?.sessions[0]?.exercises[0]?.targetSets).toBe(4);
-    expect(vm.activePlan.value?.sessions[0]?.exercises[0]?.targetWeight).toBe("100 kg");
+    expect(vm.activePlan.value?.sessions[0]?.exercises[0]?.targetWeightKg).toBe(100);
 
     await vm.copyPlan();
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("4 × 8 · 100 kg · RPE 8"));
@@ -287,7 +301,15 @@ describe("usePlanTabViewModel", () => {
           weekNumber: 1,
           sessionLabel: "Upper A",
           focusDescription: "Push & Pull",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ]),
     );
@@ -389,8 +411,11 @@ describe("usePlanTabViewModel", () => {
             {
               exerciseName: "Incline DB Press",
               targetSets: 3,
-              targetReps: "6-10",
-              targetWeight: "64kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 64,
               targetRpe: 8.5,
             },
           ],
@@ -403,8 +428,11 @@ describe("usePlanTabViewModel", () => {
             {
               exerciseName: "Incline DB Press",
               targetSets: 3,
-              targetReps: "6-10",
-              targetWeight: "66kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 66,
               targetRpe: 8.5,
             },
           ],
@@ -417,8 +445,10 @@ describe("usePlanTabViewModel", () => {
             {
               exerciseName: "Hip Flexor Stretch",
               targetSets: 2,
+              targetMetric: "duration",
               targetDurationSeconds: 60,
-              targetWeight: "Bodyweight",
+              movementPattern: "mobility_stretch",
+              loadType: "none",
             },
           ],
         },
@@ -466,7 +496,7 @@ describe("usePlanTabViewModel", () => {
     expect(vm.displayedSessions.value[0]?.session.focusDescription).toBe("Pre-deload done");
     expect(vm.displayedSessions.value[0]?.session.exercises[0]).toMatchObject({
       targetSets: 3,
-      targetWeight: "64kg",
+      targetWeightKg: 64,
       targetRpe: 8.5,
     });
     // Deload-completed Einheit 4 uses deload overlay anchored to pre-deload 64kg -> 58kg (not 66kg -> 60kg) and deload focusDescription
@@ -475,14 +505,14 @@ describe("usePlanTabViewModel", () => {
     );
     expect(vm.displayedSessions.value[1]?.session.exercises[0]).toMatchObject({
       targetSets: 2,
-      targetWeight: "58kg",
+      targetWeightKg: 58,
       targetRpe: 6.5,
     });
     // Upcoming Einheit 5 timed bodyweight stretch remains 2 sets
     expect(vm.displayedSessions.value[2]?.session.exercises[0]).toMatchObject({
       targetSets: 2,
       targetDurationSeconds: 60,
-      targetWeight: "Bodyweight",
+      loadType: "none",
     });
 
     // Toggling to Base Plan shows raw base targets & original focusDescription without mutating copyPlan,
@@ -495,7 +525,7 @@ describe("usePlanTabViewModel", () => {
     expect(vm.displayedSessions.value[1]?.session.focusDescription).toBe("Deload done");
     expect(vm.displayedSessions.value[1]?.session.exercises[0]).toMatchObject({
       targetSets: 3,
-      targetWeight: "66kg",
+      targetWeightKg: 66,
       targetRpe: 8.5,
     });
   });
@@ -515,8 +545,11 @@ describe("usePlanTabViewModel", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 3,
-              targetReps: "8",
-              targetWeight: "100kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 100,
               targetRpe: 8.5,
             },
           ],
@@ -551,7 +584,7 @@ describe("usePlanTabViewModel", () => {
     );
     expect(firstItem.session.exercises[0]).toMatchObject({
       targetSets: 2,
-      targetWeight: "90kg",
+      targetWeightKg: 90,
       targetRpe: 6.5,
     });
     vm.planViewMode.value = "base";
@@ -622,13 +655,29 @@ describe("usePlanTabViewModel", () => {
           weekNumber: 1,
           sessionLabel: "Einheit 1",
           focusDescription: "Push",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
         {
           weekNumber: 1,
           sessionLabel: "Einheit 2",
           focusDescription: "Legs",
-          exercises: [{ exerciseName: "Squat", targetSets: 2, targetReps: "6" }],
+          exercises: [
+            {
+              exerciseName: "Squat",
+              targetSets: 2,
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 6,
+            },
+          ],
         },
       ]),
     );
@@ -774,8 +823,20 @@ describe("usePlanTabViewModel", () => {
       content: JSON.stringify({
         coachMessage: "Substituted due to shoulder stiffness.",
         recommendedWorkout: [
-          { exerciseName: "Cable Fly", targetSets: 3, targetReps: "12" },
-          { exerciseName: "Cable Row", targetSets: 3, targetReps: "12" },
+          {
+            exerciseName: "Cable Fly",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 12,
+            targetRepsMax: 12,
+          },
+          {
+            exerciseName: "Cable Row",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 12,
+            targetRepsMax: 12,
+          },
         ],
       }),
       timestamp: now.toISOString(),

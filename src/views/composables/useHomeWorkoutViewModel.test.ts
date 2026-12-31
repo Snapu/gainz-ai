@@ -56,7 +56,9 @@ describe("useHomeWorkoutViewModel", () => {
             {
               exerciseName: "Squat",
               targetSets: 3,
-              targetReps: "5",
+              targetMetric: "reps",
+              targetRepsMin: 5,
+              targetRepsMax: 5,
               restSeconds: 180,
             },
           ],
@@ -101,7 +103,16 @@ describe("useHomeWorkoutViewModel", () => {
           weekNumber: 1,
           sessionLabel: "Leg Day",
           focusDescription: "Quads",
-          exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5", restSeconds: 180 }],
+          exercises: [
+            {
+              exerciseName: "Squat",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 5,
+              targetRepsMax: 5,
+              restSeconds: 180,
+            },
+          ],
         },
       ]),
     );
@@ -113,7 +124,14 @@ describe("useHomeWorkoutViewModel", () => {
       content: JSON.stringify({
         coachMessage: "Here is your off-day arm workout.",
         recommendedWorkout: [
-          { exerciseName: "Bicep Curls", targetSets: 3, targetReps: "12", restSeconds: 90 },
+          {
+            exerciseName: "Bicep Curls",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 12,
+            targetRepsMax: 12,
+            restSeconds: 90,
+          },
         ],
       }),
       timestamp: new Date().toISOString(),
@@ -140,7 +158,9 @@ describe("useHomeWorkoutViewModel", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 2,
-              targetReps: "8-10",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               restSeconds: 120,
             },
           ],
@@ -175,25 +195,29 @@ describe("useHomeWorkoutViewModel", () => {
   });
 
   describe("handleLogExercise", () => {
-    it("prefills with plan optimum targets for the first set when no prior sets are logged", () => {
+    it("prefills with conservative floor rep target for the first set when no prior sets are logged", () => {
       const vm = useHomeWorkoutViewModel();
 
       vm.handleLogExercise({
         exerciseName: "Bench Press",
         targetSets: 3,
-        targetReps: "8-12",
-        targetWeight: "100kg",
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 12,
+        loadType: "external",
+        targetWeightKg: 100,
         targetRpe: 8,
       });
 
       expect(mockOpenPrefilledLog).toHaveBeenCalledWith(
         {
           exerciseName: "Bench Press",
-          reps: 12,
+          reps: 8,
           duration: undefined,
           distance: undefined,
           weight: 100,
           rpe: 8,
+          loadType: "external",
         },
         null,
       );
@@ -217,8 +241,11 @@ describe("useHomeWorkoutViewModel", () => {
       vm.handleLogExercise({
         exerciseName: "Bench Press",
         targetSets: 3,
-        targetReps: "8-12",
-        targetWeight: "100kg",
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 12,
+        loadType: "external",
+        targetWeightKg: 100,
         targetRpe: 8,
       });
 
@@ -230,6 +257,7 @@ describe("useHomeWorkoutViewModel", () => {
           distance: undefined,
           weight: 92.5,
           rpe: 8.5,
+          loadType: "external",
         },
         null,
       );
@@ -262,8 +290,11 @@ describe("useHomeWorkoutViewModel", () => {
       vm.handleLogExercise({
         exerciseName: "Bench Press",
         targetSets: 3,
-        targetReps: "8-12",
-        targetWeight: "100kg",
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 12,
+        loadType: "external",
+        targetWeightKg: 100,
         targetRpe: 8,
       });
 
@@ -275,6 +306,7 @@ describe("useHomeWorkoutViewModel", () => {
           distance: undefined,
           weight: 92.5,
           rpe: 9,
+          loadType: "external",
         },
         null,
       );
@@ -294,7 +326,7 @@ describe("useHomeWorkoutViewModel", () => {
       vm.handleLogExercise({
         exerciseName: "Plank",
         targetSets: 3,
-        targetReps: "60s",
+        targetMetric: "duration",
         targetDurationSeconds: 60,
       });
 
@@ -311,7 +343,7 @@ describe("useHomeWorkoutViewModel", () => {
       );
     });
 
-    it("does not corrupt reps from targetReps for duration exercises when prior set has no logged volume", () => {
+    it("does not populate reps for duration exercises when prior set has no logged volume", () => {
       const logsStore = useExerciseLogsStore();
       const vm = useHomeWorkoutViewModel();
 
@@ -325,7 +357,7 @@ describe("useHomeWorkoutViewModel", () => {
       vm.handleLogExercise({
         exerciseName: "Plank",
         targetSets: 3,
-        targetReps: "60s",
+        targetMetric: "duration",
         targetDurationSeconds: 60,
       });
 
@@ -427,15 +459,16 @@ describe("useHomeWorkoutViewModel", () => {
       );
     });
 
-    it("suppresses targetReps when targetDistanceMeters is set on distance-based exercises", () => {
+    it("suppresses reps when targetMetric is distance on distance-based exercises", () => {
       const vm = useHomeWorkoutViewModel();
 
       vm.handleLogExercise({
         exerciseName: "Farmer's Walk",
         targetSets: 3,
+        targetMetric: "distance",
         targetDistanceMeters: 40,
-        targetWeight: "40kg",
-        targetReps: "1",
+        loadType: "external",
+        targetWeightKg: 40,
       });
 
       expect(mockOpenPrefilledLog).toHaveBeenCalledWith(
@@ -446,6 +479,60 @@ describe("useHomeWorkoutViewModel", () => {
           distance: 40,
           weight: 40,
           rpe: undefined,
+          loadType: "external",
+        },
+        null,
+      );
+    });
+
+    it("prefills targetRepsMin (falling back to targetRepsMax) and forwards isUnilateral from numeric TargetMetric fields", () => {
+      const vm = useHomeWorkoutViewModel();
+
+      vm.handleLogExercise({
+        exerciseName: "Bulgarian Split Squat",
+        targetSets: 3,
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 12,
+        loadType: "external",
+        targetWeightKg: 60,
+        targetRpe: 8.5,
+        isUnilateral: true,
+      });
+
+      expect(mockOpenPrefilledLog).toHaveBeenCalledWith(
+        {
+          exerciseName: "Bulgarian Split Squat",
+          reps: 8,
+          duration: undefined,
+          distance: undefined,
+          weight: 60,
+          rpe: 8.5,
+          loadType: "external",
+          isUnilateral: true,
+        },
+        null,
+      );
+
+      mockOpenPrefilledLog.mockClear();
+      vm.handleLogExercise({
+        exerciseName: "Weighted Pull-Ups",
+        targetSets: 3,
+        targetMetric: "reps",
+        targetRepsMax: 10,
+        loadType: "weighted_bodyweight",
+        targetWeightKg: 10,
+      });
+
+      expect(mockOpenPrefilledLog).toHaveBeenCalledWith(
+        {
+          exerciseName: "Weighted Pull-Ups",
+          reps: 10,
+          duration: undefined,
+          distance: undefined,
+          weight: 10,
+          rpe: undefined,
+          loadType: "weighted_bodyweight",
         },
         null,
       );
@@ -466,8 +553,11 @@ describe("useHomeWorkoutViewModel", () => {
       vm.handleLogExercise({
         exerciseName: "Bench Press",
         targetSets: 3,
-        targetReps: "8-10",
-        targetWeight: "80kg",
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 10,
+        loadType: "external",
+        targetWeightKg: 80,
         targetRpe: 8.5,
       });
 
@@ -479,6 +569,7 @@ describe("useHomeWorkoutViewModel", () => {
           distance: undefined,
           weight: 80,
           rpe: undefined,
+          loadType: "external",
         },
         null,
       );
@@ -501,21 +592,29 @@ describe("useHomeWorkoutViewModel", () => {
               {
                 exerciseName: "Bench Press",
                 targetSets: 2,
-                targetReps: "8",
-                targetWeight: "80kg",
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+                loadType: "external",
+                targetWeightKg: 80,
                 supersetId: "ss-1",
               },
               {
                 exerciseName: "Barbell Row",
                 targetSets: 2,
-                targetReps: "8",
-                targetWeight: "70kg",
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+                loadType: "external",
+                targetWeightKg: 70,
                 supersetId: "ss-1",
               },
               {
                 exerciseName: "Lateral Raise",
                 targetSets: 2,
-                targetReps: "12",
+                targetMetric: "reps",
+                targetRepsMin: 12,
+                targetRepsMax: 12,
               },
             ],
           },
@@ -579,13 +678,29 @@ describe("useHomeWorkoutViewModel", () => {
             weekNumber: 1,
             sessionLabel: "Einheit A",
             focusDescription: "Chest",
-            exercises: [{ exerciseName: "Incline DB Press", targetSets: 3, targetReps: "8" }],
+            exercises: [
+              {
+                exerciseName: "Incline DB Press",
+                targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+              },
+            ],
           },
           {
             weekNumber: 1,
             sessionLabel: "Einheit C",
             focusDescription: "Bench & Row",
-            exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "6-8" }],
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 8,
+              },
+            ],
           },
         ]),
       );
@@ -615,8 +730,20 @@ describe("useHomeWorkoutViewModel", () => {
           sessionLabel: "Einheit A",
           focusDescription: "Incline & Pull-ups",
           exercises: [
-            { exerciseName: "Schrägbankdrücken Kurzhanteln", targetSets: 3, targetReps: "6-8" },
-            { exerciseName: "Klimmzüge", targetSets: 3, targetReps: "6-8" },
+            {
+              exerciseName: "Schrägbankdrücken Kurzhanteln",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 8,
+            },
+            {
+              exerciseName: "Klimmzüge",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 8,
+            },
           ],
         },
         {
@@ -624,8 +751,20 @@ describe("useHomeWorkoutViewModel", () => {
           sessionLabel: "Einheit C",
           focusDescription: "Bench & Row",
           exercises: [
-            { exerciseName: "Bankdrücken", targetSets: 3, targetReps: "6-8" },
-            { exerciseName: "Seated Cable Row", targetSets: 3, targetReps: "8-10" },
+            {
+              exerciseName: "Bankdrücken",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 8,
+            },
+            {
+              exerciseName: "Seated Cable Row",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+            },
           ],
         },
       ]);
@@ -645,8 +784,20 @@ describe("useHomeWorkoutViewModel", () => {
         content: JSON.stringify({
           coachMessage: "Focus on Schrägbankdrücken today.",
           recommendedWorkout: [
-            { exerciseName: "Schrägbankdrücken Kurzhanteln", targetSets: 3, targetReps: "6-8" },
-            { exerciseName: "Klimmzüge", targetSets: 3, targetReps: "6-8" },
+            {
+              exerciseName: "Schrägbankdrücken Kurzhanteln",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 8,
+            },
+            {
+              exerciseName: "Klimmzüge",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 8,
+            },
           ],
         }),
         timestamp: new Date().toISOString(),
@@ -675,15 +826,35 @@ describe("useHomeWorkoutViewModel", () => {
             sessionLabel: "Einheit A",
             focusDescription: "Chest & Back",
             exercises: [
-              { exerciseName: "Bench Press", targetSets: 2, targetReps: "8" },
-              { exerciseName: "Barbell Row", targetSets: 2, targetReps: "8" },
+              {
+                exerciseName: "Bench Press",
+                targetSets: 2,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+              },
+              {
+                exerciseName: "Barbell Row",
+                targetSets: 2,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+              },
             ],
           },
           {
             weekNumber: 1,
             sessionLabel: "Einheit B",
             focusDescription: "Legs",
-            exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+            exercises: [
+              {
+                exerciseName: "Squat",
+                targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 5,
+                targetRepsMax: 5,
+              },
+            ],
           },
         ]),
       );
@@ -778,9 +949,29 @@ describe("useHomeWorkoutViewModel", () => {
       content: JSON.stringify({
         coachMessage: "Push day ready.",
         recommendedWorkout: [
-          { exerciseName: "Bench Press", targetSets: 3, targetReps: "8" },
-          { exerciseName: "Curl", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
-          { exerciseName: "Pushdown", targetSets: 3, targetReps: "12", supersetId: "ss-1" },
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+          {
+            exerciseName: "Curl",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 12,
+            targetRepsMax: 12,
+            supersetId: "ss-1",
+          },
+          {
+            exerciseName: "Pushdown",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 12,
+            targetRepsMax: 12,
+            supersetId: "ss-1",
+          },
         ],
       }),
       timestamp: new Date().toISOString(),
@@ -835,7 +1026,9 @@ describe("useHomeWorkoutViewModel", () => {
             {
               exerciseName: "Squat",
               targetSets: 3,
-              targetReps: "5",
+              targetMetric: "reps",
+              targetRepsMin: 5,
+              targetRepsMax: 5,
               restSeconds: 180,
             },
           ],
@@ -873,13 +1066,29 @@ describe("useHomeWorkoutViewModel", () => {
           weekNumber: 1,
           sessionLabel: "Upper A",
           focusDescription: "Push",
-          exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
         {
           weekNumber: 1,
           sessionLabel: "Lower A",
           focusDescription: "Squat",
-          exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+          exercises: [
+            {
+              exerciseName: "Squat",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 5,
+              targetRepsMax: 5,
+            },
+          ],
         },
       ]),
     );
@@ -906,7 +1115,15 @@ describe("useHomeWorkoutViewModel", () => {
       role: "coach",
       content: JSON.stringify({
         coachMessage: "Extra lower session",
-        recommendedWorkout: [{ exerciseName: "Squat", targetSets: 3, targetReps: "5" }],
+        recommendedWorkout: [
+          {
+            exerciseName: "Squat",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 5,
+            targetRepsMax: 5,
+          },
+        ],
       }),
       timestamp: today.toISOString(),
       sessionId: chatStore.currentSessionId,
@@ -931,9 +1148,30 @@ describe("useHomeWorkoutViewModel", () => {
         sessionLabel: "Full A",
         focusDescription: "Legs & Bench",
         exercises: [
-          { exerciseName: "Squat", targetSets: 3, targetReps: "5", restSeconds: 180 },
-          { exerciseName: "Leg Curl", targetSets: 3, targetReps: "10", restSeconds: 90 },
-          { exerciseName: "Bench Press", targetSets: 3, targetReps: "8", restSeconds: 60 },
+          {
+            exerciseName: "Squat",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 5,
+            targetRepsMax: 5,
+            restSeconds: 180,
+          },
+          {
+            exerciseName: "Leg Curl",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 10,
+            targetRepsMax: 10,
+            restSeconds: 90,
+          },
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+            restSeconds: 60,
+          },
         ],
       },
       {
@@ -941,9 +1179,30 @@ describe("useHomeWorkoutViewModel", () => {
         sessionLabel: "Upper B",
         focusDescription: "Chest & Back",
         exercises: [
-          { exerciseName: "Bench Press", targetSets: 3, targetReps: "8", restSeconds: 150 },
-          { exerciseName: "Barbell Row", targetSets: 3, targetReps: "8", restSeconds: 120 },
-          { exerciseName: "Pull Up", targetSets: 3, targetReps: "8", restSeconds: 120 },
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+            restSeconds: 150,
+          },
+          {
+            exerciseName: "Barbell Row",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+            restSeconds: 120,
+          },
+          {
+            exerciseName: "Pull Up",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+            restSeconds: 120,
+          },
         ],
       },
     ]);
@@ -1024,8 +1283,11 @@ describe("useHomeWorkoutViewModel", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 4,
-              targetReps: "8",
-              targetWeight: "100 kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 100,
               targetRpe: 8,
               restSeconds: 150,
             },
@@ -1048,7 +1310,7 @@ describe("useHomeWorkoutViewModel", () => {
     expect(vm.isDeloadActive.value).toBe(true);
     let bench = vm.allWorkoutGroups.value?.[0]?.exercises[0];
     expect(bench?.targetSets).toBe(2);
-    expect(bench?.targetWeight).toBe("90kg");
+    expect(bench?.targetWeightKg).toBe(90);
     expect(bench?.targetRpe).toBe(6.5);
 
     vm.handleLogExercise(bench!);
@@ -1075,8 +1337,11 @@ describe("useHomeWorkoutViewModel", () => {
           {
             exerciseName: "Bench Press",
             targetSets: 4,
-            targetReps: "8",
-            targetWeight: "100 kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+            loadType: "external",
+            targetWeightKg: 100,
             targetRpe: 8,
           },
         ],
@@ -1093,7 +1358,7 @@ describe("useHomeWorkoutViewModel", () => {
 
     bench = vm.allWorkoutGroups.value?.[0]?.exercises[0];
     expect(bench?.targetSets).toBe(2);
-    expect(bench?.targetWeight).toBe("90kg");
+    expect(bench?.targetWeightKg).toBe(90);
     expect(bench?.targetRpe).toBe(6.5);
 
     // 3) In-deload Coach workout is NOT double-discounted
@@ -1114,8 +1379,11 @@ describe("useHomeWorkoutViewModel", () => {
           {
             exerciseName: "Bench Press",
             targetSets: 2,
-            targetReps: "8",
-            targetWeight: "85 kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+            loadType: "external",
+            targetWeightKg: 85,
             targetRpe: 6,
           },
         ],
@@ -1132,7 +1400,7 @@ describe("useHomeWorkoutViewModel", () => {
 
     bench = vm.allWorkoutGroups.value?.[0]?.exercises[0];
     expect(bench?.targetSets).toBe(2);
-    expect(bench?.targetWeight).toBe("85 kg");
+    expect(bench?.targetWeightKg).toBe(85);
     expect(bench?.targetRpe).toBe(6);
 
     // 4) Canceling deload ignores in-deload Coach workout via closedDeloadWindows -> pre-deload targets return immediately
@@ -1140,7 +1408,7 @@ describe("useHomeWorkoutViewModel", () => {
     expect(vm.isDeloadActive.value).toBe(false);
     bench = vm.allWorkoutGroups.value?.[0]?.exercises[0];
     expect(bench?.targetSets).toBe(4);
-    expect(bench?.targetWeight).toBe("100 kg");
+    expect(bench?.targetWeightKg).toBe(100);
     expect(bench?.targetRpe).toBe(8);
   });
 
@@ -1240,8 +1508,11 @@ describe("useHomeWorkoutViewModel", () => {
               {
                 exerciseName: "Bench Press",
                 targetSets: 4,
-                targetReps: "8",
-                targetWeight: "100 kg",
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+                loadType: "external",
+                targetWeightKg: 100,
                 targetRpe: 8,
               },
             ],
@@ -1252,7 +1523,7 @@ describe("useHomeWorkoutViewModel", () => {
       const vm = useHomeWorkoutViewModel();
       deloadStore.startDeload(4, ["sustainedHighRpe"]);
       expect(vm.isDeloadActive.value).toBe(true);
-      expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.targetWeight).toBe("90kg");
+      expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.targetWeightKg).toBe(90);
 
       // Advance 72h + 45s (within 60s polling interval) and add in-deload coach workout
       const midInterval = new Date(base.getTime() + 72 * 3_600_000 + 45_000);
@@ -1266,8 +1537,11 @@ describe("useHomeWorkoutViewModel", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 2,
-              targetReps: "8",
-              targetWeight: "85 kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 85,
               targetRpe: 6,
             },
           ],
@@ -1283,7 +1557,7 @@ describe("useHomeWorkoutViewModel", () => {
       expect(vm.showPostDeloadTransition.value).toBe(true);
       const restored = vm.allWorkoutGroups.value?.[0]?.exercises[0];
       expect(restored?.targetSets).toBe(4);
-      expect(restored?.targetWeight).toBe("100 kg");
+      expect(restored?.targetWeightKg).toBe(100);
       // Client UI has two modes (normal vs active deload); PostDeloadReentry (RPE 7.5) is Coach-only
       expect(restored?.targetRpe).toBe(8);
       expect(planStore.activePlan?.sessions[0]?.exercises[0]?.targetRpe).toBe(8);
@@ -1312,8 +1586,11 @@ describe("useHomeWorkoutViewModel", () => {
               {
                 exerciseName: "Bench Press",
                 targetSets: 3,
-                targetReps: "6-10",
-                targetWeight: "80kg",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
+                loadType: "external",
+                targetWeightKg: 80,
                 targetRpe: 8.5,
               },
             ],
@@ -1326,8 +1603,11 @@ describe("useHomeWorkoutViewModel", () => {
               {
                 exerciseName: "Squat",
                 targetSets: 3,
-                targetReps: "6-10",
-                targetWeight: "110kg",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
+                loadType: "external",
+                targetWeightKg: 110,
                 targetRpe: 8.5,
               },
             ],
@@ -1397,7 +1677,7 @@ describe("useHomeWorkoutViewModel", () => {
       expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
         exerciseName: "Bench Press",
         targetSets: 2,
-        targetWeight: "65kg",
+        targetWeightKg: 65,
         targetRpe: 6.5,
       });
       expect(vm.isWorkoutComplete.value).toBe(true);
@@ -1426,7 +1706,7 @@ describe("useHomeWorkoutViewModel", () => {
       expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
         exerciseName: "Squat",
         targetSets: 2,
-        targetWeight: "90kg",
+        targetWeightKg: 90,
         targetRpe: 6.5,
       });
     } finally {
@@ -1450,8 +1730,11 @@ describe("useHomeWorkoutViewModel", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 4,
-              targetReps: "8",
-              targetWeight: "100 kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 100,
               targetRpe: 8,
             },
           ],
@@ -1494,7 +1777,7 @@ describe("useHomeWorkoutViewModel", () => {
     expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
       exerciseName: "Bench Press",
       targetSets: 2,
-      targetWeight: "90kg",
+      targetWeightKg: 90,
       targetRpe: 6.5,
     });
   });
@@ -1525,8 +1808,11 @@ describe("useHomeWorkoutViewModel", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 4,
-              targetReps: "8",
-              targetWeight: "100 kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 100,
               targetRpe: 8,
             },
           ],
@@ -1539,8 +1825,11 @@ describe("useHomeWorkoutViewModel", () => {
             {
               exerciseName: "Squat",
               targetSets: 4,
-              targetReps: "6",
-              targetWeight: "120 kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 6,
+              loadType: "external",
+              targetWeightKg: 120,
               targetRpe: 8,
             },
           ],
@@ -1605,8 +1894,11 @@ describe("useHomeWorkoutViewModel", () => {
           {
             exerciseName: "Squat",
             targetSets: 2,
-            targetReps: "6",
-            targetWeight: "107.5kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 6,
+            loadType: "external",
+            targetWeightKg: 107.5,
             targetRpe: 6.5,
           },
         ],
@@ -1625,7 +1917,7 @@ describe("useHomeWorkoutViewModel", () => {
     expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]?.exerciseName).toBe("Bench Press");
     expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
       targetSets: 2,
-      targetWeight: "90kg",
+      targetWeightKg: 90,
       targetRpe: 6.5,
     });
   });
@@ -1654,8 +1946,11 @@ describe("useHomeWorkoutViewModel", () => {
               {
                 exerciseName: "Bench Press",
                 targetSets: 4,
-                targetReps: "8",
-                targetWeight: "105 kg",
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+                loadType: "external",
+                targetWeightKg: 105,
                 targetRpe: 8.5,
               },
             ],
@@ -1684,7 +1979,7 @@ describe("useHomeWorkoutViewModel", () => {
       expect(deloadExercise).toMatchObject({
         exerciseName: "Bench Press",
         targetSets: 2,
-        targetWeight: "100kg",
+        targetWeightKg: 100,
         targetRpe: 6.5,
       });
 
@@ -1754,8 +2049,11 @@ describe("useHomeWorkoutViewModel", () => {
               {
                 exerciseName: "Bench Press",
                 targetSets: 4,
-                targetReps: "8",
-                targetWeight: "100 kg",
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+                loadType: "external",
+                targetWeightKg: 100,
                 targetRpe: 8.5,
               },
             ],
@@ -1768,8 +2066,11 @@ describe("useHomeWorkoutViewModel", () => {
               {
                 exerciseName: "Squat",
                 targetSets: 4,
-                targetReps: "6",
-                targetWeight: "120 kg",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 6,
+                loadType: "external",
+                targetWeightKg: 120,
                 targetRpe: 8.5,
               },
             ],
@@ -1840,8 +2141,11 @@ describe("useHomeWorkoutViewModel", () => {
               {
                 exerciseName: "Bench Press",
                 targetSets: 4,
-                targetReps: "8",
-                targetWeight: "100 kg",
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+                loadType: "external",
+                targetWeightKg: 100,
                 targetRpe: 8.5,
               },
             ],
@@ -1903,8 +2207,11 @@ describe("useHomeWorkoutViewModel", () => {
               {
                 exerciseName: "Bench Press",
                 targetSets: 4,
-                targetReps: "8",
-                targetWeight: "100 kg",
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+                loadType: "external",
+                targetWeightKg: 100,
                 targetRpe: 8.5,
               },
             ],
@@ -1929,7 +2236,7 @@ describe("useHomeWorkoutViewModel", () => {
       expect(vm.allWorkoutGroups.value?.[0]?.exercises[0]).toMatchObject({
         exerciseName: "Bench Press",
         targetSets: 2,
-        targetWeight: "100kg",
+        targetWeightKg: 100,
         targetRpe: 6.5,
       });
       // Pre-deload set logged 10m ago (<45m) does not keep a stale session timer active in HomeTab
@@ -1961,8 +2268,11 @@ describe("useHomeWorkoutViewModel", () => {
               {
                 exerciseName: "Bench Press",
                 targetSets: 4,
-                targetReps: "8",
-                targetWeight: "105 kg",
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+                loadType: "external",
+                targetWeightKg: 105,
                 targetRpe: 8.5,
               },
             ],

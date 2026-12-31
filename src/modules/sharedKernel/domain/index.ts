@@ -1,5 +1,6 @@
 export * from "./date";
 export * from "./exerciseName";
+export * from "./exerciseTaxonomy";
 export * from "./fatigueTriggers";
 export * from "./muscleGroups";
 export * from "./musclePriorities";

@@ -23,7 +23,6 @@ import {
 } from "vue";
 import {
   priorityBadgeVariant,
-  shouldShowWeekBadge,
   usePlanTabViewModel,
   WorkoutExerciseList,
 } from "@/modules/aiCoach/presentation";
@@ -455,10 +454,7 @@ watch(
                   <div class="flex items-start justify-between gap-3 mb-1">
                     <div class="flex items-center gap-2 flex-wrap min-w-0">
                       <h4 class="text-base font-bold tracking-tight text-foreground">{{ session.sessionLabel }}</h4>
-                      <span
-                        v-if="shouldShowWeekBadge(session.sessionLabel)"
-                        class="text-micro text-muted-foreground/60 shrink-0"
-                      >
+                      <span class="text-micro text-muted-foreground/60 shrink-0">
                         {{ t("plan.weekLabel", { week: session.weekNumber }) }}
                       </span>
                     </div>

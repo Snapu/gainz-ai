@@ -381,7 +381,15 @@ describe("CoachTab.vue", () => {
         content: "Pre-deload plan.",
         timestamp: "2026-12-17T08:00:00.000Z",
         formattedTime: "08:00",
-        recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        recommendedWorkout: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
         workoutStaleReason: "before_deload",
         deloadAdjusted: true,
       },
@@ -391,7 +399,15 @@ describe("CoachTab.vue", () => {
         content: "Adjusted deload plan.",
         timestamp: "2026-12-17T09:00:00.000Z",
         formattedTime: "09:00",
-        recommendedWorkout: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        recommendedWorkout: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
         workoutStaleReason: null,
         deloadAdjusted: true,
       },

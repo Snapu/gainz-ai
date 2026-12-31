@@ -1,10 +1,14 @@
 import { ok, Result } from "neverthrow";
 import type { ExerciseMuscleMapRepository } from "@/modules/sharedKernel/application";
 
-const STORAGE_KEY = "exerciseMuscleMap";
+const STORAGE_KEY = "exerciseMetadata-v2";
+const LEGACY_STORAGE_KEY = "exerciseMuscleMap";
 
 const readStoredMap = Result.fromThrowable(
-  () => localStorage.getItem(STORAGE_KEY),
+  () => {
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+    return localStorage.getItem(STORAGE_KEY);
+  },
   () => "storage-read-failed" as const,
 );
 
@@ -33,6 +37,7 @@ function saveStoredMuscleMapInfra(map: Record<string, unknown>): void {
 }
 
 function clearStoredMuscleMapInfra(): void {
+  localStorage.removeItem(LEGACY_STORAGE_KEY);
   localStorage.removeItem(STORAGE_KEY);
 }
 

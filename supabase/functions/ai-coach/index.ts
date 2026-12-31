@@ -44,7 +44,6 @@ import {
 import {
   type GuardrailOverride,
   hasExplicitUserQuestion,
-  isNegatedOrSkepticalDeloadQuestion,
   postProcessCoachingAdvice,
 } from "./postProcess.ts";
 import {
@@ -316,12 +315,12 @@ async function executeCoachAction(
 ) {
   const isPlanningMode = dto.mode === "planning";
   const allowPlanUpdate = shouldAllowPlanUpdate(dto.mode, dto.question);
-  const allowStartDeload =
+  const allowDeloadProposal =
+    dto.mode === "execution" &&
     dto.insights.deloadStatus !== "active" &&
-    hasExplicitUserQuestion(dto.question) &&
-    !isNegatedOrSkepticalDeloadQuestion(dto.question);
+    !(dto.insights.isInPostDeloadReentry === true && !hasExplicitUserQuestion(dto.question));
   const thinkingLevel = isPlanningMode ? "medium" : "low";
-  const maxOutputTokens = isPlanningMode || allowPlanUpdate ? 8192 : 4096;
+  const maxOutputTokens = isPlanningMode || allowPlanUpdate ? 12288 : 4096;
   const isExtendedExecutionTimeout =
     dto.previousMessages.length === 0 || dto.workoutPhase === "planning";
   const timeoutMs =
@@ -338,7 +337,7 @@ async function executeCoachAction(
     dto.muscleGroups,
     dto.mode,
     allowPlanUpdate,
-    allowStartDeload,
+    allowDeloadProposal,
   );
 
   // streamWithFallback handles infrastructure resilience only (429/5xx/timeout/invalid JSON).

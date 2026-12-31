@@ -43,8 +43,11 @@ describe("WorkoutExerciseCard", () => {
             exercise: {
               exerciseName: "Bench Press",
               targetSets: 3,
-              targetReps: "6-8",
-              targetWeight: "56 kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 8,
+              loadType: "external",
+              targetWeightKg: 56,
               targetRpe: 9,
             },
             isHighlighted: true,
@@ -74,7 +77,8 @@ describe("WorkoutExerciseCard", () => {
     app.unmount();
   });
 
-  it("renders BW when targetWeight is bodyweight or BW", async () => {
+  it("renders BW when loadType is bodyweight", async () => {
+    setLocale("en");
     const Host = defineComponent({
       setup() {
         return () =>
@@ -82,8 +86,10 @@ describe("WorkoutExerciseCard", () => {
             exercise: {
               exerciseName: "Pull Up",
               targetSets: 3,
-              targetReps: "8",
-              targetWeight: "BW",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "bodyweight",
             },
             isHighlighted: true,
           });
@@ -99,19 +105,33 @@ describe("WorkoutExerciseCard", () => {
     app.unmount();
   });
 
-  it("localizes pure and weighted German/English bodyweight targets", async () => {
+  it("localizes pure and weighted bodyweight targets in German with neutral foreground styling on pure bodyweight", async () => {
     setLocale("de");
     const Host = defineComponent({
       setup() {
-        return () =>
+        return () => [
           h(WorkoutExerciseCard, {
             exercise: {
               exerciseName: "Klimmzüge",
               targetSets: 3,
-              targetReps: "8",
-              targetWeight: "Körpergewicht + 10 kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "bodyweight",
             },
-          });
+          }),
+          h(WorkoutExerciseCard, {
+            exercise: {
+              exerciseName: "Klimmzüge Zusatzgewicht",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+              loadType: "weighted_bodyweight",
+              targetWeightKg: 10,
+            },
+          }),
+        ];
       },
     });
 
@@ -120,9 +140,13 @@ describe("WorkoutExerciseCard", () => {
     app.mount(container);
     await nextTick();
 
+    const pureBw = container.querySelector("[data-testid='bodyweight-load-value']");
+    expect(pureBw?.textContent?.trim()).toBe("Eigengew.");
+    expect(pureBw?.className).toContain("text-foreground");
     expect(container.textContent).toContain("Eigengew. + 10");
     expect(container.textContent).toContain("kg");
     app.unmount();
+    setLocale("en");
   });
 
   it("renders 0 kg when logged set weight is 0", async () => {
@@ -133,7 +157,9 @@ describe("WorkoutExerciseCard", () => {
             exercise: {
               exerciseName: "Dip",
               targetSets: 3,
-              targetReps: "10",
+              targetMetric: "reps",
+              targetRepsMin: 10,
+              targetRepsMax: 10,
             },
             isHighlighted: true,
             loggedSets: [
@@ -167,7 +193,9 @@ describe("WorkoutExerciseCard", () => {
             exercise: {
               exerciseName: "Bench Press",
               targetSets: 3,
-              targetReps: "5",
+              targetMetric: "reps",
+              targetRepsMin: 5,
+              targetRepsMax: 5,
             },
             isHighlighted: true,
             loggedSets: [
@@ -201,7 +229,9 @@ describe("WorkoutExerciseCard", () => {
             exercise: {
               exerciseName: "Incline DB Press",
               targetSets: 3,
-              targetReps: "8-10",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
               supersetId: "ss-1",
             },
             isHighlighted: true,
@@ -265,7 +295,7 @@ describe("WorkoutExerciseCard", () => {
     app.unmount();
   });
 
-  it("renders (2 × X kg) display hint for dumbbell exercises while keeping total weight intact", async () => {
+  it("renders (2 × X kg) display hint for paired dumbbell exercises while keeping total weight intact", async () => {
     setLocale("en");
     const Host = defineComponent({
       setup() {
@@ -274,16 +304,25 @@ describe("WorkoutExerciseCard", () => {
             exercise: {
               exerciseName: "Seitheben mit Kurzhanteln",
               targetSets: 3,
-              targetReps: "10-12",
-              targetWeight: "30kg",
+              targetMetric: "reps",
+              targetRepsMin: 10,
+              targetRepsMax: 12,
+              loadType: "external",
+              targetWeightKg: 30,
+              equipmentType: "dumbbell",
+              isPairedDumbbell: true,
             },
           }),
           h(WorkoutExerciseCard, {
             exercise: {
               exerciseName: "Bankdrücken",
               targetSets: 3,
-              targetReps: "6-10",
-              targetWeight: "78kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 78,
+              equipmentType: "barbell",
             },
           }),
         ];
@@ -302,7 +341,7 @@ describe("WorkoutExerciseCard", () => {
     app.unmount();
   });
 
-  it("does not render (2 × X kg) hint for unilateral/single dumbbell lifts or pre-multiplied targets", async () => {
+  it("does not render (2 × X kg) hint for unilateral/single dumbbell lifts or non-external loads", async () => {
     setLocale("en");
     const Host = defineComponent({
       setup() {
@@ -311,32 +350,41 @@ describe("WorkoutExerciseCard", () => {
             exercise: {
               exerciseName: "Kurzhantelrudern",
               targetSets: 3,
-              targetReps: "8-10",
-              targetWeight: "30kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 30,
             },
           }),
           h(WorkoutExerciseCard, {
             exercise: {
               exerciseName: "Dumbbell Goblet Squat",
               targetSets: 3,
-              targetReps: "10-12",
-              targetWeight: "24kg",
+              targetMetric: "reps",
+              targetRepsMin: 10,
+              targetRepsMax: 12,
+              loadType: "external",
+              targetWeightKg: 24,
+              isPairedDumbbell: false,
             },
           }),
           h(WorkoutExerciseCard, {
             exercise: {
-              exerciseName: "Seitheben mit Kurzhanteln",
+              exerciseName: "Pull-Ups",
               targetSets: 3,
-              targetReps: "10-12",
-              targetWeight: "2 × 15 kg",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 12,
+              loadType: "bodyweight",
             },
           }),
           h(WorkoutExerciseCard, {
             exercise: {
-              exerciseName: "Hammer Curls mit Kurzhanteln",
-              targetSets: 3,
-              targetReps: "8-12",
-              targetWeight: "2 * 15 kg",
+              exerciseName: "Hip Flexor Stretch",
+              targetSets: 2,
+              targetDurationSeconds: 45,
+              loadType: "none",
             },
           }),
         ];
@@ -353,47 +401,79 @@ describe("WorkoutExerciseCard", () => {
     app.unmount();
   });
 
-  it("shows (2 × X kg) hint for unitless bilateral dumbbell target and skips ranges or non-kg units", async () => {
+  it("renders localized per-side cue for unilateral reps/duration targets and omits it for bilateral or distance exercises", async () => {
     setLocale("en");
-    const Host = defineComponent({
+    const HostEn = defineComponent({
       setup() {
         return () => [
           h(WorkoutExerciseCard, {
             exercise: {
-              exerciseName: "Seitheben mit Kurzhanteln",
+              exerciseName: "Bulgarian Split Squat",
               targetSets: 3,
-              targetReps: "10-12",
-              targetWeight: "30",
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 12,
+              isUnilateral: true,
             },
           }),
           h(WorkoutExerciseCard, {
             exercise: {
-              exerciseName: "Seitheben mit Kurzhanteln",
+              exerciseName: "Side Plank",
               targetSets: 3,
-              targetReps: "10-12",
-              targetWeight: "28-32kg",
+              targetMetric: "duration",
+              targetDurationSeconds: 45,
+              isUnilateral: true,
             },
           }),
           h(WorkoutExerciseCard, {
             exercise: {
-              exerciseName: "Hammer Curls mit Kurzhanteln",
+              exerciseName: "Single-Arm Carry",
               targetSets: 3,
-              targetReps: "8-12",
-              targetWeight: "65 lb",
+              targetMetric: "distance",
+              targetDistanceMeters: 30,
+              isUnilateral: true,
             },
           }),
         ];
       },
     });
 
-    const container = document.createElement("div");
-    const app = createApp(Host);
-    app.mount(container);
+    const containerEn = document.createElement("div");
+    const appEn = createApp(HostEn);
+    appEn.mount(containerEn);
     await nextTick();
 
-    const hints = container.querySelectorAll("[data-testid='dumbbell-per-hand-hint']");
-    expect(hints).toHaveLength(1);
-    expect(hints[0]?.textContent?.trim()).toBe("(2 × 15 kg)");
-    app.unmount();
+    const enHints = Array.from(
+      containerEn.querySelectorAll("[data-testid='unilateral-per-side-hint']"),
+    ).map((el) => el.textContent?.trim());
+    expect(enHints).toEqual(["/ side", "/ side"]);
+    expect(containerEn.textContent).toContain("8–12");
+    appEn.unmount();
+
+    setLocale("de");
+    const HostDe = defineComponent({
+      setup() {
+        return () =>
+          h(WorkoutExerciseCard, {
+            exercise: {
+              exerciseName: "Einbeinige Kniebeuge",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              isUnilateral: true,
+            },
+          });
+      },
+    });
+    const containerDe = document.createElement("div");
+    const appDe = createApp(HostDe);
+    appDe.mount(containerDe);
+    await nextTick();
+    expect(
+      containerDe.querySelector("[data-testid='unilateral-per-side-hint']")?.textContent?.trim(),
+    ).toBe("/ Seite");
+    appDe.unmount();
+    setLocale("en");
   });
 });

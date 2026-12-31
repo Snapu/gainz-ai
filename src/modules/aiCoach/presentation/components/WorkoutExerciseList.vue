@@ -3,7 +3,11 @@ import { computed } from "vue";
 import { collectValidSupersetIds } from "@/modules/aiCoach/domain";
 import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import { t } from "@/shared/presentation/i18n";
-import { type DisplayExercise, formatExercisePrescription } from "../helpers/aiCoachPageHelpers";
+import {
+  type DisplayExercise,
+  formatExerciseLoad,
+  formatExercisePrescription,
+} from "../helpers/aiCoachPageHelpers";
 
 interface WorkoutExerciseListItem extends DisplayExercise {
   restSeconds?: number;
@@ -91,8 +95,8 @@ function formatSupersetLabel(supersetId: string): string {
           <span class="font-bold text-foreground/85">
             {{ formatExercisePrescription(ex) }}
           </span>
-          <span v-if="ex.targetWeight" class="font-bold text-primary">
-            {{ ex.targetWeight }}
+          <span v-if="formatExerciseLoad(ex)" class="font-bold text-primary">
+            {{ formatExerciseLoad(ex)?.full }}
           </span>
           <span v-if="showRest && ex.restSeconds" class="font-semibold text-muted-foreground/60">
             · {{ ex.restSeconds }} {{ t("common.s") }}

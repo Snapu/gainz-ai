@@ -288,54 +288,83 @@ describe("handleAiCoachRequest", () => {
     expect(await response.json()).toEqual({ error: "unauthorized" });
   });
 
-  it("omits startDeload from schema and strips startDeload on automated turns while allowing explicit request", async () => {
+  it("exposes deloadProposal in execution mode when not active (without text regexes), suppresses it on automated reentry turns and active deload, and strips hallucinated proposals on active deload", async () => {
     const streamSpy = vi.fn(async (_options: { responseJsonSchema?: unknown }) => ({
-      data: { coachMessage: "Normal workout", startDeload: true },
+      data: {
+        coachMessage: "Fatigue is elevated — consider a 7-day deload.",
+        deloadProposal: { reason: "Accumulated fatigue across 6 weeks." },
+      },
       model: "gemini-3.8-flash",
     }));
-    const automatedDeps = createDeps({
+    const deps = createDeps({
       streamWithFallback: streamSpy as unknown as NonNullable<
         AiCoachHandlerDeps["streamWithFallback"]
       >,
     });
 
+    // Automated execution turn when deloadStatus='none' allows non-destructive deloadProposal
     const resAutomated = await handleAiCoachRequest(
       createJsonRequest(createValidCoachDto({ mode: "execution" })),
-      automatedDeps.deps,
+      deps.deps,
     );
     expect(resAutomated.status).toBe(200);
     const automatedSchema = streamSpy.mock.calls[0]?.[0]?.responseJsonSchema as
       | { properties?: Record<string, unknown>; propertyOrdering?: string[] }
       | undefined;
-    expect(automatedSchema?.properties?.startDeload).toBeUndefined();
-    expect(automatedSchema?.propertyOrdering).not.toContain("startDeload");
+    expect(automatedSchema?.properties?.deloadProposal).toBeDefined();
+    expect(automatedSchema?.propertyOrdering).toContain("deloadProposal");
+    const autoEvents = await readSseEvents(resAutomated);
+    const autoComplete = autoEvents.find((e) => e.event === "complete")?.data as {
+      advice?: { deloadProposal?: { reason: string } };
+    };
+    expect(autoComplete?.advice?.deloadProposal).toEqual({
+      reason: "Accumulated fatigue across 6 weeks.",
+    });
 
-    const autoRes = await handleAiCoachRequest(
+    // Automated turn during PostDeloadReentry omits and strips deloadProposal
+    const reentryRes = await handleAiCoachRequest(
       createJsonRequest(
         createValidCoachDto({
           mode: "execution",
-          question: "Please generate a new 2-week mesocycle plan.",
+          insights: {
+            ...createValidCoachDto().insights,
+            deloadStatus: "completed",
+            isInPostDeloadReentry: true,
+          },
         }),
       ),
-      automatedDeps.deps,
+      deps.deps,
     );
-    const autoEvents = await readSseEvents(autoRes);
-    const autoComplete = autoEvents.find((e) => e.event === "complete")?.data as {
-      advice?: { startDeload?: boolean };
+    const reentrySchema = streamSpy.mock.calls[1]?.[0]?.responseJsonSchema as
+      | { properties?: Record<string, unknown> }
+      | undefined;
+    expect(reentrySchema?.properties?.deloadProposal).toBeUndefined();
+    const reentryEvents = await readSseEvents(reentryRes);
+    const reentryComplete = reentryEvents.find((e) => e.event === "complete")?.data as {
+      advice?: { deloadProposal?: { reason: string } };
     };
-    expect(autoComplete?.advice?.startDeload).toBeUndefined();
+    expect(reentryComplete?.advice?.deloadProposal).toBeUndefined();
 
-    const explicitRes = await handleAiCoachRequest(
+    // Active deload omits deloadProposal from schema and strips any hallucinated proposal
+    const activeRes = await handleAiCoachRequest(
       createJsonRequest(
-        createValidCoachDto({ mode: "execution", question: "Start a deload week please" }),
+        createValidCoachDto({
+          mode: "execution",
+          question: "Start a deload",
+          insights: { ...createValidCoachDto().insights, deloadStatus: "active" },
+        }),
       ),
-      automatedDeps.deps,
+      deps.deps,
     );
-    const explicitEvents = await readSseEvents(explicitRes);
-    const explicitComplete = explicitEvents.find((e) => e.event === "complete")?.data as {
-      advice?: { startDeload?: boolean };
+    const activeSchema = streamSpy.mock.calls[2]?.[0]?.responseJsonSchema as
+      | { properties?: Record<string, unknown> }
+      | undefined;
+    expect(activeSchema?.properties?.deloadProposal).toBeUndefined();
+    const activeEvents = await readSseEvents(activeRes);
+    const activeComplete = activeEvents.find((e) => e.event === "complete")?.data as {
+      advice?: { deloadProposal?: { reason: string } };
     };
-    expect(explicitComplete?.advice?.startDeload).toBe(true);
+    expect(activeComplete?.advice?.deloadProposal).toBeUndefined();
   });
 
   it("streams SSE with security headers, low thinking, and optional plan-first schema for execution chat questions while preserving immediate preview streaming", async () => {
@@ -380,7 +409,7 @@ describe("handleAiCoachRequest", () => {
       "trainingPlan",
       "coachMessage",
       "scratchpad",
-      "startDeload",
+      "deloadProposal",
       "suggestedFollowUps",
       "recommendedWorkout",
     ]);
@@ -444,7 +473,6 @@ describe("handleAiCoachRequest", () => {
       "recommendedWorkout",
       "coachMessage",
       "scratchpad",
-      "startDeload",
       "suggestedFollowUps",
     ]);
   });
@@ -472,8 +500,13 @@ describe("handleAiCoachRequest", () => {
         {
           exerciseName: "Barbell Bench Press",
           targetSets: 3,
-          targetReps: "8-10",
+          targetMetric: "reps",
+          targetRepsMin: 8,
+          targetRepsMax: 10,
           restSeconds: 150,
+          equipmentType: "barbell",
+          loadType: "external",
+          targetWeightKg: 80,
         },
       ],
       trainingPlan: {
@@ -488,18 +521,26 @@ describe("handleAiCoachRequest", () => {
               {
                 exerciseName: "Barbell Bench Press",
                 targetSets: 3,
-                targetReps: "8-10",
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 10,
                 primaryMuscle: "Chest",
                 movementPattern: "compound_push",
                 equipmentType: "barbell",
+                loadType: "external",
+                targetWeightKg: 80,
               },
               {
                 exerciseName: "Cable Row",
                 targetSets: 3,
-                targetReps: "10-12",
+                targetMetric: "reps",
+                targetRepsMin: 10,
+                targetRepsMax: 12,
                 primaryMuscle: "Upper Back",
                 movementPattern: "compound_pull",
                 equipmentType: "cable",
+                loadType: "external",
+                targetWeightKg: 60,
               },
             ],
           },
@@ -511,7 +552,17 @@ describe("handleAiCoachRequest", () => {
       coachMessage: "Dein ausgewogener Unterkörper-Plan",
       suggestedFollowUps: [{ label: "Anpassen", prompt: "Kannst du eine Übung tauschen?" }],
       recommendedWorkout: [
-        { exerciseName: "Barbell Squat", targetSets: 3, targetReps: "6-8", restSeconds: 150 },
+        {
+          exerciseName: "Barbell Squat",
+          targetSets: 3,
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 8,
+          restSeconds: 150,
+          equipmentType: "barbell",
+          loadType: "external",
+          targetWeightKg: 100,
+        },
       ],
       trainingPlan: {
         cycleWeeks: 1,
@@ -525,35 +576,51 @@ describe("handleAiCoachRequest", () => {
               {
                 exerciseName: "Barbell Squat",
                 targetSets: 3,
-                targetReps: "6-8",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 8,
                 primaryMuscle: "Quads",
                 movementPattern: "compound_squat",
                 equipmentType: "barbell",
+                loadType: "external",
+                targetWeightKg: 100,
               },
               {
                 exerciseName: "Barbell Romanian Deadlift",
                 targetSets: 3,
-                targetReps: "8-10",
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 10,
                 primaryMuscle: "Hamstrings",
                 movementPattern: "compound_hinge",
                 equipmentType: "barbell",
+                loadType: "external",
+                targetWeightKg: 110,
               },
               {
                 exerciseName: "Bulgarian Split Squat",
                 targetSets: 3,
-                targetReps: "10-12",
+                targetMetric: "reps",
+                targetRepsMin: 10,
+                targetRepsMax: 12,
                 primaryMuscle: "Quads",
                 movementPattern: "compound_squat",
                 equipmentType: "dumbbell",
+                loadType: "external",
+                targetWeightKg: 40,
                 isUnilateral: true,
               },
               {
                 exerciseName: "Standing Barbell Calf Raise",
                 targetSets: 3,
-                targetReps: "12-15",
+                targetMetric: "reps",
+                targetRepsMin: 12,
+                targetRepsMax: 15,
                 primaryMuscle: "Calves",
                 movementPattern: "isolation",
                 equipmentType: "barbell",
+                loadType: "external",
+                targetWeightKg: 80,
               },
             ],
           },
@@ -615,7 +682,9 @@ describe("handleAiCoachRequest", () => {
               {
                 exerciseName: "Schrägbankdrücken Kurzhanteln",
                 targetSets: 4,
-                targetReps: "6-10",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
                 restSeconds: 75,
                 supersetId: "A",
                 primaryMuscle: "Chest",
@@ -623,7 +692,9 @@ describe("handleAiCoachRequest", () => {
               {
                 exerciseName: "Klimmzüge",
                 targetSets: 3,
-                targetReps: "6-10",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
                 restSeconds: 75,
                 supersetId: "A",
                 primaryMuscle: "Lats",
@@ -631,7 +702,9 @@ describe("handleAiCoachRequest", () => {
               {
                 exerciseName: "Seitheben mit Kurzhanteln",
                 targetSets: 3,
-                targetReps: "10-15",
+                targetMetric: "reps",
+                targetRepsMin: 10,
+                targetRepsMax: 15,
                 restSeconds: 45,
                 primaryMuscle: "Side Delts",
               },
@@ -655,7 +728,9 @@ describe("handleAiCoachRequest", () => {
               {
                 exerciseName: "Schrägbankdrücken Kurzhanteln",
                 targetSets: 4,
-                targetReps: "6-10",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
                 restSeconds: 75,
                 supersetId: "A",
                 primaryMuscle: "Chest",
@@ -663,7 +738,9 @@ describe("handleAiCoachRequest", () => {
               {
                 exerciseName: "Klimmzüge",
                 targetSets: 4,
-                targetReps: "6-10",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
                 restSeconds: 75,
                 supersetId: "A",
                 primaryMuscle: "Lats",
@@ -671,7 +748,9 @@ describe("handleAiCoachRequest", () => {
               {
                 exerciseName: "Seitheben mit Kurzhanteln",
                 targetSets: 3,
-                targetReps: "10-15",
+                targetMetric: "reps",
+                targetRepsMin: 10,
+                targetRepsMax: 15,
                 restSeconds: 45,
                 primaryMuscle: "Side Delts",
               },
@@ -746,16 +825,26 @@ describe("handleAiCoachRequest", () => {
               {
                 exerciseName: "Barbell Bench Press",
                 targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 10,
                 primaryMuscle: "Chest",
                 movementPattern: "compound_push",
                 equipmentType: "barbell",
+                loadType: "external",
+                targetWeightKg: 80,
               },
               {
                 exerciseName: "Cable Row",
                 targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 10,
+                targetRepsMax: 12,
                 primaryMuscle: "Upper Back",
                 movementPattern: "compound_pull",
                 equipmentType: "cable",
+                loadType: "external",
+                targetWeightKg: 60,
               },
             ],
           },
@@ -811,31 +900,42 @@ describe("handleAiCoachRequest", () => {
               {
                 exerciseName: "Schrägbankdrücken Kurzhanteln",
                 targetSets: 4,
-                targetReps: "6-10",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
                 restSeconds: 75,
                 supersetId: "A",
                 primaryMuscle: "Chest",
                 movementPattern: "compound_push",
                 equipmentType: "dumbbell",
+                loadType: "external",
+                targetWeightKg: 60,
               },
               {
                 exerciseName: "Klimmzüge",
                 targetSets: 4,
-                targetReps: "6-10",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
                 restSeconds: 75,
                 supersetId: "A",
                 primaryMuscle: "Lats",
                 movementPattern: "compound_pull",
                 equipmentType: "bodyweight",
+                loadType: "bodyweight",
               },
               {
                 exerciseName: "Seitheben mit Kurzhanteln",
                 targetSets: 3,
-                targetReps: "10-15",
+                targetMetric: "reps",
+                targetRepsMin: 10,
+                targetRepsMax: 15,
                 restSeconds: 45,
                 primaryMuscle: "Side Delts",
                 movementPattern: "isolation",
                 equipmentType: "dumbbell",
+                loadType: "external",
+                targetWeightKg: 24,
               },
             ],
           },
@@ -857,29 +957,40 @@ describe("handleAiCoachRequest", () => {
               {
                 exerciseName: "Schrägbankdrücken Kurzhanteln",
                 targetSets: 6,
-                targetReps: "6-10",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
                 restSeconds: 180,
                 primaryMuscle: "Chest",
                 movementPattern: "compound_push",
                 equipmentType: "dumbbell",
+                loadType: "external",
+                targetWeightKg: 60,
               },
               {
                 exerciseName: "Klimmzüge",
                 targetSets: 6,
-                targetReps: "6-10",
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
                 restSeconds: 180,
                 primaryMuscle: "Lats",
                 movementPattern: "compound_pull",
                 equipmentType: "bodyweight",
+                loadType: "bodyweight",
               },
               {
                 exerciseName: "Seitheben mit Kurzhanteln",
                 targetSets: 6,
-                targetReps: "10-15",
+                targetMetric: "reps",
+                targetRepsMin: 10,
+                targetRepsMax: 15,
                 restSeconds: 120,
                 primaryMuscle: "Side Delts",
                 movementPattern: "isolation",
                 equipmentType: "dumbbell",
+                loadType: "external",
+                targetWeightKg: 24,
               },
             ],
           },
@@ -2295,7 +2406,7 @@ describe("TICKET-019 token usage metering and cost caps", () => {
     );
     await readSseEvents(planningRes);
     await Promise.all(planningDeps.waitUntilPromises);
-    expect(planningDeps.streamSpy.mock.calls[0]?.[0]?.maxOutputTokens).toBe(8192);
+    expect(planningDeps.streamSpy.mock.calls[0]?.[0]?.maxOutputTokens).toBe(12288);
 
     const recordTokenUsageSpy = vi.fn(async () => true);
     const chatStreamSpy = vi.fn(async (opts: StreamWithFallbackOptions<unknown>) => {
@@ -2327,7 +2438,7 @@ describe("TICKET-019 token usage metering and cost caps", () => {
     );
     await readSseEvents(chatRes);
     await Promise.all(chatDeps.waitUntilPromises);
-    expect(chatStreamSpy.mock.calls[0]?.[0]?.maxOutputTokens).toBe(8192);
+    expect(chatStreamSpy.mock.calls[0]?.[0]?.maxOutputTokens).toBe(12288);
     // Normal chat without emitted trainingPlan MUST be recorded as "chat", not "plan_update"
     expect(recordTokenUsageSpy).toHaveBeenCalledWith(
       expect.any(String),
@@ -2360,7 +2471,7 @@ describe("TICKET-019 token usage metering and cost caps", () => {
     );
     expect(classifyRes.status).toBe(200);
     await Promise.all(classifyDeps.waitUntilPromises);
-    expect(classifyDeps.generateSpy.mock.calls[0]?.[0]?.maxOutputTokens).toBe(4096);
+    expect(classifyDeps.generateSpy.mock.calls[0]?.[0]?.maxOutputTokens).toBe(8192);
   });
 
   it("records multi-attempt fallback usage via waitUntil on coach success and failure without reversing cost on refund", async () => {
@@ -2891,8 +3002,11 @@ describe("TICKET-019 token usage metering and cost caps", () => {
             {
               exerciseName: "Bench Press",
               targetSets: 3,
-              targetReps: "6-10",
-              targetWeight: "80.5kg",
+              targetMetric: "reps",
+              targetRepsMin: 6,
+              targetRepsMax: 10,
+              loadType: "external",
+              targetWeightKg: 80.5,
             },
           ],
         },

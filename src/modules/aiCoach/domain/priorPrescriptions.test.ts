@@ -8,8 +8,13 @@ function makeCoachMsg(
   recommendedWorkout: Array<{
     exerciseName: string;
     targetSets: number;
-    targetReps?: string;
-    targetWeight?: string;
+    targetMetric?: "reps" | "duration" | "distance";
+    targetRepsMin?: number;
+    targetRepsMax?: number;
+    targetDurationSeconds?: number;
+    targetDistanceMeters?: number;
+    loadType?: "external" | "bodyweight" | "weighted_bodyweight" | "none";
+    targetWeightKg?: number;
     targetRpe?: number;
   }>,
 ): CoachingMessage {
@@ -31,8 +36,11 @@ describe("extractPriorPrescriptions", () => {
           {
             exerciseName: "Bankdrücken",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "75.5kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 75.5,
             targetRpe: 8,
           },
         ]),
@@ -42,14 +50,22 @@ describe("extractPriorPrescriptions", () => {
           {
             exerciseName: "Bankdrücken",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "78kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 78,
             targetRpe: 8.5,
           },
           {
             exerciseName: "Planks",
             targetSets: 3,
-            targetWeight: "Bodyweight",
+            loadType: "bodyweight",
+          },
+          {
+            exerciseName: "Hip Flexor Stretch",
+            targetSets: 2,
+            loadType: "none",
           },
         ]),
       ],
@@ -58,8 +74,11 @@ describe("extractPriorPrescriptions", () => {
           {
             exerciseName: "Bankdrücken",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "80.5kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 80.5,
           },
         ]),
       ],
@@ -68,8 +87,11 @@ describe("extractPriorPrescriptions", () => {
           {
             exerciseName: "Squat",
             targetSets: 3,
-            targetReps: "5",
-            targetWeight: "120kg",
+            targetMetric: "reps",
+            targetRepsMin: 5,
+            targetRepsMax: 5,
+            loadType: "external",
+            targetWeightKg: 120,
           },
         ]),
       ],
@@ -78,11 +100,13 @@ describe("extractPriorPrescriptions", () => {
     const result = extractPriorPrescriptions(sessions, "2026-12-03");
 
     expect(result.bankdrücken).toEqual({
-      targetReps: "6-10",
+      targetRepsMin: 6,
+      targetRepsMax: 10,
       targetWeightKg: 78,
       targetRpe: 8.5,
     });
     expect(result.planks).toEqual({});
+    expect(result["hip flexor stretch"]).toEqual({});
     expect(result.squat).toBeUndefined();
   });
 
@@ -96,8 +120,11 @@ describe("extractPriorPrescriptions", () => {
           {
             exerciseName: "Seated Cable Row",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "70kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 70,
             targetRpe: 8.5,
           },
         ],
@@ -106,27 +133,34 @@ describe("extractPriorPrescriptions", () => {
 
     const result = extractPriorPrescriptions({}, "2026-12-03", plan);
     expect(result["seated cable row"]).toEqual({
-      targetReps: "6-10",
+      targetRepsMin: 6,
+      targetRepsMax: 10,
       targetWeightKg: 70,
       targetRpe: 8.5,
     });
   });
 
-  it("parses pair weights (2 × 15 kg -> 30), ranges (75-80kg -> 80), and BW + 20kg -> 20, while gating by timestamp", () => {
+  it("reads numeric targetWeightKg for external and weighted_bodyweight loads while gating by timestamp", () => {
     const sessions: Record<string, CoachingMessage[]> = {
       "2026-11-20": [
         makeCoachMsg("2026-11-20T10:00:00Z", [
           {
             exerciseName: "Seitheben mit Kurzhanteln",
             targetSets: 3,
-            targetReps: "10-12",
-            targetWeight: "2 × 15 kg",
+            targetMetric: "reps",
+            targetRepsMin: 10,
+            targetRepsMax: 12,
+            loadType: "external",
+            targetWeightKg: 30,
           },
           {
             exerciseName: "Pull-Ups",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "BW + 20kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "weighted_bodyweight",
+            targetWeightKg: 20,
           },
         ]),
       ],
@@ -135,8 +169,11 @@ describe("extractPriorPrescriptions", () => {
           {
             exerciseName: "Bankdrücken",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "75-80kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 80,
           },
         ]),
         // Same-day post-workout recommendation generated AFTER 10:00 morning session -> must NOT match morning log!
@@ -144,8 +181,11 @@ describe("extractPriorPrescriptions", () => {
           {
             exerciseName: "Bankdrücken",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "80.5kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 80.5,
           },
         ]),
       ],
@@ -172,8 +212,11 @@ describe("extractPriorPrescriptions", () => {
           {
             exerciseName: "Bench Press",
             targetSets: 3,
-            targetReps: "6-10",
-            targetWeight: "80kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 80,
             targetRpe: 8.5,
           },
         ]),
@@ -183,8 +226,11 @@ describe("extractPriorPrescriptions", () => {
           {
             exerciseName: "Bench Press",
             targetSets: 2,
-            targetReps: "6-10",
-            targetWeight: "60kg",
+            targetMetric: "reps",
+            targetRepsMin: 6,
+            targetRepsMax: 10,
+            loadType: "external",
+            targetWeightKg: 60,
             targetRpe: 6.5,
           },
         ]),
@@ -200,7 +246,8 @@ describe("extractPriorPrescriptions", () => {
     );
 
     expect(result["bench press"]).toEqual({
-      targetReps: "6-10",
+      targetRepsMin: 6,
+      targetRepsMax: 10,
       targetWeightKg: 80,
       targetRpe: 8.5,
     });
@@ -215,8 +262,11 @@ describe("extractPriorPrescriptions", () => {
           {
             exerciseName: "Bench Press",
             targetSets: 2,
-            targetReps: "8",
-            targetWeight: "70kg",
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+            loadType: "external",
+            targetWeightKg: 70,
             targetRpe: 6.5,
           },
         ]),

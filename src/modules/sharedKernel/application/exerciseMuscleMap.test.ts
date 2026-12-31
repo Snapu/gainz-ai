@@ -3,6 +3,7 @@ import { createExerciseMuscleMapRepository } from "@/modules/platform/infrastruc
 import {
   applyAiCleanupResults,
   clearLearnedMap,
+  type ExerciseMuscleMapRepository,
   getLearnedMapSize,
   getLearnedMuscleMap,
   learnFromCoachingAdvice,
@@ -193,15 +194,71 @@ describe("applyAiCleanupResults", () => {
     expect(entry?.secondaryMuscles[0]?.contribution).toBe(0.2);
   });
 
-  it("applies multiple classifications in one call", () => {
+  it("applies multiple classifications in one call with full ExerciseMetadata and strips invalid paired flags", () => {
     // Use exercises NOT in the default map
     applyAiCleanupResults(
       [
-        { exerciseName: "Pec Deck", primaryMuscle: "Chest", confidence: 0.9 },
-        { exerciseName: "Sissy Squat", primaryMuscle: "Quads", confidence: 0.85 },
+        {
+          exerciseName: "Pec Deck",
+          primaryMuscle: "Chest",
+          equipmentType: "machine",
+          movementPattern: "isolation",
+          isPairedDumbbell: true,
+          confidence: 0.9,
+        },
+        {
+          exerciseName: "Sissy Squat",
+          primaryMuscle: "Quads",
+          equipmentType: "bodyweight",
+          movementPattern: "compound_squat",
+          confidence: 0.85,
+        },
+        {
+          exerciseName: "Seated DB Curl Custom",
+          primaryMuscle: "Biceps",
+          equipmentType: "dumbbell",
+          movementPattern: "isolation",
+          isPairedDumbbell: true,
+          confidence: 0.92,
+        },
       ],
       repository,
     );
-    expect(getLearnedMapSize(repository)).toBe(2);
+    expect(getLearnedMapSize(repository)).toBe(3);
+    const map = getLearnedMuscleMap(repository);
+    expect(map["pec deck"]).toMatchObject({
+      primaryMuscle: "Chest",
+      equipmentType: "machine",
+      movementPattern: "isolation",
+    });
+    expect(map["pec deck"]?.isPairedDumbbell).toBeUndefined();
+    expect(map["seated db curl custom"]).toMatchObject({
+      primaryMuscle: "Biceps",
+      equipmentType: "dumbbell",
+      movementPattern: "isolation",
+      isPairedDumbbell: true,
+    });
+  });
+
+  it("validates stored ExerciseMetadata fields strictly at the ACL boundary on load", () => {
+    const rawRepo: ExerciseMuscleMapRepository = {
+      load: () => ({
+        "corrupt exercise": {
+          primaryMuscle: "Chest",
+          secondaryMuscles: [{ muscleGroup: "NotAMuscle", contribution: 0.5 }],
+          equipmentType: "invalid_station",
+          movementPattern: "invalid_pattern",
+          isPairedDumbbell: true,
+          updatedAt: Date.now(),
+        },
+      }),
+      save: () => {},
+      clear: () => {},
+    };
+    const loaded = getLearnedMuscleMap(rawRepo);
+    expect(loaded["corrupt exercise"]).toEqual({
+      primaryMuscle: "Chest",
+      secondaryMuscles: [],
+    });
   });
 });

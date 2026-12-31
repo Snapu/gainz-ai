@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   buildTrainingPlanSummary,
+  extractDeloadProposalFromMessageContent,
   extractTrainingPlanFromMessageContent,
   findLatestPendingPlanProposal,
   isWorkoutSupersededByPlanAdoption,
+  resolveDeloadProposalStatus,
   resolvePlanProposalStatus,
 } from "./planProposal";
-import type { CoachingMessage } from "./types";
+import type { CoachingAdvice, CoachingMessage } from "./types";
 
-const samplePlan = {
+const samplePlan: NonNullable<CoachingAdvice["trainingPlan"]> = {
   cycleWeeks: 2,
   sessions: [
     {
@@ -20,33 +22,44 @@ const samplePlan = {
         {
           exerciseName: "Schrägbankdrücken Kurzhanteln",
           targetSets: 4,
-          targetReps: "6-10",
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
           restSeconds: 75,
           supersetId: "A",
           primaryMuscle: "Chest",
           secondaryMuscles: [{ muscleGroup: "Triceps", contribution: 0.5 }],
           movementPattern: "compound_push" as const,
           equipmentType: "dumbbell" as const,
+          loadType: "external" as const,
+          targetWeightKg: 64,
         },
         {
           exerciseName: "Klimmzüge",
           targetSets: 4,
-          targetReps: "6-10",
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
           restSeconds: 75,
           supersetId: "A",
           primaryMuscle: "Lats",
           secondaryMuscles: [{ muscleGroup: "Biceps", contribution: 0.5 }],
           movementPattern: "compound_pull" as const,
           equipmentType: "bodyweight" as const,
+          loadType: "bodyweight" as const,
         },
         {
           exerciseName: "Bulgarian Split Squat",
           targetSets: 3,
-          targetReps: "8-12",
+          targetMetric: "reps",
+          targetRepsMin: 8,
+          targetRepsMax: 12,
           restSeconds: 90,
           primaryMuscle: "Quads",
           movementPattern: "compound_squat" as const,
           equipmentType: "dumbbell" as const,
+          loadType: "external" as const,
+          targetWeightKg: 52,
           isUnilateral: true,
         },
       ],
@@ -60,22 +73,29 @@ const samplePlan = {
         {
           exerciseName: "Schrägbankdrücken Kurzhanteln",
           targetSets: 4,
-          targetReps: "6-10",
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
           restSeconds: 75,
           supersetId: "A",
           primaryMuscle: "Chest",
           movementPattern: "compound_push" as const,
           equipmentType: "dumbbell" as const,
+          loadType: "external" as const,
+          targetWeightKg: 66,
         },
         {
           exerciseName: "Klimmzüge",
           targetSets: 4,
-          targetReps: "6-10",
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 10,
           restSeconds: 75,
           supersetId: "A",
           primaryMuscle: "Lats",
           movementPattern: "compound_pull" as const,
           equipmentType: "bodyweight" as const,
+          loadType: "bodyweight" as const,
         },
       ],
     },
@@ -165,7 +185,15 @@ describe("planProposal domain logic", () => {
             weekNumber: 1,
             sessionLabel: "Legacy Day 1",
             focusDescription: "Push",
-            exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 8,
+              },
+            ],
           },
         ],
       },
@@ -236,5 +264,66 @@ describe("planProposal domain logic", () => {
     expect(isWorkoutSupersededByPlanAdoption(reAdoptedTimeline, 0)).toBe(false);
     expect(isWorkoutSupersededByPlanAdoption(reAdoptedTimeline, 1)).toBe(true);
     expect(isWorkoutSupersededByPlanAdoption(reAdoptedTimeline, 2)).toBe(true);
+  });
+
+  it("resolves DeloadProposal pending, accepted, and cancel-safe superseded states", () => {
+    const first: CoachingMessage = {
+      id: "d1",
+      role: "coach",
+      content: JSON.stringify({
+        coachMessage: "Consider a deload.",
+        deloadProposal: { reason: "High fatigue." },
+      }),
+      sessionId: "2026-12-30",
+      timestamp: "2026-12-30T09:00:00.000Z",
+      logsCount: 0,
+    };
+    const second: CoachingMessage = {
+      id: "d2",
+      role: "coach",
+      content: JSON.stringify({
+        coachMessage: "Updated deload suggestion.",
+        deloadProposal: { reason: "6 weeks straight." },
+      }),
+      sessionId: "2026-12-30",
+      timestamp: "2026-12-30T10:00:00.000Z",
+      logsCount: 0,
+    };
+
+    expect(extractDeloadProposalFromMessageContent(first.content)).toEqual({
+      reason: "High fatigue.",
+    });
+    expect(resolveDeloadProposalStatus(first, [first], [], false)).toBe("pending");
+    expect(resolveDeloadProposalStatus(first, [first, second], [], false)).toBe("superseded");
+    expect(resolveDeloadProposalStatus(second, [first, second], [], false)).toBe("pending");
+    // Active deload supersedes unaccepted proposals
+    expect(resolveDeloadProposalStatus(second, [second], [], true)).toBe("superseded");
+    // A deload started (and even later canceled) at startedAt >= message.timestamp permanently supersedes it
+    expect(
+      resolveDeloadProposalStatus(
+        second,
+        [second],
+        [{ startedAt: "2026-12-30T10:05:00.000Z" }],
+        false,
+      ),
+    ).toBe("superseded");
+    // Earlier historical deloads do NOT supersede a newer proposal
+    expect(
+      resolveDeloadProposalStatus(
+        second,
+        [second],
+        [{ startedAt: "2026-12-01T10:00:00.000Z" }],
+        false,
+      ),
+    ).toBe("pending");
+    // Accepted proposal stays accepted permanently
+    expect(
+      resolveDeloadProposalStatus(
+        { ...second, deloadProposalAcceptedAt: "2026-12-30T10:01:00.000Z" },
+        [second],
+        [{ startedAt: "2026-12-30T10:01:00.000Z" }],
+        true,
+      ),
+    ).toBe("accepted");
   });
 });

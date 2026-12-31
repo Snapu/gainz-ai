@@ -4,7 +4,11 @@ import { storeToRefs } from "pinia";
 import { computed, nextTick, ref, watch } from "vue";
 import { useDeloadStore } from "@/modules/deload/presentation";
 import { useExerciseMuscleMapStore, useRestTimerStore } from "@/modules/platform/presentation";
-import { exerciseNameKey, formatDurationMinutes } from "@/modules/sharedKernel/presentation";
+import {
+  exerciseNameKey,
+  formatDurationMinutes,
+  type LoadType,
+} from "@/modules/sharedKernel/presentation";
 import { resolveManualPhasePrefill } from "@/modules/trainingInsights/presentation";
 import type { ExerciseLog } from "@/modules/trainingLogs/presentation";
 import {
@@ -34,6 +38,9 @@ const props = defineProps<{
     distance?: number;
     duration?: number;
     rpe?: number;
+    isPairedDumbbell?: boolean;
+    isUnilateral?: boolean;
+    loadType?: LoadType;
   } | null;
   logToEdit?: ExerciseLog | null;
   /** Rest duration in seconds to start after saving a set. Provided by the caller. */
@@ -112,15 +119,20 @@ function isPositiveMetric(value: number | null | undefined): boolean {
   return value != null && value > 0;
 }
 
-function resolveVisibleMetrics(metrics: Partial<Record<MetricKey, number | null>>): VisibleMetrics {
+function resolveVisibleMetrics(
+  metrics: Partial<Record<MetricKey, number | null>>,
+  loadType?: LoadType,
+): VisibleMetrics {
   const hasDistance = isPositiveMetric(metrics.distance);
   const hasDuration = isPositiveMetric(metrics.duration);
+  const hasWeight = isPositiveMetric(metrics.weight);
+  const hideEmptyWeight = !hasWeight && (loadType === "bodyweight" || loadType === "none");
   if (!hasDistance && !hasDuration) {
-    return { reps: true, weight: true, distance: false, duration: false };
+    return { reps: true, weight: !hideEmptyWeight, distance: false, duration: false };
   }
   return {
     reps: isPositiveMetric(metrics.reps),
-    weight: isPositiveMetric(metrics.weight),
+    weight: hasWeight,
     distance: hasDistance,
     duration: hasDuration,
   };
@@ -175,7 +187,43 @@ function pillButtonClass(active: boolean): string {
 const activeDistanceSteps = computed(() => DISTANCE_STEPS[distanceUnit.value]);
 const activeDurationSteps = computed(() => DURATION_STEPS[durationUnit.value]);
 
-const isDumbbellExercise = computed(() => /kurzhantel|dumbbell/i.test(formExerciseName.value));
+const isPairedDumbbellExercise = computed(() => {
+  const currentKey = exerciseNameKey(formExerciseName.value);
+  if (!currentKey) return false;
+  if (
+    props.prefillData?.exerciseName &&
+    exerciseNameKey(props.prefillData.exerciseName) === currentKey &&
+    props.prefillData.isPairedDumbbell !== undefined
+  ) {
+    return props.prefillData.isPairedDumbbell;
+  }
+  return muscleMapStore.resolveExerciseMetadata(formExerciseName.value)?.isPairedDumbbell === true;
+});
+
+const isUnilateralExercise = computed(() => {
+  const currentKey = exerciseNameKey(formExerciseName.value);
+  if (!currentKey) return false;
+  return (
+    Boolean(props.prefillData?.exerciseName) &&
+    exerciseNameKey(props.prefillData?.exerciseName ?? "") === currentKey &&
+    props.prefillData?.isUnilateral === true
+  );
+});
+
+const unilateralHint = computed<string | undefined>(() =>
+  isUnilateralExercise.value ? t("common.perSide") : undefined,
+);
+
+const pairedDumbbellHint = computed<string | undefined>(() => {
+  if (!isPairedDumbbellExercise.value) return undefined;
+  const baseHint = t("logSheet.dumbbellHint");
+  const totalKg = formWeight.value;
+  if (typeof totalKg === "number" && Number.isFinite(totalKg) && totalKg > 0) {
+    const halfKg = Math.round((totalKg / 2) * 100) / 100;
+    return `${baseHint} (2 × ${halfKg} ${t("common.kg")})`;
+  }
+  return baseHint;
+});
 
 interface ExerciseFormData {
   exerciseName: string;
@@ -184,6 +232,7 @@ interface ExerciseFormData {
   distance?: number | null;
   duration?: number | null;
   rpe?: number | null;
+  loadType?: LoadType;
 }
 
 function applyDistanceAndDuration(
@@ -286,7 +335,7 @@ function applyExerciseMetrics(
   metrics: Omit<ExerciseFormData, "exerciseName"> | null | undefined,
 ) {
   const { preserveDistanceUnit, preserveDurationUnit } = restoreSavedPrefs(exerciseName);
-  const nextVisible = resolveVisibleMetrics(metrics ?? {});
+  const nextVisible = resolveVisibleMetrics(metrics ?? {}, metrics?.loadType);
   formReps.value = nextVisible.reps ? (metrics?.reps ?? null) : null;
   formWeight.value = nextVisible.weight ? (metrics?.weight ?? null) : null;
   applyDistanceAndDuration(
@@ -618,6 +667,7 @@ async function deleteLog() {
               class="animate-in fade-in duration-200"
               :show-rounding="false"
               :label="t('logSheet.reps')"
+              :description="unilateralHint"
               :min="0"
               :step="1"
             />
@@ -630,7 +680,7 @@ async function deleteLog() {
               :label="t('logSheet.weightKg')"
               :min="0"
               :step="weightStep"
-              :description="isDumbbellExercise ? t('logSheet.dumbbellHint') : undefined"
+              :description="pairedDumbbellHint"
             >
               <template #label-trailing>
                 <div
@@ -714,6 +764,7 @@ async function deleteLog() {
             layout="cross"
             class="animate-in fade-in duration-200"
             :label="t('logSheet.duration')"
+            :description="unilateralHint"
             :min="0"
             :step="durationStep"
           >

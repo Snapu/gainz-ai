@@ -9,7 +9,15 @@ const samplePlan = TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
     weekNumber: 1,
     sessionLabel: "Upper A",
     focusDescription: "Push & Pull",
-    exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
+    exercises: [
+      {
+        exerciseName: "Bench Press",
+        targetSets: 3,
+        targetMetric: "reps",
+        targetRepsMin: 8,
+        targetRepsMax: 10,
+      },
+    ],
   },
 ]);
 
@@ -156,7 +164,6 @@ vi.mock("@/modules/aiCoach/presentation", () => ({
   },
   priorityBadgeVariant: (priority: "focus" | "maintain" | "normal") =>
     priority === "focus" ? "info" : priority === "maintain" ? "warning" : "surface",
-  shouldShowWeekBadge: () => true,
   WorkoutExerciseList: defineComponent({ template: '<div data-testid="exercise-list" />' }),
 }));
 
@@ -362,19 +369,43 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
         weekNumber: 1,
         sessionLabel: "Einheit 3",
         focusDescription: "Pre-deload",
-        exercises: [{ exerciseName: "Squat", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Squat",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
       {
         weekNumber: 2,
         sessionLabel: "Einheit 4",
         focusDescription: "Deload done",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
       {
         weekNumber: 2,
         sessionLabel: "Einheit 5",
         focusDescription: "Up next",
-        exercises: [{ exerciseName: "RDL", targetSets: 2, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "RDL",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
     mockPlanVm.activeSessionIndex.value = 2;
@@ -415,7 +446,15 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
         weekNumber: 1,
         sessionLabel: "Einheit 1",
         focusDescription: "Push",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
     mockPlanVm.activeSessionIndex.value = 0;
@@ -454,13 +493,29 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
         weekNumber: 1,
         sessionLabel: "Einheit 1",
         focusDescription: "Push",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 2, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
       {
         weekNumber: 1,
         sessionLabel: "Einheit 2",
         focusDescription: "Pull",
-        exercises: [{ exerciseName: "Row", targetSets: 2, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Row",
+            targetSets: 2,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
     mockPlanVm.activeSessionIndex.value = 1;
@@ -498,7 +553,15 @@ describe("PlanTab.vue & UpgradeCard.vue", () => {
         weekNumber: 1,
         sessionLabel: "Einheit 1",
         focusDescription: "Push",
-        exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8" }],
+        exercises: [
+          {
+            exerciseName: "Bench Press",
+            targetSets: 3,
+            targetMetric: "reps",
+            targetRepsMin: 8,
+            targetRepsMax: 8,
+          },
+        ],
       },
     ]);
     mockPlanVm.activeSessionIndex.value = 0;
@@ -534,19 +597,43 @@ describe("auto-scroll to next workout", () => {
       weekNumber: 1,
       sessionLabel: "Upper A",
       focusDescription: "Push & Pull",
-      exercises: [{ exerciseName: "Bench Press", targetSets: 3, targetReps: "8-10" }],
+      exercises: [
+        {
+          exerciseName: "Bench Press",
+          targetSets: 3,
+          targetMetric: "reps",
+          targetRepsMin: 8,
+          targetRepsMax: 10,
+        },
+      ],
     },
     {
       weekNumber: 1,
       sessionLabel: "Lower A",
       focusDescription: "Squat & Hinge",
-      exercises: [{ exerciseName: "Back Squat", targetSets: 3, targetReps: "6-8" }],
+      exercises: [
+        {
+          exerciseName: "Back Squat",
+          targetSets: 3,
+          targetMetric: "reps",
+          targetRepsMin: 6,
+          targetRepsMax: 8,
+        },
+      ],
     },
     {
       weekNumber: 1,
       sessionLabel: "Upper B",
       focusDescription: "Overhead & Row",
-      exercises: [{ exerciseName: "Overhead Press", targetSets: 3, targetReps: "8-10" }],
+      exercises: [
+        {
+          exerciseName: "Overhead Press",
+          targetSets: 3,
+          targetMetric: "reps",
+          targetRepsMin: 8,
+          targetRepsMax: 10,
+        },
+      ],
     },
   ]);
 
@@ -760,7 +847,15 @@ describe("auto-scroll to next workout", () => {
           weekNumber: 2,
           sessionLabel: "Lower B",
           focusDescription: "Deadlift & Lunge",
-          exercises: [{ exerciseName: "Romanian Deadlift", targetSets: 3, targetReps: "8" }],
+          exercises: [
+            {
+              exerciseName: "Romanian Deadlift",
+              targetSets: 3,
+              targetMetric: "reps",
+              targetRepsMin: 8,
+              targetRepsMax: 8,
+            },
+          ],
         },
       ]);
       await nextTick();
