@@ -838,16 +838,11 @@ describe("useCoachChatViewModel", () => {
     // Duplicate recommendedWorkout card suppressed when PlanProposal is present
     expect(bubble?.recommendedWorkout).toBeUndefined();
 
-    vm.openProposalDetails("p1");
-    expect(vm.isProposalSheetOpen.value).toBe(true);
-    expect(vm.inspectedProposal.value?.messageId).toBe("p1");
-
     vm.adoptPlanProposal("p1");
     expect(adoptSpy).toHaveBeenCalledWith("p1");
     expect(mockToast).toHaveBeenCalled();
 
     vm.navigateToPlanTab();
-    expect(vm.isProposalSheetOpen.value).toBe(false);
     expect(mockPush).toHaveBeenCalledWith("/app/plan");
   });
 });

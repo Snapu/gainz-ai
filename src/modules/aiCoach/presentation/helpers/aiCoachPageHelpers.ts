@@ -5,7 +5,6 @@ import {
   formatDurationMinutes,
   formatDurationSeconds,
   type LoadType,
-  type MusclePriority,
   type TargetMetric,
 } from "@/modules/sharedKernel/domain";
 import { t } from "@/shared/presentation/i18n";
@@ -367,30 +366,9 @@ export function setSegments(targetSets: number): unknown[] {
   return Array.from({ length: Math.max(1, targetSets) });
 }
 
-/** Maps a muscle priority level to its canonical `UiBadge` variant. */
-export function priorityBadgeVariant(priority: MusclePriority): "info" | "warning" | "surface" {
-  if (priority === "focus") return "info";
-  if (priority === "maintain") return "warning";
-  return "surface";
-}
-
 /** Formats a min–max estimated session duration range (e.g. `"42"` or `"40–45"`). */
 export function formatDurationRangeLabel(minMinutes: number, maxMinutes: number): string {
   return minMinutes === maxMinutes ? `${minMinutes}` : `${minMinutes}–${maxMinutes}`;
-}
-
-/** Formats weekly planned sets for a muscle badge, showing effective sets when they differ from direct sets. */
-export function formatPlannedMuscleSets(item: {
-  directSets: number;
-  effectiveSets: number;
-}): string {
-  if (item.effectiveSets !== item.directSets) {
-    return t("plan.weeklyVolumeDirectEffective", {
-      direct: item.directSets,
-      effective: item.effectiveSets,
-    });
-  }
-  return t("coach.proposal.weeklySets", { sets: item.directSets });
 }
 
 // ---------------------------------------------------------------------------

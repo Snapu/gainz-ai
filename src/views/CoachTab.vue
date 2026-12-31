@@ -4,7 +4,6 @@ import { computed } from "vue";
 import {
   DeloadProposalCard,
   PlanProposalCard,
-  PlanProposalSheet,
   useCoachChatViewModel,
   WorkoutExerciseList,
 } from "@/modules/aiCoach/presentation";
@@ -25,8 +24,6 @@ const {
   openRequestPayloads,
   scrollContainerRef,
   chatMessages,
-  inspectedProposal,
-  isProposalSheetOpen,
   sessionMinsHint,
   quickPrompts,
   isKeyboardVisible,
@@ -42,7 +39,6 @@ const {
   toggleScratchpad,
   togglePayload,
   copyPayload,
-  openProposalDetails,
   needsMidWorkoutConfirm,
   needsDeloadMidWorkoutConfirm,
   adoptPlanProposal,
@@ -180,12 +176,12 @@ const showContentContainer = computed(
               @open-train="navigateToTrainTab"
             />
 
-            <!-- Plan Proposal Card (Compact summary + 1-tap Adopt / Bottom Sheet details) -->
+            <!-- Plan Proposal Card (Inline-collapsible sessions + 1-tap Adopt) -->
             <PlanProposalCard
               v-if="message.planProposal"
               :proposal="message.planProposal"
+              :session-mins-hint="sessionMinsHint"
               :needs-mid-workout-confirm="needsMidWorkoutConfirm(message.id)"
-              @inspect="openProposalDetails"
               @adopt="adoptPlanProposal"
               @open-plan="navigateToPlanTab"
             />
@@ -410,17 +406,6 @@ const showContentContainer = computed(
         </p>
       </div>
     </div>
-
-    <PlanProposalSheet
-      v-model:open="isProposalSheetOpen"
-      :proposal="inspectedProposal"
-      :session-mins-hint="sessionMinsHint"
-      :needs-mid-workout-confirm="
-        inspectedProposal ? needsMidWorkoutConfirm(inspectedProposal.messageId) : false
-      "
-      @adopt="adoptPlanProposal"
-      @open-plan="navigateToPlanTab"
-    />
   </div>
 </template>
 

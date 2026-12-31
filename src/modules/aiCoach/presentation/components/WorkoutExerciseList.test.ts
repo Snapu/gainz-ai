@@ -3,13 +3,22 @@ import { createApp, defineComponent, h, nextTick } from "vue";
 import WorkoutExerciseList from "./WorkoutExerciseList.vue";
 
 describe("WorkoutExerciseList", () => {
-  it("formats duration targets consistently and uses text-sm for exercise names", async () => {
+  it("renders calm 2-line rows without truncating exercise names or showing rest seconds", async () => {
     const Host = defineComponent({
       setup() {
         return () =>
           h(WorkoutExerciseList, {
-            showRest: true,
             exercises: [
+              {
+                exerciseName: "Schrägbankdrücken Kurzhanteln",
+                targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
+                loadType: "external",
+                targetWeightKg: 64,
+                restSeconds: 120,
+              },
               {
                 exerciseName: "Plank",
                 targetSets: 3,
@@ -36,20 +45,25 @@ describe("WorkoutExerciseList", () => {
     app.mount(container);
     await nextTick();
 
+    expect(container.textContent).toContain("Schrägbankdrücken Kurzhanteln");
+    expect(container.textContent).toContain("3 × 6–10");
+    expect(container.textContent).toContain("64 kg");
     expect(container.textContent).toContain("3 × 1 min");
     expect(container.textContent).toContain("3 × 45 s");
     expect(container.textContent).toContain("3 × 1:30 min");
-    expect(container.textContent).toContain("· 60 s");
+    expect(container.textContent).not.toContain("120 s");
+    expect(container.textContent).not.toContain("60 s");
 
     const nameSpan = Array.from(container.querySelectorAll("span")).find(
-      (el) => el.textContent?.trim() === "Plank",
+      (el) => el.textContent?.trim() === "Schrägbankdrücken Kurzhanteln",
     );
     expect(nameSpan?.className).toContain("text-sm");
+    expect(nameSpan?.className).not.toContain("truncate");
 
     app.unmount();
   });
 
-  it("renders structured distance and duration targets and keeps text-primary on Superset badge", async () => {
+  it("renders structured distance and duration targets and keeps text-primary on Superset header", async () => {
     const Host = defineComponent({
       setup() {
         return () =>
@@ -82,9 +96,8 @@ describe("WorkoutExerciseList", () => {
     expect(container.textContent).toContain("3 × 40 m");
     expect(container.textContent).toContain("3 × 1 min");
 
-    const badgeEl = Array.from(container.querySelectorAll("div")).find(
-      (el) => el.textContent?.trim() === "Superset",
-    );
+    const badgeEl = container.querySelector('[data-testid="superset-group-badge"]');
+    expect(badgeEl?.textContent?.trim()).toBe("Superset");
     expect(badgeEl?.className).toContain("text-primary");
 
     app.unmount();
@@ -95,7 +108,6 @@ describe("WorkoutExerciseList", () => {
       setup() {
         return () =>
           h(WorkoutExerciseList, {
-            showRest: true,
             exercises: [
               {
                 exerciseName: "Incline DB Press",

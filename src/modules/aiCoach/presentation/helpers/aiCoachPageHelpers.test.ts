@@ -7,10 +7,8 @@ import {
   formatExerciseLoad,
   formatExercisePrescription,
   formatExerciseTarget,
-  formatPlannedMuscleSets,
   formatTrainingPlanForShare,
   groupWorkout,
-  priorityBadgeVariant,
   renderMarkdown,
   resolveTodaysCoachWorkoutWithMeta,
   setSegments,
@@ -550,26 +548,12 @@ describe("setSegments", () => {
 });
 
 // ---------------------------------------------------------------------------
-// priorityBadgeVariant, duration & set formatting
+// formatDurationRangeLabel
 // ---------------------------------------------------------------------------
-describe("priorityBadgeVariant, formatDurationRangeLabel, and formatPlannedMuscleSets", () => {
-  it("maps focus, maintain, and normal to info, warning, and surface", () => {
-    expect(priorityBadgeVariant("focus")).toBe("info");
-    expect(priorityBadgeVariant("maintain")).toBe("warning");
-    expect(priorityBadgeVariant("normal")).toBe("surface");
-  });
-
+describe("formatDurationRangeLabel", () => {
   it("formats single vs ranged session durations", () => {
     expect(formatDurationRangeLabel(42, 42)).toBe("42");
     expect(formatDurationRangeLabel(38, 45)).toBe("38–45");
-  });
-
-  it("shows direct and effective sets when secondary volume differs from direct sets", () => {
-    setLocale("en");
-    expect(formatPlannedMuscleSets({ directSets: 10, effectiveSets: 10 })).toContain("10");
-    const withSecondary = formatPlannedMuscleSets({ directSets: 0, effectiveSets: 3.5 });
-    expect(withSecondary).toContain("0");
-    expect(withSecondary).toContain("3.5");
   });
 });
 

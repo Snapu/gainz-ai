@@ -1,21 +1,19 @@
 <script setup lang="ts">
-import { ArrowRight, CalendarDays, Check } from "@lucide/vue";
-import { computed, ref, watch } from "vue";
-import type {
-  CoachingAdvice,
-  PlanProposalStatus,
-  TrainingPlanSummary,
+import { ArrowRight, Check, ChevronDown } from "@lucide/vue";
+import { computed, shallowRef, watch } from "vue";
+import {
+  type CoachingAdvice,
+  estimateSessionDurationMinutes,
+  type PlanProposalStatus,
+  type TrainingPlanSummary,
 } from "@/modules/aiCoach/domain";
 import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import UiButton from "@/shared/presentation/components/ui/UiButton.vue";
 import UiCard from "@/shared/presentation/components/ui/UiCard.vue";
 import { t } from "@/shared/presentation/i18n";
-import {
-  formatDurationRangeLabel,
-  formatPlannedMuscleSets,
-  priorityBadgeVariant,
-} from "../helpers/aiCoachPageHelpers";
+import { formatDurationRangeLabel } from "../helpers/aiCoachPageHelpers";
 import PlanProposalMidWorkoutConfirm from "./PlanProposalMidWorkoutConfirm.vue";
+import WorkoutExerciseList from "./WorkoutExerciseList.vue";
 
 export interface ChatPlanProposal {
   messageId: string;
@@ -24,21 +22,41 @@ export interface ChatPlanProposal {
   status: PlanProposalStatus;
 }
 
-const props = defineProps<{
+const {
+  proposal,
+  sessionMinsHint,
+  needsMidWorkoutConfirm = false,
+} = defineProps<{
   proposal: ChatPlanProposal;
+  sessionMinsHint?: number;
   needsMidWorkoutConfirm?: boolean;
 }>();
 
 const emit = defineEmits<{
-  inspect: [messageId: string];
   adopt: [messageId: string];
   openPlan: [];
 }>();
 
-const isConfirmingMidWorkout = ref(false);
+const weekNumbers = computed<number[]>(() => {
+  const unique = new Set(proposal.plan.sessions.map((s) => s.weekNumber));
+  return [...unique].sort((a, b) => a - b);
+});
+
+const selectedWeek = shallowRef<number>(weekNumbers.value[0] ?? 1);
+const expandedSessionKey = shallowRef<string | null>(null);
+const isConfirmingMidWorkout = shallowRef(false);
 
 watch(
-  () => props.proposal.status,
+  () => proposal.messageId,
+  () => {
+    selectedWeek.value = weekNumbers.value[0] ?? 1;
+    expandedSessionKey.value = null;
+    isConfirmingMidWorkout.value = false;
+  },
+);
+
+watch(
+  () => proposal.status,
   (status) => {
     if (status !== "pending") {
       isConfirmingMidWorkout.value = false;
@@ -47,31 +65,56 @@ watch(
 );
 
 const durationRangeLabel = computed<string>(() =>
-  formatDurationRangeLabel(
-    props.proposal.summary.minSessionMinutes,
-    props.proposal.summary.maxSessionMinutes,
-  ),
+  formatDurationRangeLabel(proposal.summary.minSessionMinutes, proposal.summary.maxSessionMinutes),
 );
 
 const statusBadgeVariant = computed<"info" | "success" | "surface">(() => {
-  if (props.proposal.status === "applied") return "success";
-  if (props.proposal.status === "superseded") return "surface";
+  if (proposal.status === "applied") return "success";
+  if (proposal.status === "superseded") return "surface";
   return "info";
 });
 
 const statusLabel = computed<string>(() => {
-  if (props.proposal.status === "applied") return t("coach.proposal.statusApplied");
-  if (props.proposal.status === "superseded") return t("coach.proposal.statusSuperseded");
+  if (proposal.status === "applied") return t("coach.proposal.statusApplied");
+  if (proposal.status === "superseded") return t("coach.proposal.statusSuperseded");
   return t("coach.proposal.statusPending");
 });
 
+const canAdopt = computed<boolean>(
+  () => proposal.status === "pending" && !isConfirmingMidWorkout.value,
+);
+
+const visibleSessions = computed(() =>
+  proposal.plan.sessions
+    .filter((s) => s.weekNumber === selectedWeek.value)
+    .map((session, idx) => {
+      const key = session.id?.trim() || `W${session.weekNumber}-S${idx + 1}`;
+      return {
+        key,
+        panelId: `plan-proposal-${proposal.messageId}-${key}`,
+        session,
+        estimatedMinutes: estimateSessionDurationMinutes(session, sessionMinsHint),
+      };
+    }),
+);
+
+function selectWeek(week: number): void {
+  if (selectedWeek.value === week) return;
+  selectedWeek.value = week;
+  expandedSessionKey.value = null;
+}
+
+function toggleSession(key: string): void {
+  expandedSessionKey.value = expandedSessionKey.value === key ? null : key;
+}
+
 function handleAdoptClick(): void {
-  if (props.needsMidWorkoutConfirm && !isConfirmingMidWorkout.value) {
+  if (needsMidWorkoutConfirm && !isConfirmingMidWorkout.value) {
     isConfirmingMidWorkout.value = true;
     return;
   }
   isConfirmingMidWorkout.value = false;
-  emit("adopt", props.proposal.messageId);
+  emit("adopt", proposal.messageId);
 }
 </script>
 
@@ -82,22 +125,19 @@ function handleAdoptClick(): void {
     :class="proposal.status === 'superseded' ? 'opacity-60' : ''"
   >
     <!-- Header -->
-    <div class="flex items-start justify-between gap-2 pb-2 border-b border-white/5">
-      <div class="flex items-start gap-2 min-w-0">
-        <CalendarDays class="w-4 h-4 text-primary shrink-0 mt-0.5" />
-        <div class="min-w-0">
-          <p class="text-sm font-bold text-foreground truncate">
-            {{ t("coach.proposal.title", { weeks: proposal.summary.cycleWeeks }) }}
-          </p>
-          <p class="text-xs font-medium text-muted-foreground tabular-nums">
-            {{
-              t("coach.proposal.meta", {
-                days: proposal.summary.sessionsPerWeek,
-                range: durationRangeLabel,
-              })
-            }}
-          </p>
-        </div>
+    <div class="flex items-start justify-between gap-3">
+      <div class="min-w-0">
+        <p class="text-sm font-bold text-foreground leading-tight">
+          {{ t("coach.proposal.title", { weeks: proposal.summary.cycleWeeks }) }}
+        </p>
+        <p class="text-xs font-medium text-muted-foreground tabular-nums mt-0.5">
+          {{
+            t("coach.proposal.meta", {
+              days: proposal.summary.sessionsPerWeek,
+              range: durationRangeLabel,
+            })
+          }}
+        </p>
       </div>
 
       <UiBadge
@@ -110,50 +150,75 @@ function handleAdoptClick(): void {
       </UiBadge>
     </div>
 
-    <!-- Week 1 Single-Line Session Rows -->
-    <div class="flex flex-col divide-y divide-white/5">
-      <div
-        v-for="session in proposal.summary.week1Sessions"
-        :key="session.id"
-        class="flex items-center justify-between gap-2 py-2 min-w-0"
+    <!-- Quiet Week Tabs (only when cycle spans multiple weeks) -->
+    <div
+      v-if="weekNumbers.length > 1"
+      role="tablist"
+      :aria-label="t('coach.proposal.title', { weeks: proposal.summary.cycleWeeks })"
+      data-testid="plan-proposal-week-toggle"
+      class="flex items-center gap-4 border-b border-white/5 text-xs"
+    >
+      <button
+        v-for="wk in weekNumbers"
+        :key="wk"
+        type="button"
+        role="tab"
+        :data-testid="`plan-proposal-week-${wk}`"
+        :aria-selected="selectedWeek === wk"
+        class="pb-2 border-b-2 transition-colors duration-200 cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded-lg"
+        :class="
+          selectedWeek === wk
+            ? 'border-primary text-foreground font-semibold'
+            : 'border-transparent text-muted-foreground font-medium hover:text-foreground/80'
+        "
+        @click="selectWeek(wk)"
       >
-        <span class="text-xs font-semibold text-foreground/90 truncate min-w-0 flex-1">
-          {{ session.sessionLabel }}
-        </span>
-        <div class="flex items-center gap-2 shrink-0 tabular-nums text-xs text-muted-foreground">
-          <span class="font-medium">
-            {{
-              t("coach.proposal.sessionMeta", {
-                minutes: session.estimatedMinutes,
-                count: session.exerciseCount,
-              })
-            }}
-          </span>
-          <UiBadge
-            v-if="session.hasSupersets"
-            variant="info"
-            class="px-1.5 py-0 uppercase tracking-wider"
-          >
-            {{ t("coach.proposal.supersetShort") }}
-          </UiBadge>
-        </div>
-      </div>
+        {{ t("coach.proposal.weekToggle", { week: wk }) }}
+      </button>
     </div>
 
-    <!-- Compact Priority Weekly Volume Strip -->
+    <!-- Collapsible Session Rows -->
     <div
-      v-if="proposal.summary.weeklyVolumePreview.length > 0"
-      data-testid="plan-proposal-volume-strip"
-      class="flex flex-wrap gap-2 pt-1"
+      class="flex flex-col divide-y divide-white/5"
+      :class="weekNumbers.length <= 1 ? 'border-t border-white/5' : ''"
     >
-      <UiBadge
-        v-for="item in proposal.summary.weeklyVolumePreview"
-        :key="item.muscle"
-        :variant="priorityBadgeVariant(item.priority)"
-        class="tabular-nums"
+      <div
+        v-for="entry in visibleSessions"
+        :key="entry.key"
+        data-testid="plan-proposal-session"
+        class="flex flex-col"
       >
-        {{ t(`muscles.${item.muscle}`) }} · {{ formatPlannedMuscleSets(item) }}
-      </UiBadge>
+        <button
+          type="button"
+          :data-testid="`plan-proposal-session-toggle-${entry.key}`"
+          :aria-expanded="expandedSessionKey === entry.key"
+          :aria-controls="entry.panelId"
+          class="w-full py-2.5 flex items-baseline justify-between gap-3 text-left cursor-pointer hover:bg-white/5 rounded-lg px-1 -mx-1 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95"
+          @click="toggleSession(entry.key)"
+        >
+          <span class="text-sm font-semibold text-foreground/95 leading-snug break-words min-w-0">
+            {{ entry.session.sessionLabel }}
+          </span>
+          <div class="flex items-center gap-2 shrink-0 tabular-nums text-xs text-muted-foreground">
+            <span v-if="entry.estimatedMinutes > 0" class="font-medium">
+              {{ t("plan.estDuration", { minutes: entry.estimatedMinutes }) }}
+            </span>
+            <ChevronDown
+              class="w-3.5 h-3.5 transition-transform duration-200"
+              :class="expandedSessionKey === entry.key ? 'rotate-180 text-primary' : ''"
+            />
+          </div>
+        </button>
+
+        <div
+          v-if="expandedSessionKey === entry.key"
+          :id="entry.panelId"
+          :data-testid="`plan-proposal-session-body-${entry.key}`"
+          class="pb-3 pt-0.5 pl-1"
+        >
+          <WorkoutExerciseList :exercises="entry.session.exercises" />
+        </div>
+      </div>
     </div>
 
     <!-- Mid-Workout Confirmation Guard -->
@@ -163,33 +228,22 @@ function handleAdoptClick(): void {
       @cancel="isConfirmingMidWorkout = false"
     />
 
-    <!-- Actions -->
-    <div class="flex flex-wrap items-center gap-2 pt-1">
+    <!-- Single Clear Action -->
+    <div v-if="canAdopt || proposal.status === 'applied'" class="pt-1">
       <UiButton
-        type="button"
-        variant="secondary"
-        size="xs"
-        data-testid="plan-proposal-inspect-btn"
-        class="active:scale-95"
-        @click="emit('inspect', proposal.messageId)"
-      >
-        {{ t("coach.proposal.inspectDetails") }}
-      </UiButton>
-
-      <UiButton
-        v-if="proposal.status === 'pending' && !isConfirmingMidWorkout"
+        v-if="canAdopt"
         type="button"
         variant="default"
-        size="xs"
+        size="sm"
         data-testid="plan-proposal-adopt-btn"
-        class="active:scale-95"
+        class="w-full active:scale-95"
         @click="handleAdoptClick"
       >
         {{ t("coach.proposal.adoptPlan") }}
       </UiButton>
 
       <button
-        v-else-if="proposal.status === 'applied'"
+        v-else
         type="button"
         data-testid="plan-proposal-open-plan-btn"
         class="text-xs font-bold text-primary hover:underline flex items-center gap-2 px-1 py-1 cursor-pointer active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded-lg"

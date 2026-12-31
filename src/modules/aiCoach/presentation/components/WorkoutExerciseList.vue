@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { collectValidSupersetIds } from "@/modules/aiCoach/domain";
-import UiBadge from "@/shared/presentation/components/ui/UiBadge.vue";
 import { t } from "@/shared/presentation/i18n";
 import {
   type DisplayExercise,
@@ -9,40 +8,26 @@ import {
   formatExercisePrescription,
 } from "../helpers/aiCoachPageHelpers";
 
-interface WorkoutExerciseListItem extends DisplayExercise {
-  restSeconds?: number;
-}
-
-const props = defineProps<{
-  exercises: WorkoutExerciseListItem[];
-  showRest?: boolean;
+const { exercises } = defineProps<{
+  exercises: DisplayExercise[];
 }>();
 
-type ExerciseBlock =
-  | { kind: "superset"; supersetId: string; key: string; items: WorkoutExerciseListItem[] }
-  | { kind: "single"; key: string; items: [WorkoutExerciseListItem] };
+interface FormattedExerciseRow {
+  key: string;
+  name: string;
+  prescription: string;
+  load: string | null;
+}
 
-const exerciseBlocks = computed<ExerciseBlock[]>(() => {
-  const validIds = collectValidSupersetIds(props.exercises);
-  const blocks: ExerciseBlock[] = [];
-  for (let i = 0; i < props.exercises.length; i++) {
-    const ex = props.exercises[i];
-    if (!ex) continue;
-    const normalizedId = ex.supersetId?.trim().toUpperCase();
-    const ssId = normalizedId && validIds.has(normalizedId) ? normalizedId : undefined;
-    if (ssId) {
-      const prev = blocks[blocks.length - 1];
-      if (prev && prev.kind === "superset" && prev.supersetId === ssId) {
-        prev.items.push(ex);
-      } else {
-        blocks.push({ kind: "superset", supersetId: ssId, key: `ss-${ssId}-${i}`, items: [ex] });
-      }
-    } else {
-      blocks.push({ kind: "single", key: `ex-${ex.exerciseName}-${i}`, items: [ex] });
+type ExerciseBlock =
+  | {
+      kind: "superset";
+      supersetId: string;
+      label: string;
+      key: string;
+      items: FormattedExerciseRow[];
     }
-  }
-  return blocks;
-});
+  | { kind: "single"; key: string; items: [FormattedExerciseRow] };
 
 function formatSupersetLabel(supersetId: string): string {
   const normalized = supersetId.trim();
@@ -51,56 +36,96 @@ function formatSupersetLabel(supersetId: string): string {
   }
   return t("coach.card.superset");
 }
+
+function toRow(ex: DisplayExercise, index: number): FormattedExerciseRow {
+  return {
+    key: `${ex.exerciseName}-${index}`,
+    name: ex.exerciseName,
+    prescription: formatExercisePrescription(ex),
+    load: formatExerciseLoad(ex)?.full ?? null,
+  };
+}
+
+const exerciseBlocks = computed<ExerciseBlock[]>(() => {
+  const validIds = collectValidSupersetIds(exercises);
+  const blocks: ExerciseBlock[] = [];
+  for (let i = 0; i < exercises.length; i++) {
+    const ex = exercises[i];
+    if (!ex) continue;
+    const row = toRow(ex, i);
+    const normalizedId = ex.supersetId?.trim().toUpperCase();
+    const ssId = normalizedId && validIds.has(normalizedId) ? normalizedId : undefined;
+    if (ssId) {
+      const prev = blocks[blocks.length - 1];
+      if (prev && prev.kind === "superset" && prev.supersetId === ssId) {
+        prev.items.push(row);
+      } else {
+        blocks.push({
+          kind: "superset",
+          supersetId: ssId,
+          label: formatSupersetLabel(ssId),
+          key: `ss-${ssId}-${i}`,
+          items: [row],
+        });
+      }
+    } else {
+      blocks.push({ kind: "single", key: `ex-${ex.exerciseName}-${i}`, items: [row] });
+    }
+  }
+  return blocks;
+});
 </script>
 
 <template>
-  <div class="flex flex-col gap-2">
+  <div class="flex flex-col divide-y divide-white/5">
     <div
       v-for="block in exerciseBlocks"
       :key="block.key"
       :data-testid="block.kind === 'superset' ? 'superset-group' : undefined"
       :data-superset-id="block.kind === 'superset' ? block.supersetId : undefined"
-      :class="
-        block.kind === 'superset'
-          ? 'relative rounded-xl bg-white/5 border border-white/5 pl-3.5 pr-3 py-1 my-0.5 flex flex-col divide-y divide-white/5'
-          : 'px-1 border-b border-white/5 last:border-b-0'
-      "
+      :class="block.kind === 'superset' ? 'py-2 first:pt-1 last:pb-0 flex flex-col gap-1' : ''"
     >
       <div
         v-if="block.kind === 'superset'"
-        aria-hidden="true"
-        class="absolute left-1 top-2.5 bottom-2.5 w-[2px] rounded-full bg-primary/50"
-      />
+        data-testid="superset-group-badge"
+        class="text-micro text-primary/80"
+      >
+        {{ block.label }}
+      </div>
 
       <div
-        v-for="(ex, memberIdx) in block.items"
-        :key="`${ex.exerciseName}-${memberIdx}`"
-        class="flex items-center justify-between gap-2 py-2 min-w-0"
+        :class="
+          block.kind === 'superset'
+            ? 'relative pl-3 flex flex-col divide-y divide-white/5'
+            : 'flex flex-col'
+        "
       >
-        <div class="flex items-center gap-2 min-w-0 flex-1 pr-2">
-          <span class="text-sm font-semibold text-foreground/90 truncate">
-            {{ ex.exerciseName }}
-          </span>
-          <UiBadge
-            v-if="block.kind === 'superset' && memberIdx === 0"
-            variant="info"
-            data-testid="superset-group-badge"
-            class="px-1.5 py-0 uppercase tracking-wider shrink-0"
-          >
-            {{ formatSupersetLabel(block.supersetId) }}
-          </UiBadge>
-        </div>
+        <div
+          v-if="block.kind === 'superset'"
+          aria-hidden="true"
+          class="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-primary/50"
+        />
 
-        <div class="flex items-center gap-2 shrink-0 tabular-nums text-xs ml-2">
-          <span class="font-bold text-foreground/85">
-            {{ formatExercisePrescription(ex) }}
+        <div
+          v-for="row in block.items"
+          :key="row.key"
+          class="flex flex-col gap-0.5 py-2 min-w-0"
+          :class="block.kind === 'superset' ? 'first:pt-1 last:pb-1' : 'first:pt-1 last:pb-0'"
+        >
+          <span class="text-sm font-semibold text-foreground/95 leading-snug break-words">
+            {{ row.name }}
           </span>
-          <span v-if="formatExerciseLoad(ex)" class="font-bold text-primary">
-            {{ formatExerciseLoad(ex)?.full }}
-          </span>
-          <span v-if="showRest && ex.restSeconds" class="font-semibold text-muted-foreground/60">
-            · {{ ex.restSeconds }} {{ t("common.s") }}
-          </span>
+          <div class="flex items-center gap-2 tabular-nums text-xs">
+            <span class="font-medium text-foreground/75">
+              {{ row.prescription }}
+            </span>
+            <template v-if="row.load">
+              <span aria-hidden="true" class="text-muted-foreground/40">·</span>
+              <span class="font-bold text-primary">
+                {{ row.load }}
+              </span>
+            </template>
+          </div>
         </div>
       </div>
     </div>
