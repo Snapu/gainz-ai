@@ -189,7 +189,6 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
   const userQuestion = ref("");
   const openScratchpads = ref<string[]>([]);
   const openRequestPayloads = ref<string[]>([]);
-  const inspectedProposalMessageId = ref<string | null>(null);
   const scrollContainerRef = ref<HTMLElement | null>(null);
 
   const isLoading = computed<boolean>(() => chatStore.isLoading);
@@ -240,28 +239,9 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
     return bubbles;
   });
 
-  const inspectedProposal = computed<ChatPlanProposal | null>(() => {
-    if (!inspectedProposalMessageId.value) return null;
-    return (
-      chatMessages.value.find((m) => m.id === inspectedProposalMessageId.value)?.planProposal ??
-      null
-    );
-  });
-
-  const isProposalSheetOpen = computed<boolean>({
-    get: () => inspectedProposal.value !== null,
-    set: (open) => {
-      if (!open) inspectedProposalMessageId.value = null;
-    },
-  });
-
   const sessionMinsHint = computed<number | undefined>(
     () => userProfileStore.userProfile.workoutDurationMinutes,
   );
-
-  function openProposalDetails(messageId: string): void {
-    inspectedProposalMessageId.value = messageId;
-  }
 
   function needsMidWorkoutConfirm(messageId: string): boolean {
     return orchestratorStore.wouldProposalResetActiveWorkout(messageId);
@@ -290,7 +270,6 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
   }
 
   function navigateToPlanTab(): void {
-    inspectedProposalMessageId.value = null;
     router.push("/app/plan");
   }
 
@@ -449,8 +428,6 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
     openRequestPayloads,
     scrollContainerRef,
     chatMessages,
-    inspectedProposal,
-    isProposalSheetOpen,
     sessionMinsHint,
     quickPrompts,
     isKeyboardVisible,
@@ -466,7 +443,6 @@ export function useCoachChatViewModel(options: { isDev?: boolean } = {}) {
     toggleScratchpad,
     togglePayload,
     copyPayload,
-    openProposalDetails,
     needsMidWorkoutConfirm,
     needsDeloadMidWorkoutConfirm,
     adoptPlanProposal,

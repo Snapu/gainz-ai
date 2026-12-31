@@ -110,13 +110,19 @@ const mockPlanVm = {
               priority: "focus" as const,
             },
             {
+              muscle: "Triceps" as const,
+              directSets: 3,
+              effectiveSets: 7.5,
+              priority: "normal" as const,
+            },
+            {
               muscle: "Quads" as const,
               directSets: 3,
               effectiveSets: 3,
               priority: "maintain" as const,
             },
           ],
-          totalWeeklyDirectSets: 15,
+          totalWeeklyDirectSets: 18,
         }
       : null,
   ),
@@ -162,8 +168,6 @@ vi.mock("@/modules/aiCoach/presentation", () => ({
     });
     return mockPlanVm;
   },
-  priorityBadgeVariant: (priority: "focus" | "maintain" | "normal") =>
-    priority === "focus" ? "info" : priority === "maintain" ? "warning" : "surface",
   WorkoutExerciseList: defineComponent({ template: '<div data-testid="exercise-list" />' }),
 }));
 
@@ -1135,7 +1139,7 @@ describe("auto-scroll to next workout", () => {
     }
   });
 
-  it("renders session duration badges and a default-collapsed weekly volume summary that expands on tap", async () => {
+  it("renders quiet session duration metadata and a default-collapsed weekly volume table that expands on tap", async () => {
     setLocale("en");
     const mounted = mountPlanTab();
     try {
@@ -1145,20 +1149,38 @@ describe("auto-scroll to next workout", () => {
       );
       expect(durationBadge?.textContent).toContain("~42 min");
 
-      // Default-collapsed: toggle row is visible, detailed muscle badges are hidden
+      // Default-collapsed: quiet title + total sets visible, detailed muscle table hidden
       const toggleBtn = mounted.host.querySelector<HTMLButtonElement>(
         '[data-testid="plan-weekly-volume-toggle"]',
       );
       expect(toggleBtn).not.toBeNull();
-      expect(toggleBtn?.textContent).toContain("Weekly Volume · 15 sets");
+      expect(toggleBtn?.textContent).toContain("Weekly Volume");
+      expect(toggleBtn?.textContent).toContain("18 sets");
       expect(mounted.host.querySelector('[data-testid="plan-weekly-volume-details"]')).toBeNull();
 
       toggleBtn?.click();
       await nextTick();
       const details = mounted.host.querySelector('[data-testid="plan-weekly-volume-details"]');
       expect(details).not.toBeNull();
+      expect(details?.textContent).toContain("Muscle Group");
+      expect(details?.textContent).toContain("Direct");
+      expect(details?.textContent).toContain("Eff.");
       expect(details?.textContent).toContain("Chest");
-      expect(details?.textContent).toContain("12 direct · 12 eff.");
+      expect(details?.textContent).toContain("Focus");
+      expect(details?.textContent).toContain("12");
+      expect(details?.textContent).toContain("—");
+      expect(details?.textContent).toContain("Triceps");
+      expect(details?.textContent).toContain("7.5");
+
+      // Switching to a newly created plan collapses the volume disclosure again
+      const initialPlan = activePlanRef.value;
+      activePlanRef.value = {
+        ...initialPlan!,
+        createdAt: "2026-12-31T15:00:00.000Z",
+      };
+      await nextTick();
+      expect(mounted.host.querySelector('[data-testid="plan-weekly-volume-details"]')).toBeNull();
+      activePlanRef.value = initialPlan;
     } finally {
       mounted.unmount();
     }

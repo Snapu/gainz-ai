@@ -17,15 +17,11 @@ import {
   onDeactivated,
   onMounted,
   onUnmounted,
-  ref,
+  shallowRef,
   useTemplateRef,
   watch,
 } from "vue";
-import {
-  priorityBadgeVariant,
-  usePlanTabViewModel,
-  WorkoutExerciseList,
-} from "@/modules/aiCoach/presentation";
+import { usePlanTabViewModel, WorkoutExerciseList } from "@/modules/aiCoach/presentation";
 import { PastDueGraceBanner, UpgradeCard } from "@/modules/billing/presentation";
 import { DeloadEndSheet } from "@/modules/deload/presentation";
 import EmptyState from "@/shared/presentation/components/EmptyState.vue";
@@ -86,8 +82,37 @@ function handlePlanViewModeChange(value: unknown): void {
   }
 }
 
-const isEndDeloadSheetOpen = ref(false);
-const isWeeklyVolumeExpanded = ref(false);
+const isEndDeloadSheetOpen = shallowRef(false);
+const isWeeklyVolumeExpanded = shallowRef(false);
+
+watch(
+  () => activePlan.value?.createdAt,
+  () => {
+    isWeeklyVolumeExpanded.value = false;
+  },
+);
+
+const weeklyVolumeRows = computed(() =>
+  (weeklyVolumeSummary.value?.allWeeklyMuscles ?? []).map((item) => ({
+    muscle: item.muscle,
+    label: t(`muscles.${item.muscle}`),
+    directSets: item.directSets,
+    effectiveDisplay: item.effectiveSets !== item.directSets ? String(item.effectiveSets) : "—",
+    dotClass:
+      item.priority === "focus"
+        ? "bg-primary"
+        : item.priority === "maintain"
+          ? "bg-orange-400"
+          : "bg-transparent",
+    priorityLabel:
+      item.priority === "focus"
+        ? t("plan.priorityFocus")
+        : item.priority === "maintain"
+          ? t("plan.priorityMaintain")
+          : null,
+    priorityLabelClass: item.priority === "focus" ? "text-primary/80" : "text-orange-400/80",
+  })),
+);
 
 const isPlanLoading = computed(
   () => (isLoading.value && !activePlan.value) || isRegenerating.value,
@@ -376,9 +401,9 @@ watch(
               </UiButton>
             </div>
 
-            <!-- Default-collapsed 1-line Weekly Planned Volume Summary -->
+            <!-- Quiet Default-Collapsed Weekly Planned Volume Disclosure -->
             <div
-              v-if="weeklyVolumeSummary && weeklyVolumeSummary.allWeeklyMuscles.length > 0"
+              v-if="weeklyVolumeSummary && weeklyVolumeRows.length > 0"
               data-testid="plan-weekly-volume-disclosure"
               class="rounded-xl bg-white/5 border border-white/5 overflow-hidden"
             >
@@ -386,51 +411,77 @@ watch(
                 type="button"
                 data-testid="plan-weekly-volume-toggle"
                 :aria-expanded="isWeeklyVolumeExpanded"
+                aria-controls="plan-weekly-volume-panel"
                 class="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-white/5 transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-95"
                 @click="isWeeklyVolumeExpanded = !isWeeklyVolumeExpanded"
               >
-                <div class="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
-                  <span class="text-xs font-semibold text-foreground/90 shrink-0 tabular-nums">
+                <span class="text-xs font-semibold text-foreground/90">
+                  {{ t("plan.weeklyVolumeTitle") }}
+                </span>
+                <div class="flex items-center gap-2 shrink-0 tabular-nums">
+                  <span class="text-xs font-medium text-muted-foreground">
                     {{
-                      t("plan.weeklyVolumeSummary", {
+                      t("plan.weeklyVolumeSets", {
                         sets: weeklyVolumeSummary.totalWeeklyDirectSets,
                       })
                     }}
                   </span>
-                  <span class="text-xs font-medium text-muted-foreground truncate tabular-nums">
-                    {{
-                      weeklyVolumeSummary.weeklyVolumePreview
-                        .slice(0, 3)
-                        .map((item) => `${t(`muscles.${item.muscle}`)} ${item.directSets}`)
-                        .join(" · ")
-                    }}
-                  </span>
+                  <ChevronDown
+                    class="w-4 h-4 text-muted-foreground shrink-0 transition-transform duration-200"
+                    :class="isWeeklyVolumeExpanded ? 'rotate-180 text-primary' : ''"
+                  />
                 </div>
-                <ChevronDown
-                  class="w-4 h-4 text-muted-foreground shrink-0 transition-transform duration-200"
-                  :class="isWeeklyVolumeExpanded ? 'rotate-180 text-primary' : ''"
-                />
               </button>
 
               <div
                 v-if="isWeeklyVolumeExpanded"
+                id="plan-weekly-volume-panel"
                 data-testid="plan-weekly-volume-details"
-                class="px-3.5 pb-3 pt-1 border-t border-white/5 flex flex-wrap gap-2"
+                class="px-3.5 py-2.5 border-t border-white/5"
               >
-                <UiBadge
-                  v-for="item in weeklyVolumeSummary.allWeeklyMuscles"
-                  :key="item.muscle"
-                  :variant="priorityBadgeVariant(item.priority)"
-                  class="tabular-nums"
-                >
-                  {{ t(`muscles.${item.muscle}`) }} ·
-                  {{
-                    t("plan.weeklyVolumeDirectEffective", {
-                      direct: item.directSets,
-                      effective: item.effectiveSets,
-                    })
-                  }}
-                </UiBadge>
+                <div class="grid grid-cols-[1fr_3.5rem_3rem] gap-2 pb-1.5 border-b border-white/5 text-micro text-muted-foreground">
+                  <span>{{ t("plan.volumeColMuscle") }}</span>
+                  <span class="text-right">{{ t("plan.volumeColDirect") }}</span>
+                  <span class="text-right">{{ t("plan.volumeColEffective") }}</span>
+                </div>
+                <div class="divide-y divide-white/5 text-xs tabular-nums">
+                  <div
+                    v-for="row in weeklyVolumeRows"
+                    :key="row.muscle"
+                    class="grid grid-cols-[1fr_3.5rem_3rem] gap-2 py-1.5 items-center"
+                  >
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span
+                        aria-hidden="true"
+                        class="w-1.5 h-1.5 rounded-full shrink-0"
+                        :class="row.dotClass"
+                      />
+                      <span class="font-medium text-foreground/90 truncate">
+                        {{ row.label }}
+                      </span>
+                      <span
+                        v-if="row.priorityLabel"
+                        class="text-micro shrink-0"
+                        :class="row.priorityLabelClass"
+                      >
+                        {{ row.priorityLabel }}
+                      </span>
+                    </div>
+                    <span
+                      class="text-right"
+                      :class="
+                        row.directSets > 0
+                          ? 'font-bold text-foreground/95'
+                          : 'font-medium text-muted-foreground'
+                      "
+                    >
+                      {{ row.directSets }}
+                    </span>
+                    <span class="text-right font-medium text-muted-foreground">
+                      {{ row.effectiveDisplay }}
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
             
@@ -452,26 +503,22 @@ watch(
               >
                 <div class="p-4">
                   <div class="flex items-start justify-between gap-3 mb-1">
-                    <div class="flex items-center gap-2 flex-wrap min-w-0">
-                      <h4 class="text-base font-bold tracking-tight text-foreground">{{ session.sessionLabel }}</h4>
-                      <span class="text-micro text-muted-foreground/60 shrink-0">
-                        {{ t("plan.weekLabel", { week: session.weekNumber }) }}
-                      </span>
+                    <div class="min-w-0">
+                      <h4 class="text-base font-bold tracking-tight text-foreground leading-snug">
+                        {{ session.sessionLabel }}
+                      </h4>
+                      <p class="text-xs font-medium text-muted-foreground mt-0.5 tabular-nums">
+                        <span>{{ t("plan.weekLabel", { week: session.weekNumber }) }}</span>
+                        <span
+                          v-if="sessionEstimatedMinutesById?.[session.id]"
+                          data-testid="plan-session-duration-badge"
+                        >
+                          · {{ t("plan.estDuration", { minutes: sessionEstimatedMinutesById[session.id] }) }}
+                        </span>
+                      </p>
                     </div>
 
                     <div class="flex items-center gap-2 shrink-0">
-                      <UiBadge
-                        v-if="sessionEstimatedMinutesById?.[session.id]"
-                        variant="surface"
-                        data-testid="plan-session-duration-badge"
-                        class="tabular-nums"
-                      >
-                        {{
-                          t("plan.estDuration", {
-                            minutes: sessionEstimatedMinutesById[session.id],
-                          })
-                        }}
-                      </UiBadge>
                       <UiBadge
                         v-if="displayState === 'deload_done'"
                         variant="warning"
@@ -515,7 +562,7 @@ watch(
                   </p>
                   
                   <!-- Exercise List matching CoachTab layout -->
-                  <WorkoutExerciseList :exercises="session.exercises" show-rest />
+                  <WorkoutExerciseList :exercises="session.exercises" />
                 </div>
 
                 <!-- Card Footer Actions (delegated to domain ProjectedPlanSession.canMutate) -->

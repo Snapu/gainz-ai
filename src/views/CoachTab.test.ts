@@ -40,10 +40,7 @@ const mockViewModel = {
   toggleScratchpad: vi.fn(),
   togglePayload: vi.fn(),
   copyPayload: vi.fn(),
-  inspectedProposal: ref(null),
-  isProposalSheetOpen: ref(false),
   sessionMinsHint: ref<number | undefined>(45),
-  openProposalDetails: vi.fn(),
   needsMidWorkoutConfirm: vi.fn(() => false),
   adoptPlanProposal: vi.fn(),
   navigateToTrainTab: vi.fn(),
@@ -55,12 +52,8 @@ vi.mock("@/modules/aiCoach/presentation", () => ({
   useCoachChatViewModel: () => mockViewModel,
   WorkoutExerciseList: defineComponent({ template: "<div />" }),
   PlanProposalCard: defineComponent({
-    props: ["proposal", "needsMidWorkoutConfirm"],
+    props: ["proposal", "sessionMinsHint", "needsMidWorkoutConfirm"],
     template: '<div data-testid="plan-proposal-card-stub">{{ proposal?.status }}</div>',
-  }),
-  PlanProposalSheet: defineComponent({
-    props: ["open", "proposal", "sessionMinsHint", "needsMidWorkoutConfirm"],
-    template: '<div data-testid="plan-proposal-sheet-stub" />',
   }),
 }));
 
