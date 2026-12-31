@@ -375,6 +375,33 @@ export function formatDurationRangeLabel(minMinutes: number, maxMinutes: number)
 // Plan sharing / prescription formatting
 // ---------------------------------------------------------------------------
 
+/** Structured sets + target parts so UI lists can dim per-side cues separately from core numbers. */
+export function formatExercisePrescriptionParts(
+  ex: Pick<
+    DisplayExercise,
+    | "targetSets"
+    | "targetMetric"
+    | "targetRepsMin"
+    | "targetRepsMax"
+    | "targetDurationSeconds"
+    | "targetDistanceMeters"
+    | "isUnilateral"
+  >,
+): { core: string; perSideSuffix: string | null } {
+  const target = formatExerciseTarget(ex);
+  if (target) {
+    const coreTarget = target.unit ? `${target.value} ${target.unit}` : target.value;
+    return {
+      core: `${ex.targetSets} × ${coreTarget}`,
+      perSideSuffix: target.perSideSuffix ?? null,
+    };
+  }
+  return {
+    core: t("coach.card.setsCount", { count: ex.targetSets }, ex.targetSets),
+    perSideSuffix: null,
+  };
+}
+
 /** Formats sets and target (distance, duration, reps, or set count) for display and sharing. */
 export function formatExercisePrescription(
   ex: Pick<
@@ -388,9 +415,8 @@ export function formatExercisePrescription(
     | "isUnilateral"
   >,
 ): string {
-  const target = formatExerciseTarget(ex);
-  if (target) return `${ex.targetSets} × ${target.display}`;
-  return t("coach.card.setsCount", { count: ex.targetSets }, ex.targetSets);
+  const { core, perSideSuffix } = formatExercisePrescriptionParts(ex);
+  return perSideSuffix ? `${core} ${perSideSuffix}` : core;
 }
 
 function sanitizeShareText(value: string, stripMarker?: "*" | "_"): string {

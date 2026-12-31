@@ -210,9 +210,9 @@ const showContentContainer = computed(
                         : t("deload.staleEndedDeload")
                     }}
                   </UiBadge>
-                  <UiBadge variant="surface">
+                  <span class="text-xs font-medium text-muted-foreground tabular-nums">
                     {{ t("coach.exerciseCount", { count: message.recommendedWorkout.length }, message.recommendedWorkout.length) }}
-                  </UiBadge>
+                  </span>
                 </div>
               </div>
 

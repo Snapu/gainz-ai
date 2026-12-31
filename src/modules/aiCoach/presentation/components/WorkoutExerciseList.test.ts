@@ -20,6 +20,16 @@ describe("WorkoutExerciseList", () => {
                 restSeconds: 120,
               },
               {
+                exerciseName: "Bulgarian Split Squat",
+                targetSets: 2,
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 10,
+                isUnilateral: true,
+                loadType: "external",
+                targetWeightKg: 54,
+              },
+              {
                 exerciseName: "Plank",
                 targetSets: 3,
                 targetDurationSeconds: 60,
@@ -58,7 +68,12 @@ describe("WorkoutExerciseList", () => {
       (el) => el.textContent?.trim() === "Schrägbankdrücken Kurzhanteln",
     );
     expect(nameSpan?.className).toContain("text-sm");
+    expect(nameSpan?.className).toContain("font-medium");
     expect(nameSpan?.className).not.toContain("truncate");
+
+    const perSideSpan = container.querySelector('[data-testid="exercise-per-side-suffix"]');
+    expect(perSideSpan?.textContent?.trim()).toBe("/ side");
+    expect(perSideSpan?.className).toContain("text-muted-foreground");
 
     app.unmount();
   });

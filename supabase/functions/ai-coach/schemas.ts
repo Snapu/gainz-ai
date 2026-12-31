@@ -25,6 +25,8 @@ export type WorkoutPhase = "planning" | "mid-workout" | "post-workout";
 export type DeloadStatus = "active" | "completed" | "canceled" | "none";
 export type PrescriptionMode = "standard" | "pain_modified" | "user_override";
 export type SessionSelectionMode = "default" | "swapped" | "off_plan";
+export const RESPONSE_SCOPES = ["qa_only", "today_workout", "multi_week_plan"] as const;
+export type CoachResponseScope = (typeof RESPONSE_SCOPES)[number];
 
 export interface SuggestedFollowUp {
   label: string;
@@ -90,6 +92,7 @@ export interface DeloadProposal {
 }
 
 export interface CoachingAdvice {
+  responseScope?: CoachResponseScope;
   scratchpad?: string;
   coachMessage: string;
   deloadProposal?: DeloadProposal;
@@ -595,6 +598,7 @@ export function createCoachingAdviceJsonSchema(
   mode: CoachingMode = "execution",
   allowPlanUpdate = false,
   allowDeloadProposal = false,
+  requireTrainingPlan = false,
 ): Record<string, unknown> {
   const exerciseProps = buildExerciseProperties(muscleGroupsList);
   const exercisePropertyOrdering = Object.keys(exerciseProps);
@@ -695,11 +699,25 @@ export function createCoachingAdviceJsonSchema(
     },
   };
 
+  const forceExecutionPlan = mode === "execution" && allowPlanUpdate && requireTrainingPlan;
+
   const properties: Record<string, unknown> = {
+    ...(mode === "execution" && allowPlanUpdate
+      ? {
+          responseScope: {
+            type: "string",
+            enum: [...RESPONSE_SCOPES],
+            description:
+              "Select FIRST before generating the rest of the JSON: 'multi_week_plan' when creating, editing, swapping exercises across weeks/sessions, or confirming a previously offered plan change (MUST emit complete 'trainingPlan' and OMIT 'recommendedWorkout'); 'today_workout' for today's single session or acute today-only tweaks (emit 'recommendedWorkout', OMIT 'trainingPlan'); 'qa_only' for pure Q&A (OMIT both).",
+          },
+        }
+      : {}),
     coachMessage: {
       type: "string",
       description:
-        "The empathetic, motivating, and analytical message from the coach. Max 2-3 short paragraphs.",
+        mode === "planning" || allowPlanUpdate
+          ? "The empathetic, motivating, and analytical message from the coach. Max 2-3 short paragraphs. NEVER claim that the multi-week training plan or mesocycle has been updated unless you emitted the complete 'trainingPlan' object in this same JSON response."
+          : "The empathetic, motivating, and analytical message from the coach. Max 2-3 short paragraphs.",
     },
     // Placed intentionally AFTER coachMessage so the athlete-facing rationale stays concise (2-3 lines) without leaking planning bloat ahead of the answer.
     scratchpad: {
@@ -725,14 +743,20 @@ export function createCoachingAdviceJsonSchema(
         }
       : {}),
     suggestedFollowUps: suggestedFollowUpsSchema,
-    recommendedWorkout: {
-      type: "array",
-      description:
-        mode === "planning"
-          ? "Today's first workout session from the generated training plan. Output an empty array [] ONLY if sickness, injury, or severe fatigue requires a rest day today."
-          : "Recommended exercises for today's workout. Emit when prescribing today's session OR when the user requests a change / flags an error in today's prescription. OMIT during purely informational Q&A that needs no plan adjustment.",
-      items: recommendedExerciseSchema,
-    },
+    ...(forceExecutionPlan
+      ? {}
+      : {
+          recommendedWorkout: {
+            type: "array",
+            description:
+              mode === "planning"
+                ? "Today's first workout session from the generated training plan. Output an empty array [] ONLY if sickness, injury, or severe fatigue requires a rest day today."
+                : allowPlanUpdate
+                  ? "Recommended exercises for today's single workout ONLY. Emit when prescribing today's session or making an acute today-only tweak. OMIT when 'responseScope' is 'multi_week_plan' or 'qa_only', or whenever emitting 'trainingPlan'."
+                  : "Recommended exercises for today's workout. Emit when prescribing today's session OR when adjusting today's prescription. OMIT during purely informational Q&A that needs no workout adjustment.",
+            items: recommendedExerciseSchema,
+          },
+        }),
   };
 
   const required: string[] = ["coachMessage"];
@@ -740,10 +764,14 @@ export function createCoachingAdviceJsonSchema(
     required.push("suggestedFollowUps", "recommendedWorkout", "trainingPlan");
     properties.trainingPlan = trainingPlanSchema;
   } else if (allowPlanUpdate) {
+    required.unshift("responseScope");
+    if (forceExecutionPlan) {
+      required.push("trainingPlan");
+    }
     properties.trainingPlan = {
       ...trainingPlanSchema,
       description:
-        "Include ONLY when the athlete asks to create, critique, adjust, or redesign their multi-week training plan (OMIT recommendedWorkout when emitting trainingPlan in execution mode). For acute today-only tweaks (e.g. short on time today, equipment busy, minor pain today), OMIT trainingPlan and emit ONLY recommendedWorkout. When changing an existing plan, output the COMPLETE updated plan with ALL sessions of every week (unchanged sessions included).",
+        "Include when 'responseScope' is 'multi_week_plan' (creating, critiquing, adjusting, swapping across weeks/sessions, or confirming a previously offered plan update; OMIT recommendedWorkout). For acute today-only tweaks (e.g. short on time today, equipment busy, minor pain today), set responseScope='today_workout', OMIT trainingPlan, and emit ONLY recommendedWorkout. When changing an existing plan, output the COMPLETE updated plan with ALL sessions of every week (unchanged sessions included).",
     };
   }
 
@@ -752,6 +780,7 @@ export function createCoachingAdviceJsonSchema(
       ? ["trainingPlan", "recommendedWorkout", "coachMessage", "scratchpad", "suggestedFollowUps"]
       : allowPlanUpdate
         ? [
+            "responseScope",
             "trainingPlan",
             "coachMessage",
             "scratchpad",
@@ -995,6 +1024,21 @@ export function hasTopLevelObjectField(accumulatedJson: string, fieldName: strin
 }
 
 /**
+ * Structurally detects whether a top-level string field in a partial JSON object buffer
+ * equals `expectedValue` (closed string token).
+ */
+export function hasTopLevelStringFieldValue(
+  accumulatedJson: string,
+  fieldName: string,
+  expectedValue: string,
+): boolean {
+  const valueIndex = findTopLevelFieldValueIndex(accumulatedJson, fieldName);
+  if (valueIndex === -1 || accumulatedJson.charAt(valueIndex) !== '"') return false;
+  const decoded = decodePartialJsonString(accumulatedJson, valueIndex + 1);
+  return decoded.closed && decoded.value === expectedValue;
+}
+
+/**
  * Incrementally extracts and unescapes the `coachMessage` string value from a
  * partial JSON object buffer, holding back incomplete trailing escapes.
  */
@@ -1149,6 +1193,10 @@ function buildTrainingPlanSchema() {
 }
 
 const coachingAdviceValidationSchema = z.object({
+  responseScope: z
+    .enum(RESPONSE_SCOPES)
+    .nullish()
+    .transform((v) => v ?? undefined),
   scratchpad: z
     .string()
     .nullish()
@@ -1175,13 +1223,18 @@ const coachingAdviceValidationSchema = z.object({
 export function parseCoachingAdviceResponse(
   parsedJson: unknown,
   mode: CoachingMode = "execution",
+  requireTrainingPlan = false,
 ): CoachingAdvice {
   const validated = coachingAdviceValidationSchema.parse(parsedJson) as CoachingAdvice;
   if (
-    mode === "planning" &&
+    (mode === "planning" || requireTrainingPlan) &&
     (!validated.trainingPlan || validated.trainingPlan.sessions.length === 0)
   ) {
-    throw new Error("Missing required trainingPlan in planning mode");
+    throw new Error(
+      mode === "planning"
+        ? "Missing required trainingPlan in planning mode"
+        : "Missing required trainingPlan in repair response",
+    );
   }
   return validated;
 }

@@ -406,6 +406,7 @@ describe("handleAiCoachRequest", () => {
       (genCall?.responseJsonSchema.properties as Record<string, unknown>)?.trainingPlan,
     ).toBeDefined();
     expect(genCall?.responseJsonSchema.propertyOrdering).toEqual([
+      "responseScope",
       "trainingPlan",
       "coachMessage",
       "scratchpad",
@@ -413,6 +414,257 @@ describe("handleAiCoachRequest", () => {
       "suggestedFollowUps",
       "recommendedWorkout",
     ]);
+  });
+
+  it("catches responseScope='multi_week_plan' with missing trainingPlan, suppresses preview, forces required-plan repair, and strips responseScope", async () => {
+    let callCount = 0;
+    const customStreamSpy = vi.fn(
+      async (opts: Parameters<NonNullable<AiCoachHandlerDeps["streamWithFallback"]>>[0]) => {
+        callCount += 1;
+        if (callCount === 1) {
+          // Simulate flash-lite hallucinating a multi-week plan update while omitting trainingPlan
+          opts.onAccumulatedText?.(
+            '{"responseScope":"multi_week_plan","coachMessage":"Dein 2-Wochen-Mesozyklus ist aktualisiert!"}',
+          );
+          return {
+            model: "gemini-3.5-flash-lite",
+            data: opts.parseResponse({
+              responseScope: "multi_week_plan",
+              coachMessage: "Dein 2-Wochen-Mesozyklus ist aktualisiert!",
+              recommendedWorkout: [
+                {
+                  exerciseName: "Single-Leg Calf Raise",
+                  targetSets: 4,
+                  targetMetric: "reps",
+                  targetRepsMin: 10,
+                  targetRepsMax: 15,
+                  loadType: "bodyweight",
+                  equipmentType: "bodyweight",
+                  movementPattern: "isolation",
+                  primaryMuscle: "Calves",
+                  isUnilateral: true,
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          model: "gemini-3.8-flash",
+          data: opts.parseResponse({
+            responseScope: "multi_week_plan",
+            coachMessage: "Hier ist dein aktualisierter 2-Wochen-Plan mit einbeinigem Wadenheben.",
+            trainingPlan: {
+              cycleWeeks: 2,
+              sessions: [
+                {
+                  weekNumber: 1,
+                  sessionLabel: "Beine & Waden",
+                  focusDescription: "Erhalt & Waden",
+                  sessionFocus: "lower",
+                  exercises: [
+                    {
+                      exerciseName: "Rumänische Deadlifts",
+                      targetSets: 3,
+                      targetMetric: "reps",
+                      targetRepsMin: 6,
+                      targetRepsMax: 10,
+                      loadType: "external",
+                      targetWeightKg: 120,
+                      equipmentType: "barbell",
+                      movementPattern: "compound_hinge",
+                      primaryMuscle: "Hamstrings",
+                      restSeconds: 120,
+                      targetRpe: 8,
+                    },
+                    {
+                      exerciseName: "Bulgarian Split Squat",
+                      targetSets: 3,
+                      targetMetric: "reps",
+                      targetRepsMin: 6,
+                      targetRepsMax: 10,
+                      loadType: "external",
+                      targetWeightKg: 40,
+                      equipmentType: "dumbbell",
+                      movementPattern: "compound_squat",
+                      primaryMuscle: "Quads",
+                      isUnilateral: true,
+                      restSeconds: 120,
+                      targetRpe: 8,
+                    },
+                    {
+                      exerciseName: "Einbeiniges Wadenheben",
+                      targetSets: 4,
+                      targetMetric: "reps",
+                      targetRepsMin: 10,
+                      targetRepsMax: 15,
+                      loadType: "bodyweight",
+                      equipmentType: "bodyweight",
+                      movementPattern: "isolation",
+                      primaryMuscle: "Calves",
+                      isUnilateral: true,
+                      restSeconds: 60,
+                      targetRpe: 9,
+                    },
+                  ],
+                },
+                {
+                  weekNumber: 2,
+                  sessionLabel: "Beine & Waden",
+                  focusDescription: "Progression",
+                  sessionFocus: "lower",
+                  exercises: [
+                    {
+                      exerciseName: "Rumänische Deadlifts",
+                      targetSets: 3,
+                      targetMetric: "reps",
+                      targetRepsMin: 6,
+                      targetRepsMax: 10,
+                      loadType: "external",
+                      targetWeightKg: 122.5,
+                      equipmentType: "barbell",
+                      movementPattern: "compound_hinge",
+                      primaryMuscle: "Hamstrings",
+                      restSeconds: 120,
+                      targetRpe: 8.5,
+                    },
+                    {
+                      exerciseName: "Bulgarian Split Squat",
+                      targetSets: 3,
+                      targetMetric: "reps",
+                      targetRepsMin: 6,
+                      targetRepsMax: 10,
+                      loadType: "external",
+                      targetWeightKg: 40,
+                      equipmentType: "dumbbell",
+                      movementPattern: "compound_squat",
+                      primaryMuscle: "Quads",
+                      isUnilateral: true,
+                      restSeconds: 120,
+                      targetRpe: 8.5,
+                    },
+                    {
+                      exerciseName: "Einbeiniges Wadenheben",
+                      targetSets: 4,
+                      targetMetric: "reps",
+                      targetRepsMin: 10,
+                      targetRepsMax: 15,
+                      loadType: "bodyweight",
+                      equipmentType: "bodyweight",
+                      movementPattern: "isolation",
+                      primaryMuscle: "Calves",
+                      isUnilateral: true,
+                      restSeconds: 60,
+                      targetRpe: 9.5,
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        };
+      },
+    );
+    const { deps } = createDeps({
+      streamWithFallback: customStreamSpy as NonNullable<AiCoachHandlerDeps["streamWithFallback"]>,
+    });
+
+    const response = await handleAiCoachRequest(
+      createJsonRequest(
+        createValidCoachDto({
+          mode: "execution",
+          workoutPhase: "planning",
+          question: "ja",
+          userProfile: {
+            workoutDaysPerWeek: 1,
+            workoutDurationMinutes: 45,
+            fitnessGoal: ["build_muscle"],
+          },
+        }),
+      ),
+      deps,
+    );
+
+    expect(response.status).toBe(200);
+    const events = await readSseEvents(response);
+    // Streaming preview was suppressed once responseScope='multi_week_plan' arrived
+    expect(events.filter((e) => e.event === "preview")).toHaveLength(0);
+    expect(customStreamSpy).toHaveBeenCalledTimes(2);
+
+    const repairCall = customStreamSpy.mock.calls[1]?.[0];
+    expect(repairCall?.responseJsonSchema.required).toContain("trainingPlan");
+    expect(
+      (repairCall?.responseJsonSchema.properties as Record<string, unknown>)?.recommendedWorkout,
+    ).toBeUndefined();
+
+    const complete = events.find((e) => e.event === "complete")?.data as {
+      advice?: Record<string, unknown>;
+    };
+    expect(complete?.advice?.trainingPlan).toBeDefined();
+    expect(complete?.advice?.recommendedWorkout).toBeUndefined();
+    // Internal server discriminator must never leak to clients
+    expect(complete?.advice?.responseScope).toBeUndefined();
+  });
+
+  it("fails with error and refunds quota instead of shipping a hallucinated response when missing-plan repair fails", async () => {
+    let callCount = 0;
+    const customStreamSpy = vi.fn(
+      async (opts: Parameters<NonNullable<AiCoachHandlerDeps["streamWithFallback"]>>[0]) => {
+        callCount += 1;
+        if (callCount === 1) {
+          return {
+            model: "gemini-3.5-flash-lite",
+            data: opts.parseResponse({
+              responseScope: "multi_week_plan",
+              coachMessage: "Dein 2-Wochen-Mesozyklus ist aktualisiert!",
+              recommendedWorkout: [
+                {
+                  exerciseName: "Single-Leg Calf Raise",
+                  targetSets: 4,
+                  targetMetric: "reps",
+                  targetRepsMin: 10,
+                  targetRepsMax: 15,
+                  loadType: "bodyweight",
+                  equipmentType: "bodyweight",
+                  movementPattern: "isolation",
+                  primaryMuscle: "Calves",
+                },
+              ],
+            }),
+          };
+        }
+        // Repair attempt still returns trainingPlan: null -> parseResponse throws
+        return {
+          model: "gemini-3.5-flash-lite",
+          data: opts.parseResponse({
+            responseScope: "multi_week_plan",
+            trainingPlan: null,
+            coachMessage: "Still missing plan",
+          }),
+        };
+      },
+    );
+    const refundSpy = vi.fn(async () => {});
+    const { deps } = createDeps({
+      streamWithFallback: customStreamSpy as NonNullable<AiCoachHandlerDeps["streamWithFallback"]>,
+      refundQuota: refundSpy,
+    });
+
+    const response = await handleAiCoachRequest(
+      createJsonRequest(
+        createValidCoachDto({
+          mode: "execution",
+          workoutPhase: "planning",
+          question: "ja",
+        }),
+      ),
+      deps,
+    );
+
+    expect(response.status).toBe(200);
+    const events = await readSseEvents(response);
+    expect(events.some((e) => e.event === "error")).toBe(true);
+    expect(events.some((e) => e.event === "complete")).toBe(false);
+    expect(refundSpy).toHaveBeenCalledTimes(1);
   });
 
   it("uses timeoutMs 40000 without trainingPlan schema for automated mid-workout set reactions", async () => {
