@@ -15,7 +15,6 @@ import {
   getDenoRuntime,
   getEnv,
   jsonResponse,
-  MAX_REQUEST_BODY_BYTES,
   parsePositiveIntEnv,
   readJsonBodyWithLimit,
 } from "../_shared/http.ts";
@@ -77,6 +76,8 @@ const DEFAULT_DAILY_COACH_LIMIT = 15;
 const DEFAULT_DAILY_CLASSIFY_LIMIT = 50;
 const DEFAULT_FREE_DAILY_COACH_LIMIT = 5;
 const DEFAULT_FREE_DAILY_CLASSIFY_LIMIT = 20;
+// Structured exercise metadata, 90d logs, activePlan, previousCycle, and chat history routinely exceed 100 KB for active athletes.
+const MAX_COACH_REQUEST_BODY_BYTES = 256 * 1024;
 
 const SSE_RESPONSE_HEADERS: Record<string, string> = {
   ...corsHeaders,
@@ -1137,7 +1138,7 @@ export async function handleAiCoachRequest(
     return jsonResponse({ error: "unauthorized" }, 401);
   }
 
-  const bodyResult = await readJsonBodyWithLimit(req, MAX_REQUEST_BODY_BYTES);
+  const bodyResult = await readJsonBodyWithLimit(req, MAX_COACH_REQUEST_BODY_BYTES);
   if (!bodyResult.ok) {
     return jsonResponse({ error: bodyResult.error }, bodyResult.status);
   }
