@@ -69,6 +69,7 @@ import {
   createCoachingAdviceJsonSchema,
   extractCoachMessageSoFar,
   hasTopLevelObjectField,
+  hasTopLevelStringFieldValue,
   parseCoachingAdviceResponse,
 } from "./schemas.ts";
 
@@ -245,6 +246,53 @@ function selectRepairedCandidate(
     : initial;
 }
 
+interface RepairTurnParams {
+  initialAdvice: CoachingAdvice;
+  repairPrompt: string;
+  models: readonly string[];
+  dto: CoachActionRequestDto;
+  geminiApiKey: string;
+  streamFn: typeof streamWithFallback;
+  contents: PlanRepairParams["contents"];
+  systemInstruction: string;
+  responseJsonSchema: Record<string, unknown>;
+  maxOutputTokens: number;
+  remainingMs: number;
+  completedSessionKeys: ReadonlySet<string>;
+  requireTrainingPlan?: boolean;
+  onAttemptUsage?: (usage: AttemptTokenUsage) => void;
+}
+
+async function runPlanRepairTurn(params: RepairTurnParams): Promise<CoachCandidate> {
+  const repairContents = [
+    ...params.contents,
+    { role: "model" as const, parts: [{ text: JSON.stringify(params.initialAdvice) }] },
+    { role: "user" as const, parts: [{ text: params.repairPrompt }] },
+  ];
+
+  const repairedResult = await params.streamFn({
+    geminiApiKey: params.geminiApiKey,
+    models: params.models,
+    contents: repairContents,
+    systemInstruction: params.systemInstruction,
+    responseJsonSchema: params.responseJsonSchema,
+    temperature: 0.5,
+    topP: 0.9,
+    thinkingConfig: { level: "medium", includeThoughts: false },
+    maxOutputTokens: params.maxOutputTokens,
+    timeoutMs: params.remainingMs,
+    parseResponse: (parsedJson) =>
+      parseCoachingAdviceResponse(parsedJson, params.dto.mode, params.requireTrainingPlan === true),
+    onAccumulatedText: undefined,
+    onAttemptUsage: params.onAttemptUsage,
+  });
+
+  return {
+    ...postProcessCoachCandidate(repairedResult.data, params.dto, params.completedSessionKeys),
+    model: repairedResult.model,
+  };
+}
+
 async function auditAndRepairPlanCandidate(params: PlanRepairParams): Promise<CoachCandidate> {
   const { initial, dto, deadlineMs } = params;
   if (!initial.advice.trainingPlan) return initial;
@@ -267,33 +315,22 @@ async function auditAndRepairPlanCandidate(params: PlanRepairParams): Promise<Co
     return initial;
   }
 
-  const repairContents = [
-    ...params.contents,
-    { role: "model" as const, parts: [{ text: JSON.stringify(initial.advice) }] },
-    { role: "user" as const, parts: [{ text: buildPlanRepairPrompt(initialAudit) }] },
-  ];
-
   try {
-    const repairedResult = await params.streamFn({
-      geminiApiKey: params.geminiApiKey,
+    const repairedCandidate = await runPlanRepairTurn({
+      initialAdvice: initial.advice,
+      repairPrompt: buildPlanRepairPrompt(initialAudit),
       models: [PLANNING_MODELS[0]],
-      contents: repairContents,
+      dto,
+      geminiApiKey: params.geminiApiKey,
+      streamFn: params.streamFn,
+      contents: params.contents,
       systemInstruction: params.systemInstruction,
       responseJsonSchema: params.responseJsonSchema,
-      temperature: 0.5,
-      topP: 0.9,
-      thinkingConfig: { level: "medium", includeThoughts: false },
       maxOutputTokens: params.maxOutputTokens,
-      timeoutMs: remainingMs,
-      parseResponse: (parsedJson) => parseCoachingAdviceResponse(parsedJson, dto.mode),
-      onAccumulatedText: undefined,
+      remainingMs,
+      completedSessionKeys: params.completedSessionKeys,
       onAttemptUsage: params.onAttemptUsage,
     });
-
-    const repairedCandidate: CoachCandidate = {
-      ...postProcessCoachCandidate(repairedResult.data, dto, params.completedSessionKeys),
-      model: repairedResult.model,
-    };
     return selectRepairedCandidate(initial, initialAudit, repairedCandidate, auditContext);
   } catch (repairErr) {
     if (!initialAudit.hardOk) throw repairErr;
@@ -365,18 +402,61 @@ async function executeCoachAction(
     ...postProcessCoachCandidate(initialResult.data, dto, completedSessionKeys),
     model: initialResult.model,
   };
-  if (initialCandidate.advice.trainingPlan) {
+  let workingCandidate = initialCandidate;
+  let auditSchema = responseJsonSchema;
+  if (
+    !isPlanningMode &&
+    allowPlanUpdate &&
+    workingCandidate.advice.responseScope === "multi_week_plan" &&
+    !workingCandidate.advice.trainingPlan
+  ) {
+    console.warn("[ai-coach] plan_missing_for_multi_week_scope", { model: workingCandidate.model });
+    onPlanAttempted?.();
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs < MIN_REPAIR_BUDGET_MS) {
+      throw new Error("plan-missing-insufficient-repair-budget");
+    }
+    const requiredPlanSchema = createCoachingAdviceJsonSchema(
+      dto.muscleGroups,
+      dto.mode,
+      true,
+      allowDeloadProposal,
+      true,
+    );
+    const repairedCandidate = await runPlanRepairTurn({
+      initialAdvice: workingCandidate.advice,
+      repairPrompt:
+        "# plan_missing_repair\nYou indicated a multi-week plan update in your previous response, but omitted the complete trainingPlan. Return the COMPLETE updated trainingPlan (all sessions of every week, unchanged sessions included) with your localized coachMessage, OMIT recommendedWorkout, and never mention internal schema field names in coachMessage or scratchpad.",
+      models: PLANNING_MODELS,
+      dto,
+      geminiApiKey,
+      streamFn,
+      contents,
+      systemInstruction,
+      responseJsonSchema: requiredPlanSchema,
+      maxOutputTokens,
+      remainingMs,
+      completedSessionKeys,
+      requireTrainingPlan: true,
+      onAttemptUsage,
+    });
+    if (!repairedCandidate.advice.trainingPlan) {
+      throw new Error("plan-missing-repair-omitted-plan");
+    }
+    workingCandidate = repairedCandidate;
+    auditSchema = requiredPlanSchema;
+  } else if (workingCandidate.advice.trainingPlan) {
     onPlanAttempted?.();
   }
 
   const selected = await auditAndRepairPlanCandidate({
-    initial: initialCandidate,
+    initial: workingCandidate,
     dto,
     geminiApiKey,
     streamFn,
     contents,
     systemInstruction,
-    responseJsonSchema,
+    responseJsonSchema: auditSchema,
     maxOutputTokens,
     deadlineMs,
     completedSessionKeys,
@@ -387,9 +467,11 @@ async function executeCoachAction(
     console.info("[ai-coach] guardrail_overrides", { count: selected.guardrailOverrides.length });
   }
 
+  const { responseScope: _internalScope, ...clientAdvice } = selected.advice;
+
   return {
     payload: {
-      advice: selected.advice,
+      advice: clientAdvice,
       quota: formatQuotaPayload(authRow),
       entitlement: formatEntitlementPayload(authRow),
     },
@@ -424,7 +506,11 @@ function createPreviewEmitter(
 ): (accumulatedText: string) => boolean {
   let lastPreview = "";
   return (accumulatedText) => {
-    if (suppressOnTrainingPlan && hasTopLevelObjectField(accumulatedText, "trainingPlan")) {
+    if (
+      suppressOnTrainingPlan &&
+      (hasTopLevelObjectField(accumulatedText, "trainingPlan") ||
+        hasTopLevelStringFieldValue(accumulatedText, "responseScope", "multi_week_plan"))
+    ) {
       return false;
     }
     const preview = extractCoachMessageSoFar(accumulatedText);

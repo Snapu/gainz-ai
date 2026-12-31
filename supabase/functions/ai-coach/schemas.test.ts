@@ -4,6 +4,7 @@ import {
   createCoachingAdviceJsonSchema,
   extractCoachMessageSoFar,
   hasTopLevelObjectField,
+  hasTopLevelStringFieldValue,
   parseClassifyResponse,
   parseCoachingAdviceResponse,
 } from "./schemas";
@@ -302,8 +303,10 @@ describe("createCoachingAdviceJsonSchema", () => {
     expect(
       (execWithPlanAndDeload.properties as Record<string, unknown>).deloadProposal,
     ).toBeDefined();
+    expect(execWithPlanAndDeload.required).toContain("responseScope");
     expect(execWithPlanAndDeload.required).not.toContain("trainingPlan");
     expect(execWithPlanAndDeload.propertyOrdering).toEqual([
+      "responseScope",
       "trainingPlan",
       "coachMessage",
       "scratchpad",
@@ -314,6 +317,36 @@ describe("createCoachingAdviceJsonSchema", () => {
     expect(Object.keys(execWithPlanAndDeload.properties as Record<string, unknown>)).toEqual(
       execWithPlanAndDeload.propertyOrdering,
     );
+
+    const repairRequiredPlan = createCoachingAdviceJsonSchema(
+      ["Chest"],
+      "execution",
+      true,
+      false,
+      true,
+    );
+    expect(repairRequiredPlan.required).toContain("responseScope");
+    expect(repairRequiredPlan.required).toContain("trainingPlan");
+    expect(
+      (repairRequiredPlan.properties as Record<string, unknown>).recommendedWorkout,
+    ).toBeUndefined();
+
+    // Automated execution turns (allowPlanUpdate=false) ignore requireTrainingPlan and omit responseScope/trainingPlan wording
+    const automatedWithStrayFlag = createCoachingAdviceJsonSchema(
+      ["Chest"],
+      "execution",
+      false,
+      false,
+      true,
+    );
+    const automatedProps = automatedWithStrayFlag.properties as Record<
+      string,
+      { description?: string }
+    >;
+    expect(automatedProps.recommendedWorkout).toBeDefined();
+    expect(automatedProps.recommendedWorkout?.description).not.toContain("responseScope");
+    expect(automatedProps.recommendedWorkout?.description).not.toContain("trainingPlan");
+    expect(automatedProps.trainingPlan).toBeUndefined();
 
     const planningSchema = createCoachingAdviceJsonSchema(["Chest"], "planning", false, false);
     const planningProps = planningSchema.properties as Record<string, Record<string, unknown>>;
@@ -434,6 +467,31 @@ describe("hasTopLevelObjectField", () => {
     expect(hasTopLevelObjectField('{"trainingPlan": ', "trainingPlan")).toBe(false);
   });
 
+  it("detects closed top-level string enum values via hasTopLevelStringFieldValue", () => {
+    expect(
+      hasTopLevelStringFieldValue(
+        '{"responseScope":"multi_week_plan","coachMessage":"Hi"}',
+        "responseScope",
+        "multi_week_plan",
+      ),
+    ).toBe(true);
+    expect(
+      hasTopLevelStringFieldValue(
+        '{"responseScope":"today_workout","coachMessage":"multi_week_plan"}',
+        "responseScope",
+        "multi_week_plan",
+      ),
+    ).toBe(false);
+    // Incomplete unclosed string returns false
+    expect(
+      hasTopLevelStringFieldValue(
+        '{"responseScope":"multi_week_plan',
+        "responseScope",
+        "multi_week_plan",
+      ),
+    ).toBe(false);
+  });
+
   it("parses null optional fields (e.g. trainingPlan: null, recommendedWorkout: null) cleanly in execution mode", () => {
     const parsed = parseCoachingAdviceResponse(
       {
@@ -452,6 +510,23 @@ describe("hasTopLevelObjectField", () => {
     expect(parsed.deloadProposal).toBeUndefined();
   });
 
+  it("throws when requireTrainingPlan is true and trainingPlan is null or omitted in execution mode", () => {
+    expect(() =>
+      parseCoachingAdviceResponse(
+        { responseScope: "multi_week_plan", trainingPlan: null, coachMessage: "Updated!" },
+        "execution",
+        true,
+      ),
+    ).toThrow(/Missing required trainingPlan/);
+    expect(() =>
+      parseCoachingAdviceResponse(
+        { responseScope: "multi_week_plan", coachMessage: "Updated!" },
+        "execution",
+        true,
+      ),
+    ).toThrow(/Missing required trainingPlan/);
+  });
+
   it("strips empty or whitespace-only deloadProposal.reason to undefined", () => {
     const parsed = parseCoachingAdviceResponse(
       {
@@ -461,6 +536,23 @@ describe("hasTopLevelObjectField", () => {
       "execution",
     );
     expect(parsed.deloadProposal).toBeUndefined();
+  });
+
+  it("throws when requireTrainingPlan is true and trainingPlan is null or omitted in execution mode", () => {
+    expect(() =>
+      parseCoachingAdviceResponse(
+        { responseScope: "multi_week_plan", trainingPlan: null, coachMessage: "Updated!" },
+        "execution",
+        true,
+      ),
+    ).toThrow(/Missing required trainingPlan/);
+    expect(() =>
+      parseCoachingAdviceResponse(
+        { responseScope: "multi_week_plan", coachMessage: "Updated!" },
+        "execution",
+        true,
+      ),
+    ).toThrow(/Missing required trainingPlan/);
   });
 });
 

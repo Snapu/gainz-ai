@@ -5,7 +5,7 @@ import { t } from "@/shared/presentation/i18n";
 import {
   type DisplayExercise,
   formatExerciseLoad,
-  formatExercisePrescription,
+  formatExercisePrescriptionParts,
 } from "../helpers/aiCoachPageHelpers";
 
 const { exercises } = defineProps<{
@@ -15,7 +15,8 @@ const { exercises } = defineProps<{
 interface FormattedExerciseRow {
   key: string;
   name: string;
-  prescription: string;
+  prescriptionCore: string;
+  perSideSuffix: string | null;
   load: string | null;
 }
 
@@ -38,10 +39,12 @@ function formatSupersetLabel(supersetId: string): string {
 }
 
 function toRow(ex: DisplayExercise, index: number): FormattedExerciseRow {
+  const { core, perSideSuffix } = formatExercisePrescriptionParts(ex);
   return {
     key: `${ex.exerciseName}-${index}`,
     name: ex.exerciseName,
-    prescription: formatExercisePrescription(ex),
+    prescriptionCore: core,
+    perSideSuffix,
     load: formatExerciseLoad(ex)?.full ?? null,
   };
 }
@@ -112,14 +115,21 @@ const exerciseBlocks = computed<ExerciseBlock[]>(() => {
           class="flex items-baseline justify-between gap-3 py-2.5 min-w-0"
           :class="block.kind === 'superset' ? 'first:pt-1 last:pb-1' : 'first:pt-1.5 last:pb-1'"
         >
-          <span class="text-sm font-semibold text-foreground/95 leading-snug break-words min-w-0">
+          <span class="text-sm font-medium text-foreground/95 leading-snug break-words min-w-0">
             {{ row.name }}
           </span>
-          <div class="flex items-center gap-2 shrink-0 tabular-nums text-xs">
-            <span class="font-bold text-foreground/85">
-              {{ row.prescription }}
+          <div class="flex items-baseline gap-2 shrink-0 tabular-nums text-xs">
+            <span class="font-medium text-foreground/80">
+              {{ row.prescriptionCore }}
+              <span
+                v-if="row.perSideSuffix"
+                data-testid="exercise-per-side-suffix"
+                class="text-muted-foreground"
+              >
+                {{ row.perSideSuffix }}
+              </span>
             </span>
-            <span v-if="row.load" class="font-bold text-primary">
+            <span v-if="row.load" class="font-semibold text-primary">
               {{ row.load }}
             </span>
           </div>
