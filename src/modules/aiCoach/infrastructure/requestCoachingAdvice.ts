@@ -313,11 +313,15 @@ export type CoachActionRequestDto = {
 
 const NINETY_DAYS_MS = 90 * 86_400_000;
 const MAX_PREVIOUS_MESSAGES = 40;
+const MAX_RECENT_COACH_WORKOUTS_IN_HISTORY = 2;
 const MAX_RECENT_LOGS = 500;
 const MAX_SUMMARY_MONTHS = 12;
 const MAX_EXERCISES_PER_MONTH = 20;
 
-function sanitizePreviousMessage(msg: CoachingMessage): {
+function sanitizePreviousMessage(
+  msg: CoachingMessage,
+  includeRecommendedWorkout = true,
+): {
   role: "user" | "coach";
   content: string;
   timestamp: string;
@@ -345,7 +349,7 @@ function sanitizePreviousMessage(msg: CoachingMessage): {
     if (parsed && typeof parsed.coachMessage === "string" && parsed.coachMessage.trim()) {
       content = JSON.stringify({
         coachMessage: parsed.coachMessage,
-        ...(Array.isArray(parsed.recommendedWorkout)
+        ...(includeRecommendedWorkout && Array.isArray(parsed.recommendedWorkout)
           ? { recommendedWorkout: parsed.recommendedWorkout }
           : {}),
       });
@@ -359,6 +363,22 @@ function sanitizePreviousMessage(msg: CoachingMessage): {
     content: content.slice(0, 8000),
     timestamp: msg.timestamp,
   };
+}
+
+function mapPreviousMessagesDto(
+  messages: readonly CoachingMessage[],
+  effectiveMode: CoachingMode,
+): CoachActionRequestDto["previousMessages"] {
+  if (effectiveMode === "planning") return [];
+  const bounded = messages.slice(-MAX_PREVIOUS_MESSAGES);
+  const coachIndicesWithWorkout = new Set<number>();
+  for (let i = bounded.length - 1; i >= 0; i--) {
+    if (bounded[i]?.role === "coach") {
+      coachIndicesWithWorkout.add(i);
+      if (coachIndicesWithWorkout.size >= MAX_RECENT_COACH_WORKOUTS_IN_HISTORY) break;
+    }
+  }
+  return bounded.map((msg, idx) => sanitizePreviousMessage(msg, coachIndicesWithWorkout.has(idx)));
 }
 
 function inRange(value: number | undefined, min: number, max: number): number | undefined {
@@ -984,9 +1004,7 @@ export function buildCoachActionRequestDto(
     ),
     recentLogs: mapRecentLogsDto(options.exerciseLogs, now),
     trainingSummaries: mapTrainingSummariesDto(options.trainingSummaries),
-    previousMessages: options.previousMessages
-      .slice(-MAX_PREVIOUS_MESSAGES)
-      .map(sanitizePreviousMessage),
+    previousMessages: mapPreviousMessagesDto(options.previousMessages, intent.effectiveMode),
     events: options.events?.length
       ? options.events.slice(-50).map((e) => ({
           type: e.type.slice(0, 60),

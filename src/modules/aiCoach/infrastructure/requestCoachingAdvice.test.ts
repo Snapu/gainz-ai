@@ -414,6 +414,61 @@ describe("requestCoachingAdvice", () => {
     expect(new TextEncoder().encode(JSON.stringify(parsed)).byteLength).toBeLessThan(100 * 1024);
   });
 
+  it("omits previousMessages in planning mode and strips recommendedWorkout from older coach messages in execution mode", () => {
+    const now = new Date("2026-11-15T10:30:00.000Z");
+    const makeCoachMsg = (id: string, label: string) => ({
+      id,
+      role: "coach" as const,
+      sessionId: "2026-11-15",
+      timestamp: `2026-11-15T10:0${id}:00.000Z`,
+      logsCount: 0,
+      content: JSON.stringify({
+        coachMessage: `Reply ${label}`,
+        recommendedWorkout: [{ exerciseName: `Exercise ${label}`, targetSets: 3 }],
+      }),
+    });
+    const history = [
+      makeCoachMsg("1", "oldest"),
+      makeCoachMsg("2", "second-latest"),
+      makeCoachMsg("3", "latest"),
+    ];
+
+    const activePlan = TrainingPlan.create("2026-11-01T10:00:00.000Z", 2, [
+      {
+        weekNumber: 1,
+        sessionLabel: "Upper A",
+        focusDescription: "Chest",
+        exercises: [{ exerciseName: "Bench Press", targetSets: 3 }],
+      },
+    ]);
+    const execDto = buildCoachActionRequestDto(
+      createBaseRequest({
+        mode: "execution",
+        activePlan,
+        previousMessages: history,
+        question: "Swap calves?",
+      }),
+      {},
+      now,
+    );
+    expect(execDto.previousMessages).toHaveLength(3);
+    expect(execDto.previousMessages[0]?.content).not.toContain("recommendedWorkout");
+    expect(execDto.previousMessages[0]?.content).toContain("Reply oldest");
+    expect(execDto.previousMessages[1]?.content).toContain("Exercise second-latest");
+    expect(execDto.previousMessages[2]?.content).toContain("Exercise latest");
+
+    const planningDto = buildCoachActionRequestDto(
+      createBaseRequest({
+        mode: "planning",
+        previousMessages: history,
+        question: "New plan",
+      }),
+      {},
+      now,
+    );
+    expect(planningDto.previousMessages).toEqual([]);
+  });
+
   it("sanitizes out-of-range profile numbers, truncates long e1rm keys, and passes now into session resolution", () => {
     const now = new Date("2026-11-15T10:30:00.000Z");
     const longExerciseName = `Extremely Long Exercise Name ${"x".repeat(130)}`;

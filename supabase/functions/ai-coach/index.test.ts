@@ -251,8 +251,8 @@ function createDeps(overrides: Partial<AiCoachHandlerDeps> = {}) {
 }
 
 describe("handleAiCoachRequest", () => {
-  it("returns 413 payload-too-large for requests exceeding 100 KB", async () => {
-    const oversizedBody = JSON.stringify(createValidCoachDto({ question: "x".repeat(105 * 1024) }));
+  it("returns 413 payload-too-large for requests exceeding 256 KB", async () => {
+    const oversizedBody = JSON.stringify(createValidCoachDto({ question: "x".repeat(260 * 1024) }));
     const { deps } = createDeps();
     const response = await handleAiCoachRequest(createJsonRequest(oversizedBody), deps);
 
