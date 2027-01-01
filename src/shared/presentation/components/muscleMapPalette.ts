@@ -11,7 +11,7 @@ export interface MuscleMapToneStyle {
 export const MUSCLE_MAP_PALETTE = {
   neutral: {
     dotColor: "#94a3b8",
-    labelColor: "rgba(255, 255, 255, 0.62)",
+    labelColor: "rgba(255, 255, 255, 0.50)",
     isActive: false,
     badge: "surface",
     barFill: "bg-white/40",
@@ -19,7 +19,7 @@ export const MUSCLE_MAP_PALETTE = {
   },
   dim: {
     dotColor: "#94a3b8",
-    labelColor: "rgba(255, 255, 255, 0.62)",
+    labelColor: "rgba(255, 255, 255, 0.50)",
     isActive: false,
     badge: "surface",
     barFill: "bg-white/30",
@@ -27,7 +27,7 @@ export const MUSCLE_MAP_PALETTE = {
   },
   muted: {
     dotColor: "#94a3b8",
-    labelColor: "rgba(255, 255, 255, 0.62)",
+    labelColor: "rgba(255, 255, 255, 0.50)",
     isActive: false,
     badge: "surface",
     barFill: "bg-white/40",
@@ -35,7 +35,7 @@ export const MUSCLE_MAP_PALETTE = {
   },
   subtle: {
     dotColor: "#94a3b8",
-    labelColor: "rgba(255, 255, 255, 0.62)",
+    labelColor: "rgba(255, 255, 255, 0.50)",
     isActive: false,
     badge: "surface",
     barFill: "bg-white/45",

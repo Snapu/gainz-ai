@@ -34,7 +34,7 @@ const selectedMuscle = defineModel<MuscleGroup | null>("selectedMuscle", { defau
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 const SVG_WIDTH = 300;
-const SVG_HEIGHT = 450;
+const SVG_HEIGHT = 400;
 
 const DEFAULT_NODE: AnatomicalMuscleNodeDisplay = {
   dotColor: MUSCLE_MAP_PALETTE.neutral.dotColor,
@@ -49,24 +49,25 @@ interface MuscleMarker {
   dotY: number;
   anchorSide: "left" | "right";
   anchorY: number;
+  lineEndX: number;
 }
 
 const FRONT_MARKERS: readonly MuscleMarker[] = [
-  { muscle: "Front Delts", dotX: 38.0, dotY: 25.2, anchorSide: "left", anchorY: 18 },
-  { muscle: "Chest", dotX: 44.5, dotY: 29.0, anchorSide: "left", anchorY: 35 },
-  { muscle: "Abs", dotX: 47.0, dotY: 39.0, anchorSide: "left", anchorY: 47 },
-  { muscle: "Side Delts", dotX: 65.5, dotY: 26.0, anchorSide: "right", anchorY: 19 },
-  { muscle: "Biceps", dotX: 65.3, dotY: 34.0, anchorSide: "right", anchorY: 36 },
-  { muscle: "Quads", dotX: 56.5, dotY: 58.5, anchorSide: "right", anchorY: 64 },
+  { muscle: "Front Delts", dotX: 38.0, dotY: 22.1, anchorSide: "left", anchorY: 16, lineEndX: 26 },
+  { muscle: "Chest", dotX: 44.5, dotY: 26.4, anchorSide: "left", anchorY: 34, lineEndX: 25 },
+  { muscle: "Abs", dotX: 47.0, dotY: 37.6, anchorSide: "left", anchorY: 52, lineEndX: 25 },
+  { muscle: "Side Delts", dotX: 65.5, dotY: 23.0, anchorSide: "right", anchorY: 17, lineEndX: 72 },
+  { muscle: "Biceps", dotX: 65.3, dotY: 32.0, anchorSide: "right", anchorY: 35, lineEndX: 75 },
+  { muscle: "Quads", dotX: 56.5, dotY: 59.6, anchorSide: "right", anchorY: 61, lineEndX: 75 },
 ];
 
 const BACK_MARKERS: readonly MuscleMarker[] = [
-  { muscle: "Upper Back", dotX: 45.5, dotY: 25.0, anchorSide: "left", anchorY: 19 },
-  { muscle: "Lats", dotX: 43.0, dotY: 34.5, anchorSide: "left", anchorY: 37 },
-  { muscle: "Hamstrings", dotX: 44.0, dotY: 61.0, anchorSide: "left", anchorY: 64 },
-  { muscle: "Triceps", dotX: 65.2, dotY: 34.0, anchorSide: "right", anchorY: 34 },
-  { muscle: "Glutes", dotX: 55.5, dotY: 49.5, anchorSide: "right", anchorY: 49 },
-  { muscle: "Calves", dotX: 56.5, dotY: 76.5, anchorSide: "right", anchorY: 76.5 },
+  { muscle: "Upper Back", dotX: 45.5, dotY: 21.9, anchorSide: "left", anchorY: 17, lineEndX: 29.5 },
+  { muscle: "Lats", dotX: 43.0, dotY: 32.6, anchorSide: "left", anchorY: 36, lineEndX: 26 },
+  { muscle: "Hamstrings", dotX: 44.0, dotY: 62.4, anchorSide: "left", anchorY: 63, lineEndX: 26 },
+  { muscle: "Triceps", dotX: 65.2, dotY: 32.0, anchorSide: "right", anchorY: 33, lineEndX: 75 },
+  { muscle: "Glutes", dotX: 55.5, dotY: 49.4, anchorSide: "right", anchorY: 50, lineEndX: 75 },
+  { muscle: "Calves", dotX: 56.5, dotY: 79.8, anchorSide: "right", anchorY: 80, lineEndX: 75 },
 ];
 
 interface MuscleViewEntry {
@@ -116,9 +117,12 @@ function getLeaderPoints(marker: MuscleMarker): string {
   const startX = (marker.dotX / 100) * SVG_WIDTH;
   const startY = (marker.dotY / 100) * SVG_HEIGHT;
   const targetY = (marker.anchorY / 100) * SVG_HEIGHT;
-  const endX = marker.anchorSide === "left" ? 88 : 212;
-  const elbowX = marker.anchorSide === "left" ? 96 : 204;
-  return `${startX.toFixed(1)},${startY.toFixed(1)} ${elbowX},${targetY.toFixed(1)} ${endX},${targetY.toFixed(1)}`;
+  const endX = (marker.lineEndX / 100) * SVG_WIDTH;
+  const elbowX =
+    marker.anchorSide === "left"
+      ? Math.min(startX - 8, endX + 12)
+      : Math.max(startX + 8, endX - 12);
+  return `${startX.toFixed(1)},${startY.toFixed(1)} ${elbowX.toFixed(1)},${targetY.toFixed(1)} ${endX.toFixed(1)},${targetY.toFixed(1)}`;
 }
 
 function getLeaderStroke(muscle: MuscleViewEntry): string {
@@ -238,7 +242,7 @@ useSwipe(mapContainerRef, {
 
     <div
       ref="mapContainer"
-      class="relative w-full mx-auto aspect-[2/3] overflow-visible rounded-xl touch-pan-y"
+      class="relative w-full mx-auto aspect-[3/4] overflow-visible rounded-xl touch-pan-y"
       :class="compact ? 'max-w-[330px]' : 'max-w-[380px]'"
     >
       <div class="relative w-full h-full" @click="selectedMuscle = null">
