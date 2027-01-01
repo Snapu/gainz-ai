@@ -149,6 +149,10 @@ const mainScrollRef = shallowRef<HTMLElement | null>(null);
 
 onMounted(() => {
   mainScrollRef.value = mapContainerRef.value?.closest(".overflow-y-auto") as HTMLElement | null;
+  for (const view of views.value) {
+    const preload = new Image();
+    preload.src = view.imageSrc;
+  }
 });
 
 onDeactivated(() => {
@@ -237,18 +241,14 @@ useSwipe(mapContainerRef, {
       class="relative w-full mx-auto aspect-[2/3] overflow-visible rounded-xl touch-pan-y"
       :class="compact ? 'max-w-[330px]' : 'max-w-[380px]'"
     >
-      <div
-        :key="currentView.id"
-        class="relative w-full h-full animate-in fade-in duration-300"
-        @click="selectedMuscle = null"
-      >
-        <!-- Minimalist Dark-Glass Unisex Anatomical Blueprint -->
+      <div class="relative w-full h-full" @click="selectedMuscle = null">
+        <!-- Minimalist Dark-Glass Unisex Anatomical Blueprint (true alpha transparency) -->
         <img
           :src="currentView.imageSrc"
           :alt="currentViewIndex === 0 ? t('muscles.front') : t('muscles.back')"
           loading="eager"
           fetchpriority="high"
-          class="w-full h-full object-contain pointer-events-none select-none opacity-90 mix-blend-screen"
+          class="w-full h-full object-contain pointer-events-none select-none opacity-90"
           draggable="false"
         />
 
@@ -344,7 +344,7 @@ useSwipe(mapContainerRef, {
                 {{ muscle.display.valueText
                 }}<span
                   v-if="muscle.display.valueUnitText"
-                  class="text-micro font-semibold opacity-80 ml-1"
+                  class="text-micro normal-case tracking-normal font-semibold opacity-75 ml-1"
                   >{{ muscle.display.valueUnitText }}</span
                 >
               </span>
