@@ -1,12 +1,12 @@
 import { computed, getCurrentInstance, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
-  buildTrainingPlanSummary,
+  buildPlannedMuscleVolumeMap,
   estimateSessionDurationMinutes,
+  type PlannedMuscleVolumeMapResult,
   type PlanSessionDisplayState,
   type ProjectedPlanSession,
   resolveTrainingPhaseSnapshot,
-  type TrainingPlanSummary,
 } from "@/modules/aiCoach/domain";
 import {
   formatTrainingPlanForShare,
@@ -19,7 +19,7 @@ import {
 import { useBillingStore } from "@/modules/billing/presentation";
 import { useDeloadStore } from "@/modules/deload/presentation";
 import { useExerciseMuscleMapStore } from "@/modules/platform/presentation";
-import { useUserProfileStore } from "@/modules/profile/presentation";
+import { useMetricsStore, useUserProfileStore } from "@/modules/profile/presentation";
 import { getMuscleActivation } from "@/modules/trainingInsights/presentation";
 import { useExerciseLogsStore } from "@/modules/trainingLogs/presentation";
 import { useToast } from "@/shared/presentation/composables/useToast";
@@ -38,6 +38,7 @@ export function usePlanTabViewModel() {
   const logsStore = useExerciseLogsStore();
   const muscleMapStore = useExerciseMuscleMapStore();
   const userProfileStore = useUserProfileStore();
+  const metricsStore = useMetricsStore();
   const { toast } = useToast();
 
   const activePlan = computed(() => planStore.activePlan);
@@ -90,18 +91,17 @@ export function usePlanTabViewModel() {
     return map;
   });
 
-  const weeklyVolumeSummary = computed<TrainingPlanSummary | null>(() => {
+  const plannedMuscleVolume = computed<PlannedMuscleVolumeMapResult | null>(() => {
     const plan = planStore.activePlan;
-    const sessions = displayedSessions.value.map((entry) => entry.session);
-    if (!plan || sessions.length === 0) return null;
-    return buildTrainingPlanSummary(
-      { cycleWeeks: plan.cycleWeeks, sessions },
-      {
-        musclePriorities: userProfileStore.userProfile.musclePriorities,
-        sessionMinsHint: userProfileStore.userProfile.workoutDurationMinutes,
-        resolveFallback: (name) => getMuscleActivation(name, muscleMapStore.learnedMap) ?? null,
-      },
-    );
+    if (!plan || plan.sessions.length === 0) return null;
+    return buildPlannedMuscleVolumeMap({
+      plan,
+      isDeloadOverlay: isShowingDeloadOverlay.value,
+      musclePriorities: userProfileStore.userProfile.musclePriorities,
+      personalMetrics: metricsStore.metrics,
+      now: new Date(),
+      resolveFallback: (name) => getMuscleActivation(name, muscleMapStore.learnedMap) ?? null,
+    });
   });
   const isDeloadActive = computed(() => deloadStore.active);
   const isReadOnlyBasePreview = computed(() => phaseSnapshot.value.isReadOnlyBasePreview);
@@ -221,7 +221,7 @@ export function usePlanTabViewModel() {
     activePlan,
     displayedSessions,
     sessionEstimatedMinutesById,
-    weeklyVolumeSummary,
+    plannedMuscleVolume,
     activeSessionIndex,
     isSwappedSession,
     isOffPlanMode,

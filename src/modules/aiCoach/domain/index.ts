@@ -1,6 +1,7 @@
 export * from "@shared-edge/planMath";
 export * from "./coachingMessage";
 export * from "./coachingMode";
+export * from "./plannedMuscleVolume";
 export * from "./planProposal";
 export * from "./priorPrescriptions";
 export * from "./trainingPhaseSnapshot";

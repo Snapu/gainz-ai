@@ -3,6 +3,7 @@ import {
   auditSupersets,
   computeFocusWeeklyDirectFloor,
   computePlannedWeeklyMuscleSets,
+  computePlannedWeeklyMuscleSetsByWeek,
   estimateSessionDurationMinutes,
   isCardioOrMobilityExercise,
   PLAN_VOLUME_BASELINES,
@@ -359,6 +360,10 @@ function evaluateSessionsTimeAndSupersets(
 function evaluatePriorityAllocations(
   sessions: readonly PlannedSession[],
   weeklyMuscleSets: Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>>,
+  weeklyMuscleSetsByWeek: Record<
+    number,
+    Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>>
+  >,
   context: PlanIntegrityContext,
   collector: AuditCollector,
 ): void {
@@ -382,17 +387,22 @@ function evaluatePriorityAllocations(
 
   const maintainSet = new Set<PlanMathMuscleGroup>(maintain);
   const focusSet = new Set<PlanMathMuscleGroup>(focus);
+  const perWeekTotals = Object.values(weeklyMuscleSetsByWeek);
 
   for (const muscle of maintain) {
     const totals = weeklyMuscleSets[muscle];
     const direct = totals?.directSets ?? 0;
+    const peakDirect = perWeekTotals.reduce(
+      (max, weekTotals) => Math.max(max, weekTotals[muscle]?.directSets ?? 0),
+      direct,
+    );
     const effective = totals?.effectiveSets ?? 0;
     const mv = PLAN_VOLUME_BASELINES[muscle].mv;
 
-    if (direct > MAX_MAINTAIN_DIRECT_SETS) {
+    if (peakDirect > MAX_MAINTAIN_DIRECT_SETS) {
       pushUnique(collector.softViolations, "maintain_muscle_over_dosed");
       collector.diagnostics.push(
-        `${muscle} (maintain): ${direct} direct sets/wk > max ${MAX_MAINTAIN_DIRECT_SETS}`,
+        `${muscle} (maintain): peak ${peakDirect} direct sets/wk (avg ${direct}) > max ${MAX_MAINTAIN_DIRECT_SETS}`,
       );
     }
     if (effective < mv) {
@@ -403,10 +413,7 @@ function evaluatePriorityAllocations(
 
   if (focusSet.size === 0 || maintainSet.size === 0) return;
 
-  const week1 = sessions.filter((s) => s.weekNumber === 1);
-  const targetSessions = week1.length > 0 ? week1 : sessions;
-
-  for (const { session, ordinal } of withSessionOrdinals(targetSessions)) {
+  for (const { session, ordinal } of withSessionOrdinals(sessions)) {
     if (isDedicatedCardioOrMobilitySession(session)) continue;
     const resistance = getResistanceExercises(session);
     if (resistance.length === 0) continue;
@@ -486,7 +493,14 @@ export function validateTrainingPlanIntegrity(
     collector,
   );
   const weeklyMuscleSets = computePlannedWeeklyMuscleSets(plan.sessions);
-  evaluatePriorityAllocations(plan.sessions, weeklyMuscleSets, context, collector);
+  const weeklyMuscleSetsByWeek = computePlannedWeeklyMuscleSetsByWeek(plan.sessions);
+  evaluatePriorityAllocations(
+    plan.sessions,
+    weeklyMuscleSets,
+    weeklyMuscleSetsByWeek,
+    context,
+    collector,
+  );
 
   const violations: PlanIntegrityViolation[] = [
     ...collector.hardViolations,

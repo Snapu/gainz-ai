@@ -524,7 +524,7 @@ export function estimateSessionDurationMinutes(
   return Math.max(1, Math.round(totalSeconds / 60));
 }
 
-function resolveExerciseActivation(
+export function resolveExerciseActivation(
   ex: PlanMathExercise,
   resolveFallback?: (exerciseName: string) => PlanMathActivationFallback | null,
 ): {
@@ -558,21 +558,10 @@ function resolveExerciseActivation(
   return { primary, secondaries };
 }
 
-/**
- * Computes planned weekly direct and effective sets per canonical muscle group
- * from Week 1 sessions (falling back to averaged weekly sets when Week 1 is absent).
- */
-export function computePlannedWeeklyMuscleSets(
+function accumulateSessionMuscleSets(
   sessions: readonly PlanMathSession[],
   resolveFallback?: (exerciseName: string) => PlanMathActivationFallback | null,
-): Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>> {
-  if (sessions.length === 0) return {};
-
-  const week1 = sessions.filter((s) => s.weekNumber === 1);
-  const targetSessions = week1.length > 0 ? week1 : sessions;
-  const divisor =
-    week1.length > 0 ? 1 : Math.max(1, new Set(sessions.map((s) => s.weekNumber)).size);
-
+): Map<PlanMathMuscleGroup, { direct: number; effective: number }> {
   const totals = new Map<PlanMathMuscleGroup, { direct: number; effective: number }>();
 
   const add = (muscle: PlanMathMuscleGroup, directDelta: number, effectiveDelta: number) => {
@@ -582,7 +571,7 @@ export function computePlannedWeeklyMuscleSets(
     totals.set(muscle, entry);
   };
 
-  for (const session of targetSessions) {
+  for (const session of sessions) {
     for (const ex of session.exercises) {
       if (isCardioOrMobilityExercise(ex) || isStaticStretchExercise(ex)) continue;
       const sets = Math.max(0, ex.targetSets);
@@ -598,6 +587,13 @@ export function computePlannedWeeklyMuscleSets(
     }
   }
 
+  return totals;
+}
+
+function finalizeSparseMuscleTotals(
+  totals: Map<PlanMathMuscleGroup, { direct: number; effective: number }>,
+  divisor: number,
+): Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>> {
   const result: Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>> = {};
   for (const muscle of CANONICAL_MUSCLE_GROUPS) {
     const entry = totals.get(muscle);
@@ -608,6 +604,50 @@ export function computePlannedWeeklyMuscleSets(
     };
   }
   return result;
+}
+
+/**
+ * Computes planned direct and effective sets per canonical muscle group for each distinct
+ * `weekNumber` present in `sessions` (sparse output; omits untrained muscles).
+ */
+export function computePlannedWeeklyMuscleSetsByWeek(
+  sessions: readonly PlanMathSession[],
+  resolveFallback?: (exerciseName: string) => PlanMathActivationFallback | null,
+): Record<number, Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>>> {
+  if (sessions.length === 0) return {};
+
+  const byWeekSessions = new Map<number, PlanMathSession[]>();
+  for (const session of sessions) {
+    const list = byWeekSessions.get(session.weekNumber) ?? [];
+    list.push(session);
+    byWeekSessions.set(session.weekNumber, list);
+  }
+
+  const result: Record<number, Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>>> = {};
+  for (const [weekNumber, weekSessions] of byWeekSessions.entries()) {
+    result[weekNumber] = finalizeSparseMuscleTotals(
+      accumulateSessionMuscleSets(weekSessions, resolveFallback),
+      1,
+    );
+  }
+  return result;
+}
+
+/**
+ * Computes cycle-averaged planned weekly direct and effective sets per canonical muscle group
+ * across all distinct cycle weeks (`total / distinctWeeks`, sparse output).
+ */
+export function computePlannedWeeklyMuscleSets(
+  sessions: readonly PlanMathSession[],
+  resolveFallback?: (exerciseName: string) => PlanMathActivationFallback | null,
+): Partial<Record<PlanMathMuscleGroup, PlanMathMuscleTotals>> {
+  if (sessions.length === 0) return {};
+
+  const distinctWeeks = Math.max(1, new Set(sessions.map((s) => s.weekNumber)).size);
+  return finalizeSparseMuscleTotals(
+    accumulateSessionMuscleSets(sessions, resolveFallback),
+    distinctWeeks,
+  );
 }
 
 const FIXED_EQUIPMENT_STATIONS: ReadonlySet<EquipmentStation> = new Set([

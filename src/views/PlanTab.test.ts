@@ -1,7 +1,7 @@
 import { createPinia } from "pinia";
 import { describe, expect, it, vi } from "vitest";
 import { computed, createApp, defineComponent, h, KeepAlive, nextTick, onMounted, ref } from "vue";
-import { TrainingPlan } from "@/modules/aiCoach/domain";
+import { buildPlannedMuscleVolumeMap, TrainingPlan } from "@/modules/aiCoach/domain";
 import { setLocale } from "@/shared/presentation/i18n";
 
 const samplePlan = TrainingPlan.create("2026-11-15T00:00:00.000Z", 2, [
@@ -86,44 +86,13 @@ const mockPlanVm = {
     }
     return map;
   }),
-  weeklyVolumeSummary: computed(() =>
+  plannedMuscleVolume: computed(() =>
     activePlanRef.value
-      ? {
-          cycleWeeks: activePlanRef.value.cycleWeeks,
-          sessionsPerWeek: 1,
-          minSessionMinutes: 42,
-          maxSessionMinutes: 42,
-          week1Sessions: [],
-          weeklyVolumePreview: [
-            {
-              muscle: "Chest" as const,
-              directSets: 12,
-              effectiveSets: 12,
-              priority: "focus" as const,
-            },
-          ],
-          allWeeklyMuscles: [
-            {
-              muscle: "Chest" as const,
-              directSets: 12,
-              effectiveSets: 12,
-              priority: "focus" as const,
-            },
-            {
-              muscle: "Triceps" as const,
-              directSets: 3,
-              effectiveSets: 7.5,
-              priority: "normal" as const,
-            },
-            {
-              muscle: "Quads" as const,
-              directSets: 3,
-              effectiveSets: 3,
-              priority: "maintain" as const,
-            },
-          ],
-          totalWeeklyDirectSets: 18,
-        }
+      ? buildPlannedMuscleVolumeMap({
+          plan: activePlanRef.value,
+          isDeloadOverlay: isShowingDeloadOverlayMock.value,
+          musclePriorities: { Chest: "focus", Quads: "maintain" },
+        })
       : null,
   ),
   activeSessionIndex: activeSessionIndexRef,
@@ -168,6 +137,11 @@ vi.mock("@/modules/aiCoach/presentation", () => ({
     });
     return mockPlanVm;
   },
+  PlannedMuscleVolumeMap: defineComponent({
+    props: ["muscles", "isDeloadOverlay"],
+    template:
+      '<div data-testid="planned-muscle-volume-map" :data-deload="String(Boolean(isDeloadOverlay))" />',
+  }),
   WorkoutExerciseList: defineComponent({ template: '<div data-testid="exercise-list" />' }),
 }));
 
@@ -1139,7 +1113,7 @@ describe("auto-scroll to next workout", () => {
     }
   });
 
-  it("renders quiet session duration metadata and a default-collapsed weekly volume table that expands on tap", async () => {
+  it("renders quiet session duration metadata and a default-collapsed weekly volume disclosure that expands to PlannedMuscleVolumeMap", async () => {
     setLocale("en");
     const mounted = mountPlanTab();
     try {
@@ -1149,28 +1123,22 @@ describe("auto-scroll to next workout", () => {
       );
       expect(durationBadge?.textContent).toContain("~42 min");
 
-      // Default-collapsed: quiet title + total sets visible, detailed muscle table hidden
+      // Default-collapsed: quiet title + direct sets visible, muscle map hidden
       const toggleBtn = mounted.host.querySelector<HTMLButtonElement>(
         '[data-testid="plan-weekly-volume-toggle"]',
       );
       expect(toggleBtn).not.toBeNull();
       expect(toggleBtn?.textContent).toContain("Weekly Volume");
-      expect(toggleBtn?.textContent).toContain("18 sets");
+      expect(toggleBtn?.textContent).toContain("direct sets");
       expect(mounted.host.querySelector('[data-testid="plan-weekly-volume-details"]')).toBeNull();
 
       toggleBtn?.click();
       await nextTick();
       const details = mounted.host.querySelector('[data-testid="plan-weekly-volume-details"]');
       expect(details).not.toBeNull();
-      expect(details?.textContent).toContain("Muscle Group");
-      expect(details?.textContent).toContain("Direct");
-      expect(details?.textContent).toContain("Eff.");
-      expect(details?.textContent).toContain("Chest");
-      expect(details?.textContent).toContain("Focus");
-      expect(details?.textContent).toContain("12");
-      expect(details?.textContent).toContain("—");
-      expect(details?.textContent).toContain("Triceps");
-      expect(details?.textContent).toContain("7.5");
+      const mapEl = details?.querySelector('[data-testid="planned-muscle-volume-map"]');
+      expect(mapEl).not.toBeNull();
+      expect(mapEl?.getAttribute("data-deload")).toBe("false");
 
       // Switching to a newly created plan collapses the volume disclosure again
       const initialPlan = activePlanRef.value;

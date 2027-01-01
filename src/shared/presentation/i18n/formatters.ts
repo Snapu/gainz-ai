@@ -7,6 +7,21 @@ export function formatNumber(value: number, options?: Intl.NumberFormatOptions):
   return new Intl.NumberFormat(getCurrentBcp47Locale(), options).format(value);
 }
 
+/** Formats a weekly set count: integer without trailing zero, fractional with 1 decimal. */
+export function formatSetCount(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  if (Number.isInteger(rounded)) {
+    return formatNumber(rounded, { maximumFractionDigits: 0 });
+  }
+  return formatNumber(rounded, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+}
+
+/** Formats a secondary contribution factor cleanly (up to 2 decimals, e.g. `0.5`, `0.25`). */
+export function formatContributionFactor(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  return formatNumber(rounded, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+}
+
 /** Formats mass in kg compactly: `< 1,000 kg` as rounded `kg`, `1–99.9 t` with 1 decimal, `>= 100 t` rounded. */
 export function formatCompactTonnage(tonnageKg: number): string {
   const roundedKg = Math.round(tonnageKg);

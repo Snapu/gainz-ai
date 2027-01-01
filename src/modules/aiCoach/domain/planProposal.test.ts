@@ -221,15 +221,16 @@ describe("planProposal domain logic", () => {
         hasSupersets: true,
       },
     ]);
-    // Focus & maintain priorities appear first in order (including 0-set gaps like Hamstrings)
+    // Focus & maintain priorities appear first in order (including 0-set gaps like Hamstrings),
+    // averaged across distinct cycle weeks (Quads: 3 in W1 + 0 in W2 => 1.5/wk)
     expect(
       summaryWithPriorities.weeklyVolumePreview.map((m) => [m.muscle, m.priority, m.directSets]),
     ).toEqual([
       ["Chest", "focus", 4],
-      ["Quads", "maintain", 3],
+      ["Quads", "maintain", 1.5],
       ["Hamstrings", "maintain", 0],
     ]);
-    expect(summaryWithPriorities.totalWeeklyDirectSets).toBe(11);
+    expect(summaryWithPriorities.totalWeeklyDirectSets).toBe(9.5);
 
     // Without priorities, falls back to top 4 trained muscles sorted by direct/effective sets
     const summaryNoPriorities = buildTrainingPlanSummary(samplePlan);
