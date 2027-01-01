@@ -1791,4 +1791,87 @@ describe("validateTrainingPlanIntegrity two-tier PlanAudit (ADR-0008)", () => {
     expect(gymResult.hardOk).toBe(true);
     expect(gymResult.softViolations).toContain("superset_gym_logistics");
   });
+
+  it("flags peak-week maintain_muscle_over_dosed and Week 2 dedicated_maintenance_day despite cycle averaging", () => {
+    const result = validateTrainingPlanIntegrity(
+      {
+        cycleWeeks: 2,
+        sessions: [
+          {
+            weekNumber: 1,
+            sessionLabel: "Full Body 1",
+            focusDescription: "Focus + heavy quads spike",
+            sessionFocus: "full_body",
+            exercises: [
+              {
+                exerciseName: "Bench Press",
+                targetSets: 6,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 10,
+                primaryMuscle: "Chest",
+              },
+              {
+                exerciseName: "Back Squat",
+                targetSets: 4,
+                targetMetric: "reps",
+                targetRepsMin: 6,
+                targetRepsMax: 8,
+                primaryMuscle: "Quads",
+              },
+              {
+                exerciseName: "Leg Press",
+                targetSets: 4,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 12,
+                primaryMuscle: "Quads",
+              },
+            ],
+          },
+          {
+            weekNumber: 2,
+            sessionLabel: "Leg Maintenance Day",
+            focusDescription: "Hidden Week 2 maintenance day",
+            sessionFocus: "lower",
+            exercises: [
+              {
+                exerciseName: "Romanian Deadlift",
+                targetSets: 4,
+                targetMetric: "reps",
+                targetRepsMin: 8,
+                targetRepsMax: 10,
+                primaryMuscle: "Hamstrings",
+              },
+              {
+                exerciseName: "Calf Raise",
+                targetSets: 3,
+                targetMetric: "reps",
+                targetRepsMin: 10,
+                targetRepsMax: 15,
+                primaryMuscle: "Calves",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        workoutDaysPerWeek: 1,
+        workoutDurationMinutes: 60,
+        fitnessGoal: ["build_muscle"],
+        musclePriorities: {
+          Chest: "focus",
+          Quads: "maintain",
+          Hamstrings: "maintain",
+          Calves: "maintain",
+        },
+      },
+    );
+
+    // Cycle avg for Quads is 4.0 (8 in W1, 0 in W2), but peak week (8) exceeds MAX_MAINTAIN_DIRECT_SETS (4)
+    expect(result.metrics.weeklyMuscleSets.Quads?.directSets).toBe(4);
+    expect(result.softViolations).toContain("maintain_muscle_over_dosed");
+    // Week 2 is 100% maintain-only non-core sets with 0 focus sets
+    expect(result.softViolations).toContain("dedicated_maintenance_day");
+  });
 });

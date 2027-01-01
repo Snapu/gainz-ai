@@ -15,6 +15,8 @@ import {
 } from "./exerciseMuscleMap";
 import { resolveLatestWorkingLoadFromLogs } from "./progression";
 
+export const DELOAD_TARGET_RPE = 6.5;
+
 export { computeDeloadTargetSets, isCardioOrMobilityExercise };
 
 export interface DeloadOverlayExerciseShape {
@@ -246,7 +248,7 @@ export function projectDeloadExercise<T extends DeloadOverlayExerciseShape>(
     targetSets: computeDeloadTargetSets(ex.targetSets),
     ...(nextLoad.loadType !== undefined ? { loadType: nextLoad.loadType } : {}),
     ...(nextLoad.targetWeightKg !== undefined ? { targetWeightKg: nextLoad.targetWeightKg } : {}),
-    targetRpe: 6.5,
+    targetRpe: DELOAD_TARGET_RPE,
   } as T;
 }
 

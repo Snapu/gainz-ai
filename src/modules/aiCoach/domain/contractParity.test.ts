@@ -37,6 +37,7 @@ import {
   CANONICAL_MUSCLE_GROUPS,
   computeFocusWeeklyDirectFloor,
   computePlannedWeeklyMuscleSets,
+  computePlannedWeeklyMuscleSetsByWeek,
   EQUIPMENT_STATIONS,
   EXERCISE_MOVEMENT_PATTERNS,
   estimateSessionDurationMinutes,
@@ -337,6 +338,22 @@ describe("aiCoach Client & Edge cross-boundary contract parity", () => {
       directSets: 0,
       effectiveSets: 1.5,
     });
+    const week2Session = {
+      ...sampleSession,
+      weekNumber: 2,
+      exercises: [sampleSession.exercises[0]],
+    };
+    expect(computePlannedWeeklyMuscleSets([sampleSession, week2Session]).Chest).toEqual({
+      directSets: 3,
+      effectiveSets: 3,
+    });
+    expect(computePlannedWeeklyMuscleSets([sampleSession, week2Session])["Upper Back"]).toEqual({
+      directSets: 1.5,
+      effectiveSets: 1.5,
+    });
+    expect(
+      computePlannedWeeklyMuscleSetsByWeek([sampleSession, week2Session])[2]?.["Upper Back"],
+    ).toBeUndefined();
     expect(auditSupersets(sampleSession, "home").hardIssues).toEqual([]);
     expect(computeFocusWeeklyDirectFloor("Chest", 3, 45, 3)).toBe(10);
   });

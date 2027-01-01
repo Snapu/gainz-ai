@@ -4,6 +4,7 @@ import {
   collectValidSupersetIds,
   computeFocusWeeklyDirectFloor,
   computePlannedWeeklyMuscleSets,
+  computePlannedWeeklyMuscleSetsByWeek,
   estimateSessionDurationMinutes,
   hasNumericExternalWeight,
   isCompoundExercise,
@@ -340,6 +341,67 @@ describe("planMath (language-agnostic structured enums)", () => {
       ]);
 
       expect(totals.Chest).toEqual({ directSets: 5, effectiveSets: 5 });
+    });
+
+    it("averages direct and effective sets across all distinct cycle weeks for alternating splits while staying sparse", () => {
+      const sessions = [
+        {
+          weekNumber: 1,
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 8,
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              primaryMuscle: "Chest",
+              secondaryMuscles: [{ muscleGroup: "Triceps", contribution: 0.5 }],
+            },
+            {
+              exerciseName: "Squat",
+              targetSets: 4,
+              targetMetric: "reps" as const,
+              targetRepsMin: 6,
+              targetRepsMax: 8,
+              primaryMuscle: "Quads",
+            },
+          ],
+        },
+        {
+          weekNumber: 2,
+          exercises: [
+            {
+              exerciseName: "Bench Press",
+              targetSets: 4,
+              targetMetric: "reps" as const,
+              targetRepsMin: 8,
+              targetRepsMax: 10,
+              primaryMuscle: "Chest",
+              secondaryMuscles: [{ muscleGroup: "Triceps", contribution: 0.5 }],
+            },
+            {
+              exerciseName: "Squat",
+              targetSets: 8,
+              targetMetric: "reps" as const,
+              targetRepsMin: 6,
+              targetRepsMax: 8,
+              primaryMuscle: "Quads",
+            },
+          ],
+        },
+      ];
+
+      const totals = computePlannedWeeklyMuscleSets(sessions);
+      expect(totals.Chest).toEqual({ directSets: 6, effectiveSets: 6 });
+      expect(totals.Quads).toEqual({ directSets: 6, effectiveSets: 6 });
+      expect(totals.Triceps).toEqual({ directSets: 0, effectiveSets: 3 });
+      expect(totals.Calves).toBeUndefined();
+
+      const byWeek = computePlannedWeeklyMuscleSetsByWeek(sessions);
+      expect(byWeek[1]?.Chest).toEqual({ directSets: 8, effectiveSets: 8 });
+      expect(byWeek[2]?.Chest).toEqual({ directSets: 4, effectiveSets: 4 });
+      expect(byWeek[1]?.Quads).toEqual({ directSets: 4, effectiveSets: 4 });
+      expect(byWeek[2]?.Quads).toEqual({ directSets: 8, effectiveSets: 8 });
     });
   });
 

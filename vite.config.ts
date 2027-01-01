@@ -39,7 +39,13 @@ export default defineConfig(({ mode }) => {
           enabled: false,
           type: "module",
         },
-        includeAssets: ["favicon.png", "icon-192.png", "icon-512.png"],
+        includeAssets: [
+          "favicon.png",
+          "icon-192.png",
+          "icon-512.png",
+          "assets/muscle/unisex-front.webp",
+          "assets/muscle/unisex-back.webp",
+        ],
         injectManifest: {
           globPatterns: ["**/*.{js,css,html,woff2}"],
         },

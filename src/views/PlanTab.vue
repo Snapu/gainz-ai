@@ -21,7 +21,11 @@ import {
   useTemplateRef,
   watch,
 } from "vue";
-import { usePlanTabViewModel, WorkoutExerciseList } from "@/modules/aiCoach/presentation";
+import {
+  PlannedMuscleVolumeMap,
+  usePlanTabViewModel,
+  WorkoutExerciseList,
+} from "@/modules/aiCoach/presentation";
 import { PastDueGraceBanner, UpgradeCard } from "@/modules/billing/presentation";
 import { DeloadEndSheet } from "@/modules/deload/presentation";
 import EmptyState from "@/shared/presentation/components/EmptyState.vue";
@@ -32,7 +36,7 @@ import UiTelemetryLoader from "@/shared/presentation/components/ui/UiTelemetryLo
 import UiToggleGroup from "@/shared/presentation/components/ui/UiToggleGroup.vue";
 import UiToggleGroupItem from "@/shared/presentation/components/ui/UiToggleGroupItem.vue";
 import { t } from "@/shared/presentation/i18n";
-import { formatMediumDate } from "@/shared/presentation/i18n/formatters";
+import { formatMediumDate, formatSetCount } from "@/shared/presentation/i18n/formatters";
 import {
   applyScrollTop,
   scrollContainerToChildElement,
@@ -48,7 +52,7 @@ const {
   isReadOnlyBasePreview,
   displayedSessions,
   sessionEstimatedMinutesById,
-  weeklyVolumeSummary,
+  plannedMuscleVolume,
   trainSessionToday,
   markSessionDone,
   reopenSession,
@@ -92,27 +96,14 @@ watch(
   },
 );
 
-const weeklyVolumeRows = computed(() =>
-  (weeklyVolumeSummary.value?.allWeeklyMuscles ?? []).map((item) => ({
-    muscle: item.muscle,
-    label: t(`muscles.${item.muscle}`),
-    directSets: item.directSets,
-    effectiveDisplay: item.effectiveSets !== item.directSets ? String(item.effectiveSets) : "—",
-    dotClass:
-      item.priority === "focus"
-        ? "bg-primary"
-        : item.priority === "maintain"
-          ? "bg-orange-400"
-          : "bg-transparent",
-    priorityLabel:
-      item.priority === "focus"
-        ? t("plan.priorityFocus")
-        : item.priority === "maintain"
-          ? t("plan.priorityMaintain")
-          : null,
-    priorityLabelClass: item.priority === "focus" ? "text-primary/80" : "text-orange-400/80",
-  })),
-);
+const weeklyDirectSetsLabel = computed<string>(() => {
+  const summary = plannedMuscleVolume.value;
+  if (!summary) return "";
+  const sets = formatSetCount(summary.totalWeeklyDirectSets);
+  return summary.hasVaryingWeeks
+    ? t("plan.weeklyVolumeDirectSetsAvg", { sets })
+    : t("plan.weeklyVolumeDirectSets", { sets });
+});
 
 const isPlanLoading = computed(
   () => (isLoading.value && !activePlan.value) || isRegenerating.value,
@@ -403,7 +394,7 @@ watch(
 
             <!-- Quiet Default-Collapsed Weekly Planned Volume Disclosure -->
             <div
-              v-if="weeklyVolumeSummary && weeklyVolumeRows.length > 0"
+              v-if="plannedMuscleVolume"
               data-testid="plan-weekly-volume-disclosure"
               class="rounded-xl bg-white/5 border border-white/5 overflow-hidden"
             >
@@ -420,11 +411,7 @@ watch(
                 </span>
                 <div class="flex items-center gap-2 shrink-0 tabular-nums">
                   <span class="text-xs font-medium text-muted-foreground">
-                    {{
-                      t("plan.weeklyVolumeSets", {
-                        sets: weeklyVolumeSummary.totalWeeklyDirectSets,
-                      })
-                    }}
+                    {{ weeklyDirectSetsLabel }}
                   </span>
                   <ChevronDown
                     class="w-4 h-4 text-muted-foreground shrink-0 transition-transform duration-200"
@@ -437,51 +424,12 @@ watch(
                 v-if="isWeeklyVolumeExpanded"
                 id="plan-weekly-volume-panel"
                 data-testid="plan-weekly-volume-details"
-                class="px-3.5 py-2.5 border-t border-white/5"
+                class="p-4 border-t border-white/5"
               >
-                <div class="grid grid-cols-[1fr_3.5rem_3rem] gap-2 pb-1.5 border-b border-white/5 text-micro text-muted-foreground">
-                  <span>{{ t("plan.volumeColMuscle") }}</span>
-                  <span class="text-right">{{ t("plan.volumeColDirect") }}</span>
-                  <span class="text-right">{{ t("plan.volumeColEffective") }}</span>
-                </div>
-                <div class="divide-y divide-white/5 text-xs tabular-nums">
-                  <div
-                    v-for="row in weeklyVolumeRows"
-                    :key="row.muscle"
-                    class="grid grid-cols-[1fr_3.5rem_3rem] gap-2 py-1.5 items-center"
-                  >
-                    <div class="flex items-center gap-2 min-w-0">
-                      <span
-                        aria-hidden="true"
-                        class="w-1.5 h-1.5 rounded-full shrink-0"
-                        :class="row.dotClass"
-                      />
-                      <span class="font-medium text-foreground/90 truncate">
-                        {{ row.label }}
-                      </span>
-                      <span
-                        v-if="row.priorityLabel"
-                        class="text-micro shrink-0"
-                        :class="row.priorityLabelClass"
-                      >
-                        {{ row.priorityLabel }}
-                      </span>
-                    </div>
-                    <span
-                      class="text-right"
-                      :class="
-                        row.directSets > 0
-                          ? 'font-bold text-foreground/95'
-                          : 'font-medium text-muted-foreground'
-                      "
-                    >
-                      {{ row.directSets }}
-                    </span>
-                    <span class="text-right font-medium text-muted-foreground">
-                      {{ row.effectiveDisplay }}
-                    </span>
-                  </div>
-                </div>
+                <PlannedMuscleVolumeMap
+                  :muscles="plannedMuscleVolume.muscles"
+                  :is-deload-overlay="plannedMuscleVolume.isDeloadOverlay"
+                />
               </div>
             </div>
             
