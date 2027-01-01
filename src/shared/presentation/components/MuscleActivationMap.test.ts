@@ -222,6 +222,57 @@ describe("MuscleActivationMap.vue", () => {
     expect(mounted.container.querySelector(".opacity-40")).toBeNull();
   });
 
+  it("renders minimalist unisex WebP blueprints without legacy anime image and opens detail sheet when tapping a muscle dot", async () => {
+    const mounted = mountMap({
+      Chest: {
+        sets: 12,
+        directSets: 12,
+        isoWeekSets: 12,
+        isoWeekDirectSets: 12,
+        landmark: "at_MAV",
+        resolvedLandmarks: { mv: 4, mev: 8, mavLow: 12, mavHigh: 16, mrv: 20 },
+        isTrendOverridden: false,
+        frequencyPerWeek: 2,
+        hoursSinceLastTrained: 24,
+        recoveryHours: 48,
+        recoveryReady: false,
+        volumeTrend: "up",
+      },
+    });
+    unmountMap = mounted.unmount;
+    await nextTick();
+
+    const frontImg = mounted.container.querySelector("img");
+    expect(frontImg).not.toBeNull();
+    expect(frontImg?.getAttribute("src")).toMatch(/\/assets\/muscle\/unisex-front\.webp$/);
+    expect(frontImg?.getAttribute("src")).not.toContain("muscle-map-anime.png");
+
+    const chestBtn = mounted.container.querySelector<HTMLButtonElement>('[data-muscle="Chest"]');
+    const bicepsBtn = mounted.container.querySelector<HTMLButtonElement>('[data-muscle="Biceps"]');
+    expect(chestBtn).not.toBeNull();
+    expect(bicepsBtn).not.toBeNull();
+
+    const chestDot = chestBtn?.querySelector<HTMLSpanElement>('[data-testid="muscle-dot"]');
+    const bicepsDot = bicepsBtn?.querySelector<HTMLSpanElement>('[data-testid="muscle-dot"]');
+    expect(chestDot?.style.backgroundColor).toBe("var(--color-primary)");
+    expect(bicepsDot?.style.backgroundColor).toBe("rgb(148, 163, 184)");
+
+    chestBtn?.click();
+    await nextTick();
+    expect(document.body.textContent ?? "").toContain("12 sets");
+    expect(mounted.container.querySelector(".opacity-40")).not.toBeNull();
+
+    const mapContainer = getMapContainer(mounted.container);
+    simulateSwipe(mapContainer, 250, 50);
+    await nextTick();
+
+    const backImg = mounted.container.querySelector("img");
+    expect(backImg?.getAttribute("src")).toMatch(/\/assets\/muscle\/unisex-back\.webp$/);
+    expect(mounted.container.querySelector('[data-muscle="Lats"]')).not.toBeNull();
+    expect(mounted.container.querySelector('[data-muscle="Glutes"]')).not.toBeNull();
+    expect(mounted.container.querySelector('[data-muscle="Chest"]')).toBeNull();
+  });
+
   it("renders simplified volume labels, weekly set count, rolling trend context, and day-formatted recovery in the detail sheet", async () => {
     const mounted = mountMap({
       Quads: {

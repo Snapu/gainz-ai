@@ -8,9 +8,10 @@ import UiBottomSheet from "./ui/UiBottomSheet.vue";
 import UiSegmentedControl from "./ui/UiSegmentedControl.vue";
 
 export interface AnatomicalMuscleNodeDisplay {
-  dotClass: string;
-  dotPingClass: string;
-  lineColor: string;
+  dotColor: string;
+  labelColor: string;
+  isActive: boolean;
+  pulse?: boolean;
   valueText: string;
   valueUnitText?: string;
 }
@@ -31,64 +32,67 @@ const {
 
 const selectedMuscle = defineModel<MuscleGroup | null>("selectedMuscle", { default: null });
 
-const BASE = import.meta.env.BASE_URL.endsWith("/")
-  ? import.meta.env.BASE_URL.slice(0, -1)
-  : import.meta.env.BASE_URL;
-const MUSCLE_MAP_IMAGE_SRC = `${BASE}/assets/muscle/muscle-map-anime.png`;
+const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+const SVG_WIDTH = 300;
+const SVG_HEIGHT = 450;
 
 const DEFAULT_NODE: AnatomicalMuscleNodeDisplay = {
-  dotClass: MUSCLE_MAP_PALETTE.neutral.dot,
-  dotPingClass: MUSCLE_MAP_PALETTE.neutral.dotPing,
-  lineColor: MUSCLE_MAP_PALETTE.neutral.line,
+  dotColor: MUSCLE_MAP_PALETTE.neutral.dotColor,
+  labelColor: MUSCLE_MAP_PALETTE.neutral.labelColor,
+  isActive: MUSCLE_MAP_PALETTE.neutral.isActive,
   valueText: "0",
 };
 
-interface MuscleCoord {
-  dot: { x: number; y: number };
+interface MuscleMarker {
+  muscle: MuscleGroup;
+  dotX: number;
+  dotY: number;
+  anchorSide: "left" | "right";
   anchorY: number;
 }
 
-const MUSCLE_MAP_FRONT: Partial<Record<MuscleGroup, MuscleCoord>> = {
-  "Front Delts": { dot: { x: 33, y: 24 }, anchorY: 10 },
-  "Side Delts": { dot: { x: 75, y: 25 }, anchorY: 20 },
-  Chest: { dot: { x: 41, y: 28 }, anchorY: 35 },
-  Biceps: { dot: { x: 72, y: 34 }, anchorY: 45 },
-  Abs: { dot: { x: 45, y: 40 }, anchorY: 60 },
-  Quads: { dot: { x: 62, y: 62 }, anchorY: 70 },
-};
+const FRONT_MARKERS: readonly MuscleMarker[] = [
+  { muscle: "Front Delts", dotX: 38.0, dotY: 25.2, anchorSide: "left", anchorY: 18 },
+  { muscle: "Chest", dotX: 44.5, dotY: 29.0, anchorSide: "left", anchorY: 35 },
+  { muscle: "Abs", dotX: 47.0, dotY: 39.0, anchorSide: "left", anchorY: 47 },
+  { muscle: "Side Delts", dotX: 65.5, dotY: 26.0, anchorSide: "right", anchorY: 19 },
+  { muscle: "Biceps", dotX: 65.3, dotY: 34.0, anchorSide: "right", anchorY: 36 },
+  { muscle: "Quads", dotX: 56.5, dotY: 58.5, anchorSide: "right", anchorY: 64 },
+];
 
-const MUSCLE_MAP_BACK: Partial<Record<MuscleGroup, MuscleCoord>> = {
-  "Upper Back": { dot: { x: 41, y: 24 }, anchorY: 10 },
-  Lats: { dot: { x: 62, y: 34 }, anchorY: 20 },
-  Triceps: { dot: { x: 26, y: 35 }, anchorY: 35 },
-  Glutes: { dot: { x: 60, y: 48 }, anchorY: 45 },
-  Hamstrings: { dot: { x: 39, y: 63 }, anchorY: 60 },
-  Calves: { dot: { x: 64, y: 76 }, anchorY: 70 },
-};
+const BACK_MARKERS: readonly MuscleMarker[] = [
+  { muscle: "Upper Back", dotX: 45.5, dotY: 25.0, anchorSide: "left", anchorY: 19 },
+  { muscle: "Lats", dotX: 43.0, dotY: 34.5, anchorSide: "left", anchorY: 37 },
+  { muscle: "Hamstrings", dotX: 44.0, dotY: 61.0, anchorSide: "left", anchorY: 64 },
+  { muscle: "Triceps", dotX: 65.2, dotY: 34.0, anchorSide: "right", anchorY: 34 },
+  { muscle: "Glutes", dotX: 55.5, dotY: 49.5, anchorSide: "right", anchorY: 49 },
+  { muscle: "Calves", dotX: 56.5, dotY: 76.5, anchorSide: "right", anchorY: 76.5 },
+];
+
+interface MuscleViewEntry {
+  name: MuscleGroup;
+  marker: MuscleMarker;
+  display: AnatomicalMuscleNodeDisplay;
+}
 
 const views = computed(() => {
-  const mapEntries = (coords: Partial<Record<MuscleGroup, MuscleCoord>>) =>
-    Object.entries(coords).map(([group, coord]) => {
-      const name = group as MuscleGroup;
-      return {
-        name,
-        coord: coord as MuscleCoord,
-        display: nodes[name] ?? DEFAULT_NODE,
-      };
-    });
+  const mapEntries = (markers: readonly MuscleMarker[]): MuscleViewEntry[] =>
+    markers.map((marker) => ({
+      name: marker.muscle,
+      marker,
+      display: nodes[marker.muscle] ?? DEFAULT_NODE,
+    }));
 
   return [
     {
       id: "front-view",
-      alignImage: "left-0",
-      offsetStyle: "translateX(-1.5%)",
-      muscles: mapEntries(MUSCLE_MAP_FRONT),
+      imageSrc: `${BASE}/assets/muscle/unisex-front.webp`,
+      muscles: mapEntries(FRONT_MARKERS),
     },
     {
       id: "back-view",
-      alignImage: "right-0",
-      offsetStyle: "translateX(1.5%)",
-      muscles: mapEntries(MUSCLE_MAP_BACK),
+      imageSrc: `${BASE}/assets/muscle/unisex-back.webp`,
+      muscles: mapEntries(BACK_MARKERS),
     },
   ];
 });
@@ -100,7 +104,6 @@ const viewOptions = computed(() => [
 ]);
 
 const currentView = computed(() => views.value[currentViewIndex.value] ?? views.value[0]);
-const isMapImageLoaded = shallowRef(false);
 
 const isDetailOpen = computed({
   get: () => selectedMuscle.value !== null,
@@ -109,23 +112,31 @@ const isDetailOpen = computed({
   },
 });
 
-function getAnchorStyle(coord: MuscleCoord) {
-  const isRight = coord.dot.x >= 50;
-  if (isRight) {
-    return {
-      right: "0%",
-      top: `${coord.anchorY}%`,
-      textAlign: "right" as const,
-      flexDirection: "column" as const,
-      alignItems: "flex-end" as const,
-    };
+function getLeaderPoints(marker: MuscleMarker): string {
+  const startX = (marker.dotX / 100) * SVG_WIDTH;
+  const startY = (marker.dotY / 100) * SVG_HEIGHT;
+  const targetY = (marker.anchorY / 100) * SVG_HEIGHT;
+  const endX = marker.anchorSide === "left" ? 88 : 212;
+  const elbowX = marker.anchorSide === "left" ? 96 : 204;
+  return `${startX.toFixed(1)},${startY.toFixed(1)} ${elbowX},${targetY.toFixed(1)} ${endX},${targetY.toFixed(1)}`;
+}
+
+function getLeaderStroke(muscle: MuscleViewEntry): string {
+  if (selectedMuscle.value === muscle.name) {
+    return muscle.display.dotColor;
   }
+  return muscle.display.isActive ? "rgba(255, 255, 255, 0.48)" : "rgba(255, 255, 255, 0.24)";
+}
+
+function getAnchorStyle(marker: MuscleMarker) {
+  const isRight = marker.anchorSide === "right";
   return {
-    left: "0%",
-    top: `${coord.anchorY}%`,
-    textAlign: "left" as const,
+    ...(isRight ? { right: "0%" } : { left: "0%" }),
+    top: `${marker.anchorY}%`,
+    maxWidth: "28%",
+    textAlign: isRight ? ("right" as const) : ("left" as const),
     flexDirection: "column" as const,
-    alignItems: "flex-start" as const,
+    alignItems: isRight ? ("flex-end" as const) : ("flex-start" as const),
   };
 }
 
@@ -134,14 +145,10 @@ function toggleMuscle(name: MuscleGroup): void {
 }
 
 const mapContainerRef = useTemplateRef<HTMLElement>("mapContainer");
-const mapImgRef = useTemplateRef<HTMLImageElement>("mapImg");
 const mainScrollRef = shallowRef<HTMLElement | null>(null);
 
 onMounted(() => {
   mainScrollRef.value = mapContainerRef.value?.closest(".overflow-y-auto") as HTMLElement | null;
-  if (mapImgRef.value?.complete) {
-    isMapImageLoaded.value = true;
-  }
 });
 
 onDeactivated(() => {
@@ -227,124 +234,124 @@ useSwipe(mapContainerRef, {
 
     <div
       ref="mapContainer"
-      class="relative w-full mx-auto aspect-[1/1.85] overflow-hidden rounded-xl touch-pan-y"
-      :class="compact ? 'max-w-[350px] min-h-[420px]' : 'max-w-[400px] min-h-[480px]'"
+      class="relative w-full mx-auto aspect-[2/3] overflow-visible rounded-xl touch-pan-y"
+      :class="compact ? 'max-w-[330px]' : 'max-w-[380px]'"
     >
-      <div class="absolute inset-0 w-full h-full">
-        <!-- IMAGE LAYER (Screen blended on stacking context root to drop black background) -->
-        <div
-          :key="'img-' + currentView.id"
-          class="absolute inset-0 w-full h-full animate-in fade-in zoom-in-95 duration-300 mix-blend-screen"
-        >
-          <div class="absolute inset-0 overflow-hidden bg-transparent">
-            <img
-              ref="mapImg"
-              :src="MUSCLE_MAP_IMAGE_SRC"
-              loading="eager"
-              fetchpriority="high"
-              class="absolute inset-y-0 w-[200%] h-full max-w-none pointer-events-none opacity-[0.4] invert transition-all duration-300 ease-in-out object-fill"
-              :class="currentView.alignImage"
-              :style="{ transform: currentView.offsetStyle }"
-              @load="isMapImageLoaded = true"
-              @error="isMapImageLoaded = true"
-            />
-          </div>
-        </div>
+      <div
+        :key="currentView.id"
+        class="relative w-full h-full animate-in fade-in duration-300"
+        @click="selectedMuscle = null"
+      >
+        <!-- Minimalist Dark-Glass Unisex Anatomical Blueprint -->
+        <img
+          :src="currentView.imageSrc"
+          :alt="currentViewIndex === 0 ? t('muscles.front') : t('muscles.back')"
+          loading="eager"
+          fetchpriority="high"
+          class="w-full h-full object-contain pointer-events-none select-none opacity-90 mix-blend-screen"
+          draggable="false"
+        />
 
-        <!-- OVERLAY LAYER -->
-        <div
-          :key="'overlay-' + currentView.id"
-          class="absolute inset-0 w-full h-full transition-opacity duration-200"
-          :class="isMapImageLoaded ? 'opacity-100' : 'opacity-0 pointer-events-none'"
-          @click="selectedMuscle = null"
+        <!-- Calm Dashed Leader Lines -->
+        <svg
+          :viewBox="`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`"
+          class="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
+          aria-hidden="true"
         >
-          <!-- SVG Overlay for Connecting Lines -->
-          <svg
-            class="absolute inset-0 w-full h-full pointer-events-none z-0 overflow-visible"
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            style="mask-image: linear-gradient(to right, transparent 0%, transparent 15%, black 30%, black 70%, transparent 85%, transparent 100%); -webkit-mask-image: linear-gradient(to right, transparent 0%, transparent 15%, black 30%, black 70%, transparent 85%, transparent 100%);"
+          <polyline
+            v-for="muscle in currentView.muscles"
+            :key="`line-${muscle.name}`"
+            :points="getLeaderPoints(muscle.marker)"
+            fill="none"
+            :stroke="getLeaderStroke(muscle)"
+            stroke-width="0.9"
+            stroke-dasharray="2.5 2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="transition-opacity duration-200"
+            :class="
+              selectedMuscle === muscle.name
+                ? 'opacity-90'
+                : selectedMuscle
+                  ? 'opacity-15'
+                  : 'opacity-100'
+            "
+          />
+        </svg>
+
+        <!-- Interactive Status Dot Buttons & Collision-free Outer-Margin Callout Labels -->
+        <template v-for="muscle in currentView.muscles" :key="muscle.name">
+          <button
+            type="button"
+            :data-muscle="muscle.name"
+            :aria-label="t(`muscles.${muscle.name}`)"
+            :aria-pressed="selectedMuscle === muscle.name"
+            class="absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-opacity duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            :class="[
+              selectedMuscle && selectedMuscle !== muscle.name ? 'opacity-30' : 'opacity-100',
+              selectedMuscle === muscle.name ? 'z-30' : 'z-20',
+            ]"
+            :style="{ left: `${muscle.marker.dotX}%`, top: `${muscle.marker.dotY}%` }"
+            @click.stop="toggleMuscle(muscle.name)"
           >
-            <line
-              v-for="muscle in currentView.muscles"
-              :key="'line-' + muscle.name"
-              :x1="muscle.coord.dot.x"
-              :y1="muscle.coord.dot.y"
-              :x2="muscle.coord.dot.x >= 50 ? 100 : 0"
-              :y2="muscle.coord.anchorY"
-              :stroke="muscle.display.lineColor"
-              stroke-width="0.15"
-              stroke-dasharray="1.5, 2.5"
-              class="opacity-60"
+            <span
+              v-if="muscle.display.pulse"
+              class="absolute w-4 h-4 rounded-full animate-pulse opacity-40"
+              :style="{ backgroundColor: muscle.display.dotColor }"
             />
-          </svg>
+            <span
+              data-testid="muscle-dot"
+              class="rounded-full transition-all duration-200 ring-2"
+              :class="
+                selectedMuscle === muscle.name
+                  ? 'w-3.5 h-3.5 ring-white'
+                  : 'w-2.5 h-2.5 ring-background/90'
+              "
+              :style="{ backgroundColor: muscle.display.dotColor }"
+            />
+          </button>
 
-          <!-- DOTS & TEXT LABELS -->
-          <template v-for="muscle in currentView.muscles" :key="muscle.name">
-            <!-- Glowing Dot — enlarged accessible tap target -->
-            <button
-              type="button"
-              :aria-label="t(`muscles.${muscle.name}`)"
-              :aria-pressed="selectedMuscle === muscle.name"
-              class="absolute transform -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition-transform duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              :class="selectedMuscle === muscle.name ? 'z-50' : 'z-10'"
-              :style="{ left: `${muscle.coord.dot.x}%`, top: `${muscle.coord.dot.y}%` }"
-              @click.stop="toggleMuscle(muscle.name)"
+          <button
+            type="button"
+            :aria-pressed="selectedMuscle === muscle.name"
+            class="absolute flex justify-center -translate-y-1/2 cursor-pointer transition-opacity duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded-lg py-1"
+            :class="[
+              selectedMuscle && selectedMuscle !== muscle.name ? 'opacity-40' : 'opacity-100',
+              selectedMuscle === muscle.name ? 'z-30' : 'z-20',
+            ]"
+            :style="getAnchorStyle(muscle.marker)"
+            @click.stop="toggleMuscle(muscle.name)"
+          >
+            <div
+              class="flex items-center gap-1"
+              :class="muscle.marker.anchorSide === 'right' ? 'flex-row-reverse' : 'flex-row'"
             >
-              <div
-                class="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full border transition-all duration-300"
-                :class="[
-                  muscle.display.dotClass,
-                  selectedMuscle === muscle.name ? 'scale-[2.2]' : '',
-                ]"
+              <slot name="callout-prefix" :muscle="muscle.name" />
+              <span
+                class="text-micro font-bold uppercase tracking-wider leading-tight transition-colors duration-200"
+                :class="selectedMuscle === muscle.name ? 'text-white' : 'text-foreground/90'"
               >
-                <span
-                  class="absolute inset-0 rounded-full animate-ping opacity-60"
-                  :class="muscle.display.dotPingClass"
-                />
-              </div>
-            </button>
+                {{ t(`muscles.${muscle.name}`) }}
+              </span>
+              <slot name="callout-icon" :muscle="muscle.name" />
+            </div>
 
-            <!-- Stacked Callout HUD — accessible tappable button -->
-            <button
-              type="button"
-              :aria-pressed="selectedMuscle === muscle.name"
-              class="absolute flex justify-center transform -translate-y-1/2 cursor-pointer py-1.5 px-1 rounded-lg active:scale-95 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              :class="[
-                selectedMuscle && selectedMuscle !== muscle.name ? 'opacity-40' : 'opacity-100',
-                selectedMuscle === muscle.name ? 'z-50' : 'z-20',
-              ]"
-              :style="getAnchorStyle(muscle.coord)"
-              @click.stop="toggleMuscle(muscle.name)"
+            <div
+              class="flex items-center gap-1 mt-0.5"
+              :style="{ color: muscle.display.labelColor }"
             >
-              <div class="flex items-center gap-2 mb-1 sm:mb-1.5">
-                <slot name="callout-prefix" :muscle="muscle.name" />
-                <span
-                  class="text-xs sm:text-sm font-bold uppercase tracking-widest leading-none transition-colors duration-200"
-                  :class="selectedMuscle === muscle.name ? 'text-white' : 'text-foreground/90'"
+              <span class="text-xs tabular-nums font-bold whitespace-nowrap">
+                {{ muscle.display.valueText
+                }}<span
+                  v-if="muscle.display.valueUnitText"
+                  class="text-micro font-semibold opacity-80 ml-1"
+                  >{{ muscle.display.valueUnitText }}</span
                 >
-                  {{ t(`muscles.${muscle.name}`) }}
-                </span>
-                <slot name="callout-icon" :muscle="muscle.name" />
-              </div>
-
-              <div
-                class="flex items-center gap-1 mt-[2px]"
-                :style="{ color: muscle.display.lineColor }"
-              >
-                <span class="text-xs sm:text-sm tabular-nums font-bold whitespace-nowrap opacity-90">
-                  {{ muscle.display.valueText
-                  }}<span
-                    v-if="muscle.display.valueUnitText"
-                    class="text-xs font-semibold opacity-60 ml-1"
-                    >{{ muscle.display.valueUnitText }}</span
-                  >
-                </span>
-                <slot name="callout-suffix" :muscle="muscle.name" />
-              </div>
-            </button>
-          </template>
-        </div>
+              </span>
+              <slot name="callout-suffix" :muscle="muscle.name" />
+            </div>
+          </button>
+        </template>
       </div>
     </div>
 

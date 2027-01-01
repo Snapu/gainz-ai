@@ -65,9 +65,10 @@ const mapNodes = computed<Partial<Record<MuscleGroup, AnatomicalMuscleNodeDispla
     const status = props.muscleGroups[name];
     const style = getLandmarkStyle(status?.landmark);
     result[name] = {
-      dotClass: style.dot,
-      dotPingClass: style.dotPing,
-      lineColor: style.line,
+      dotColor: style.dotColor,
+      labelColor: style.labelColor,
+      isActive: style.isActive,
+      pulse: style.pulse,
       valueText: status?.isoWeekSets != null ? status.isoWeekSets.toFixed(0) : "0",
       valueUnitText: unit,
     };
@@ -131,7 +132,7 @@ const selectedDetail = computed(() => {
     <template #callout-icon="{ muscle }">
       <Hourglass
         v-if="props.muscleGroups[muscle] && !props.muscleGroups[muscle]?.recoveryReady"
-        class="w-3 h-3 text-orange-400 drop-shadow-md"
+        class="w-3 h-3 shrink-0 text-orange-400"
       />
     </template>
 

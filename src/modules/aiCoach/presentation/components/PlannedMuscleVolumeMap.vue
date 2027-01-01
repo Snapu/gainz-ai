@@ -91,9 +91,10 @@ const mapNodes = computed<Partial<Record<MuscleGroup, AnatomicalMuscleNodeDispla
   >) {
     const style = TONE_STYLES[item.tone];
     result[key] = {
-      dotClass: style.dot,
-      dotPingClass: style.dotPing,
-      lineColor: style.line,
+      dotColor: style.dotColor,
+      labelColor: style.labelColor,
+      isActive: style.isActive,
+      pulse: style.pulse,
       valueText: formatSetCount(item.effectiveSets),
       valueUnitText: unit,
     };
